@@ -913,16 +913,45 @@ fn project_overview(
 /// `/doing/plans/ids` rows: `id` (one asked about) and `prepared`. Gives whether each plan answered is shared with
 /// its volunteers (`plan_shared`); a plan the answer leaves out isn't in it.
 fn project_shared(value: &Value, asked: &[Id]) -> Result<BTreeMap<Id, Option<bool>>, ReadError> {
-    let mut shared = BTreeMap::new();
+    Ok(project_plan_facts(value, asked)?
+        .into_iter()
+        .map(|(id, (shared, _))| (id, shared))
+        .collect())
+}
+/// Which service a plan is one week of, as far as B1 says: its plan type (`planTypeId`), which is the service itself
+/// ("Sunday Service"), and its ministry (`ministryId`), which may hold several services and is all a plan made before
+/// the church had plan types carries. B1 tells one week's plan from another kind's the same way (its sign-up list
+/// keeps the next plan of each type, or of each ministry for a plan with no type). A plan's name can't say it: B1
+/// names a new plan by its date ("Dec 6, 2026"). Each is nothing when it is missing or anything but an id; they are
+/// ids of B1's, never text a person wrote.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct PlanKind {
+    kind: Option<Id>,
+    ministry: Option<Id>,
+}
+fn plan_kind(row: &Row) -> PlanKind {
+    PlanKind {
+        kind: optional_id(row, "planTypeId").ok().flatten(),
+        ministry: optional_id(row, "ministryId").ok().flatten(),
+    }
+}
+/// `/doing/plans/ids` rows: `id` (one asked about), `prepared`, `planTypeId` and `ministryId`. For each plan answered,
+/// whether it is shared with its volunteers (`plan_shared`) and which service it is one week of (`plan_kind`); a plan
+/// the answer leaves out isn't in it.
+fn project_plan_facts(
+    value: &Value,
+    asked: &[Id],
+) -> Result<BTreeMap<Id, (Option<bool>, PlanKind)>, ReadError> {
+    let mut facts = BTreeMap::new();
     for row in rows(value)? {
         let row = object(row)?;
         let id = id_field(row, "id")?;
         if !asked.contains(&id) {
             return Err(BAD);
         }
-        shared.insert(id, plan_shared(row));
+        facts.insert(id, (plan_shared(row), plan_kind(row)));
     }
-    Ok(shared)
+    Ok(facts)
 }
 /// `/doing/times/plans` rows: `id`, `planId` (one asked about), `startTime`, `endTime`, by plan.
 /// A time with no start (B1's server tolerates one) is left out, and the answer says one was (`true`).
@@ -1594,6 +1623,21 @@ pub struct PlanChoice {
     /// Whether B1 has shared the plan with its volunteers (`prepared` false); `false` while it is penciled in
     /// (`prepared` true: B1 keeps it from members until it is published); `None` when that couldn't be read.
     pub shared: Option<bool>,
+    /// The plan's plan type (`plan_kind`): which service it is one week of, so the next week's plan can be found
+    /// whatever it is named; `None` for a plan with no type, or when that couldn't be read.
+    pub kind: Option<Id>,
+    /// The plan's ministry (`plan_kind`), which may hold several services; `None` when that couldn't be read.
+    pub ministry: Option<Id>,
+}
+/// The church's upcoming plans, and which service the plan watched now is one week of.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct PlanList {
+    pub choices: Vec<PlanChoice>,
+    /// The plan type of the plan asked about (`watched`), which has usually passed and so isn't among `choices`;
+    /// `None` when none was asked about, it has no type, B1 no longer has it, or it couldn't be read.
+    pub watched_kind: Option<Id>,
+    /// The ministry of the plan asked about, the same way.
+    pub watched_ministry: Option<Id>,
 }
 /// Days of plans the picker offers, from yesterday.
 pub const PICKER_DAYS: i64 = 56;
@@ -1610,6 +1654,18 @@ pub fn plans(
     key: &Key,
     church: &Id,
 ) -> Result<Vec<PlanChoice>, ReadError> {
+    plans_after(http, clock, key, church, None).map(|list| list.choices)
+}
+/// `plans`, and which service the plan `watched` is one week of (`PlanList::watched_kind`), asked in the same
+/// `/doing/plans/ids` request as the listed plans: no further request, and none at all for it when no plan is listed
+/// (there is nothing to move on to then). A `watched` that isn't a plain id is not asked about.
+pub fn plans_after(
+    http: &dyn Http,
+    clock: &dyn Clock,
+    key: &Key,
+    church: &Id,
+    watched: Option<&Id>,
+) -> Result<PlanList, ReadError> {
     if key.system() != System::B1 {
         return Err(ReadError::KeyRefused);
     }
@@ -1655,27 +1711,47 @@ pub fn plans(
             service_date,
             name,
             shared: None,
+            kind: None,
+            ministry: None,
         })
         .collect();
     choices.sort_by(|a, b| (a.service_date, &a.id).cmp(&(b.service_date, &b.id)));
     choices.truncate(MAX_PLAN_CHOICES);
+    let mut watched_is = PlanKind::default();
     if !choices.is_empty() {
-        let ids: Vec<Id> = choices.iter().map(|c| c.id.clone()).collect();
-        let prepared = run
+        let mut ids: Vec<Id> = choices.iter().map(|c| c.id.clone()).collect();
+        let watched = watched.filter(|w| path_id_ok(w));
+        if let Some(watched) = watched {
+            if !ids.contains(watched) {
+                ids.push(watched.clone());
+            }
+        }
+        let facts = run
             .send(
                 Get::new(&Read::PlansByIds(ids.clone()), auth),
                 &decoder(ReadError::Refused),
             )
-            .and_then(|v| project_shared(&v, &ids).map_err(Miss::Failed));
+            .and_then(|v| project_plan_facts(&v, &ids).map_err(Miss::Failed));
         // Whether each is shared couldn't be read: the plans are still offered, with nothing said either way. A plan
         // the answer leaves out, or whose answer can't tell, says nothing either way too.
-        if let Ok(shared) = prepared {
+        if let Ok(facts) = facts {
             for choice in &mut choices {
-                choice.shared = shared.get(&choice.id).copied().flatten();
+                if let Some((shared, is)) = facts.get(&choice.id) {
+                    choice.shared = *shared;
+                    choice.kind = is.kind.clone();
+                    choice.ministry = is.ministry.clone();
+                }
+            }
+            if let Some((_, is)) = watched.and_then(|w| facts.get(w)) {
+                watched_is = is.clone();
             }
         }
     }
-    Ok(choices)
+    Ok(PlanList {
+        choices,
+        watched_kind: watched_is.kind,
+        watched_ministry: watched_is.ministry,
+    })
 }
 #[cfg(test)]
 #[path = "b1_tests.rs"]

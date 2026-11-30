@@ -12,7 +12,7 @@ import {
   addressLabel, churchSystemStore, CONNECT, connectProblem, HOST_SENTENCE, keyGoesTo, readChurchSystem, readProblemText, SystemWordsContext, systemWords,
   type ChurchSystemState, type Connected, type SystemConnection,
 } from "../src/church-system.js";
-import { CHOOSE, ChooseSystem, choiceLine, clockWords, pickService, SystemConnect, SystemService, systemCounts, systemFirstRunAt, soonest, TimeZoneQuestion, type SystemResultView } from "../src/system-setup.js";
+import { CHOOSE, ChooseSystem, choiceLine, clockWords, nextOf, pickService, sameService, waitingForNext, SystemConnect, SystemService, systemCounts, systemFirstRunAt, soonest, TimeZoneQuestion, type SystemResultView } from "../src/system-setup.js";
 import { OtherSystems, SystemFactsList, SystemSettings, switchForgets } from "../src/system-settings.js";
 import { formatAt, NOT_CHOSEN, validChoices, validConnected } from "../src/church-system.js";
 import { helpFor } from "../src/ask-panel.js";
@@ -516,10 +516,99 @@ describe("a zone, date or name a church system sends is never trusted to format 
       { id: "PLA4", day: "2026-11-29", name: "x".repeat(500), shared: "yes" },
     ] })).toEqual({ outcome: "ok", choices: [{ id: "PLA1", day: "2026-11-22", name: "Sunday", shared: true }, { id: "PLA4", day: "2026-11-29", name: null, shared: null }] });
     expect(validChoices("nonsense")).toEqual({ outcome: "invalid-response", choices: [] });
+    // B1 Church's kinds and ministries are ids of B1's: anything else is left out, and the list is still used.
+    expect(validChoices({ outcome: "ok", watched_kind: "TYPsunday", watched_ministry: "MINworship", choices: [
+      { id: "PLA1", day: "2026-12-06", name: "Dec 6, 2026", shared: true, kind: "TYPsunday", ministry: "MINworship" },
+      { id: "PLA2", day: "2026-12-06", name: "Youth", shared: true, kind: "<b>x</b>", ministry: "a b" },
+    ] })).toEqual({ outcome: "ok", watched_kind: "TYPsunday", watched_ministry: "MINworship", choices: [
+      { id: "PLA1", day: "2026-12-06", name: "Dec 6, 2026", shared: true, kind: "TYPsunday", ministry: "MINworship" }, { id: "PLA2", day: "2026-12-06", name: "Youth", shared: true }] });
+    expect(validChoices({ outcome: "ok", watched_kind: "a b", watched_ministry: "../x", choices: [] })).toEqual({ outcome: "ok", choices: [] });
     expect(validConnected({ outcome: "works", church: { id: "CHU0000cedar", name: "Cedar Hollow" } })).toEqual({ outcome: "works", church: { id: "CHU0000cedar", name: "Cedar Hollow" } });
     expect(validConnected({ outcome: "works", church: { id: "a b", name: "x" } })).toEqual({ outcome: "invalid-response", church: null });
     expect(validConnected({ outcome: "<b>bold</b>", church: null })).toEqual({ outcome: "invalid-response", church: null });
     expect(validConnected({ outcome: "key-refused", church: { id: "CHU0000cedar", name: "x" } })).toEqual({ outcome: "key-refused", church: null });
+  });
+
+  it("moves on to the next plan of the same B1 plan type, whatever the plans are named (live 2026-11-30)", () => {
+    // B1 names a new plan by its date, so last week's name ("Nov 29, 2026") is never on a later plan: by name alone
+    // Ozzie waited for ever on a Sunday that had passed. B1's own plan type says which plans are the same service.
+    const nov29 = { name: "Nov 29, 2026", day: "2026-11-29" };
+    const sundayType = { ...nov29, kind: "TYPsunday", ministry: "MIN1" };
+    const next = (list: Parameters<typeof sameService>[0], watched: Parameters<typeof sameService>[1], today = "2026-11-30") =>
+      nextOf(sameService(list, watched, "b1"), watched.name, today)?.id ?? null;
+    // The day after the service the list still holds the watched plan itself (native lists from yesterday): it is
+    // never its own "next one" (review H1).
+    const listed = [
+      { id: "PLAnov29", day: "2026-11-29", name: "Nov 29, 2026", shared: true, kind: "TYPsunday", ministry: "MIN1" },
+      { id: "PLAyouth", day: "2026-12-02", name: "Dec 2, 2026", shared: true, kind: "TYPyouth", ministry: "MIN1" },
+      { id: "PLAdec06", day: "2026-12-06", name: "Dec 6, 2026", shared: true, kind: "TYPsunday", ministry: "MIN1" },
+      { id: "PLAdec13", day: "2026-12-13", name: "Dec 13, 2026", shared: false, kind: "TYPsunday", ministry: "MIN1" },
+    ];
+    expect(sameService(listed, sundayType, "b1").map(c => c.id)).toEqual(["PLAdec06", "PLAdec13"]);
+    expect(next(listed, sundayType)).toBe("PLAdec06");
+    // East of Greenwich the page still counts the watched day as today for a while: the watched plan is still not it.
+    expect(next(listed, sundayType, "2026-11-29")).toBe("PLAdec06");
+    // Never another kind of plan, even a sooner one with the same name; none of the kind: Ozzie waits.
+    expect(next([{ id: "PLAy", day: "2026-12-02", name: "Nov 29, 2026", shared: true, kind: "TYPyouth", ministry: "MIN1" }], sundayType)).toBeNull();
+    expect(next(listed.slice(0, 2), sundayType)).toBeNull();
+    // The type's next plan is its soonest, on any weekday: Christmas Eve is never skipped for the Sunday after.
+    const christmas = [
+      { id: "PLAdec27", day: "2026-12-27", name: "Dec 27, 2026", shared: true, kind: "TYPsunday" },
+      { id: "PLAdec24", day: "2026-12-24", name: "Dec 24, 2026", shared: true, kind: "TYPsunday" },
+    ];
+    expect(next(christmas, { name: "Dec 20, 2026", day: "2026-12-20", kind: "TYPsunday", ministry: null }, "2026-12-21")).toBe("PLAdec24");
+    // A week with a name of its own is never skipped for a later one with the usual name.
+    const advent = [
+      { id: "PLAdec06", day: "2026-12-06", name: "Advent Sunday", shared: true, kind: "TYPsunday" },
+      { id: "PLAdec13", day: "2026-12-13", name: "Sunday Service", shared: true, kind: "TYPsunday" },
+    ];
+    expect(next(advent, { name: "Sunday Service", day: "2026-11-29", kind: "TYPsunday", ministry: null })).toBe("PLAdec06");
+    // Two services of one type on the same day stay apart by name, never by which id sorts first (review M3).
+    const twice = [
+      { id: "PLAaaa11", day: "2026-12-06", name: "11am", shared: true, kind: "TYPsunday" },
+      { id: "PLAzzz09", day: "2026-12-06", name: "9am", shared: true, kind: "TYPsunday" },
+    ];
+    expect(next(twice, { name: "9am", day: "2026-11-29", kind: "TYPsunday", ministry: null })).toBe("PLAzzz09");
+    expect(next(twice, { name: "11am", day: "2026-11-29", kind: "TYPsunday", ministry: null })).toBe("PLAaaa11");
+    // Watching the 9am plan, the 11am plan of the same day is not its next one.
+    expect(next(twice, { name: "9am", day: "2026-12-06", kind: "TYPsunday", ministry: null }, "2026-12-07")).toBeNull();
+  });
+
+  it("a B1 plan with no plan type moves on within its ministry only to a plan with its name or on its weekday (review M1)", () => {
+    // A ministry may hold several services: "Sunday AM" and "Wednesday PM" plans, none with a type, all named by date.
+    const ministry = [
+      { id: "PLAsun29", day: "2026-11-29", name: "Nov 29, 2026", shared: true, ministry: "MINworship" },
+      { id: "PLAwed02", day: "2026-12-02", name: "Dec 2, 2026", shared: true, ministry: "MINworship" },
+      { id: "PLAsun06", day: "2026-12-06", name: "Dec 6, 2026", shared: true, ministry: "MINworship" },
+      { id: "PLAother", day: "2026-12-06", name: "Dec 6, 2026", shared: true, ministry: "MINkids" },
+    ];
+    const sunday = { name: "Nov 29, 2026", day: "2026-11-29", kind: null, ministry: "MINworship" };
+    const next = (list: Parameters<typeof sameService>[0], watched: Parameters<typeof sameService>[1]) => nextOf(sameService(list, watched, "b1"), watched.name, "2026-11-30")?.id ?? null;
+    expect(next(ministry, sunday)).toBe("PLAsun06");
+    expect(next(ministry, { ...sunday, name: "Nov 25, 2026", day: "2026-11-25" })).toBe("PLAwed02");
+    // Only the watched plan and the other weekday's plan are listed: Ozzie waits, and never takes Wednesday's for Sunday's.
+    expect(next(ministry.slice(0, 2), sunday)).toBeNull();
+    // Named by service: the name finds it, on any weekday.
+    expect(next([{ id: "PLAsat", day: "2026-12-05", name: "Sunday AM", shared: true, ministry: "MINworship" }], { ...sunday, name: "Sunday AM" })).toBe("PLAsat");
+    // The watched plan predates the church's plan types and the new ones have a type: still found, by ministry and weekday.
+    expect(next([{ id: "PLAnew", day: "2026-12-06", name: "Dec 6, 2026", shared: true, kind: "TYPsunday", ministry: "MINworship" }], sunday)).toBe("PLAnew");
+    // With no day kept for the watched plan, only its name can tell.
+    expect(sameService(ministry, { ...sunday, day: null }, "b1").map(c => c.id)).toEqual(["PLAsun29"]);
+    expect(sameService(ministry, { ...sunday, day: null, name: null }, "b1")).toEqual([]);
+  });
+
+  it("with neither a plan type nor a ministry known, the next one is found by the service's own name", () => {
+    const events = [{ id: "E1", day: "2026-12-06", name: "Sunday Worship", shared: null }, { id: "E2", day: "2026-12-06", name: "Potluck", shared: null }];
+    const unknown = { day: "2026-11-29", kind: null, ministry: null };
+    expect(sameService(events, { ...unknown, name: "Sunday Worship" }).map(c => c.id)).toEqual(["E1"]);
+    expect(sameService(events, { ...unknown, name: "Nov 29, 2026" }, "b1")).toEqual([]);
+    // No name kept either: Breeze's events are all taken, as before; for B1 Church Ozzie waits.
+    expect(sameService(events, { ...unknown, name: null }, "breeze")).toHaveLength(2);
+    expect(sameService(events, { ...unknown, name: null }, "b1")).toEqual([]);
+    // The waiting lines: B1's says what Ozzie found and never a plan's name; Breeze's is as it was.
+    expect(waitingForNext("b1", "Nov 29, 2026", "B1 Church")).toBe("Ozzie hasn't found the next plan for this service in B1 Church yet. It looks again each time it checks.");
+    expect(waitingForNext("breeze", "Sunday Worship", "Breeze")).toBe("No upcoming Sunday Worship event is listed in Breeze yet. Ozzie looks again each time it checks.");
+    expect(waitingForNext("breeze", null, "Breeze")).toBe("No upcoming event is listed in Breeze yet. Ozzie looks again each time it checks.");
   });
 });
 

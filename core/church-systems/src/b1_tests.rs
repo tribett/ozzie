@@ -1185,6 +1185,67 @@ fn plans_lists_upcoming_plans_after_proving_the_key() {
             "/doing/plans/ids".to_owned()
         ]
     );
+    // The plan watched now (last week's, no longer listed) is asked about in the same request, and B1 says which
+    // service each plan is one week of: its plan type, or its ministry when it has no type. Names say nothing: B1
+    // names a new plan by its date.
+    let (fake, clock) = setup();
+    fake.set(
+        "/doing/plans/ids?ids=PLAfict01%2CPLAlate%2CPLAlastweek",
+        ok(json!([
+            {"id": "PLAfict01", "prepared": false, "planTypeId": "TYPsunday", "ministryId": "MINfict"},
+            {"id": "PLAlate", "prepared": false, "planTypeId": "", "ministryId": "MINfict"},
+            {"id": "PLAlastweek", "prepared": false, "planTypeId": "TYPsunday", "ministryId": "MINfict"},
+        ])),
+    );
+    let watched = id("PLAlastweek");
+    let list = plans_after(&fake, &*clock, &key(), &id(CHURCH_ID), Some(&watched)).unwrap();
+    assert_eq!(list.watched_kind.as_ref().unwrap().as_str(), "TYPsunday");
+    assert_eq!(list.watched_ministry.as_ref().unwrap().as_str(), "MINfict");
+    // A plan with no type has no kind, only its ministry: a ministry may hold several services.
+    let kinds: Vec<(Option<&str>, Option<&str>)> = list
+        .choices
+        .iter()
+        .map(|c| (c.kind.as_ref().map(Id::as_str), c.ministry.as_ref().map(Id::as_str)))
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![(Some("TYPsunday"), Some("MINfict")), (None, Some("MINfict"))]
+    );
+    assert_eq!(fake.paths().len(), 3);
+    // A watched plan that is listed is asked about once; one B1 no longer has, or whose kind isn't an id, says nothing.
+    let (fake, clock) = setup();
+    fake.set(
+        "/doing/plans/ids?ids=PLAfict01%2CPLAlate",
+        ok(json!([{"id": "PLAfict01", "prepared": false, "planTypeId": 7, "ministryId": "MINfict"},
+                  {"id": "PLAlate", "prepared": false}])),
+    );
+    let listed = id(PLAN_ID);
+    let list = plans_after(&fake, &*clock, &key(), &id(CHURCH_ID), Some(&listed)).unwrap();
+    assert_eq!(list.watched_kind, None);
+    assert_eq!(list.watched_ministry.as_ref().unwrap().as_str(), "MINfict");
+    assert!(list.choices.iter().all(|c| c.kind.is_none()));
+    assert_eq!(list.choices[1].ministry, None);
+    assert_eq!(list.choices[0].shared, Some(true));
+    let (fake, clock) = setup();
+    fake.set(
+        "/doing/plans/ids?ids=PLAfict01%2CPLAlate%2CPLAgone",
+        ok(json!([{"id": "PLAfict01", "prepared": false, "planTypeId": "TYPsunday"},
+                  {"id": "PLAlate", "prepared": false, "planTypeId": "TYPsunday"}])),
+    );
+    let gone = id("PLAgone");
+    let list = plans_after(&fake, &*clock, &key(), &id(CHURCH_ID), Some(&gone)).unwrap();
+    assert_eq!((&list.watched_kind, &list.watched_ministry), (&None, &None));
+    assert_eq!(list.choices[1].kind.as_ref().unwrap().as_str(), "TYPsunday");
+    // A route word where the watched plan's id goes is never sent.
+    let (fake, clock) = setup();
+    fake.set(
+        "/doing/plans/ids?ids=PLAfict01%2CPLAlate",
+        ok(json!([{"id": "PLAfict01", "prepared": false}, {"id": "PLAlate", "prepared": false}])),
+    );
+    let word = id("upcoming");
+    let list = plans_after(&fake, &*clock, &key(), &id(CHURCH_ID), Some(&word)).unwrap();
+    assert_eq!(list.watched_kind, None);
+    assert_eq!(list.choices.len(), 2);
     // A bad key: B1 would answer the overview 200 [] (research 2.3), but the church read refuses it first.
     let (fake, clock) = setup();
     fake.set(&format!("/membership/churches/{CHURCH_ID}"), raw(401, "{}"));

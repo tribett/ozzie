@@ -107,7 +107,7 @@ import { buildSystemBrief } from "../../../core/src/church-systems/brief.js";
 import { kidsChoices, kidsMarked } from "../../../core/src/church-systems/kids.js";
 import { placeholderScope } from "../../../core/src/church-systems/placeholders.js";
 import { GenesisFirstRun, GenesisPage, GenesisSettings, GenesisToday, GenesisWatch, genesisAnswer, genesisExample, genesisQuestions, useGenesisChurch } from "./genesis-church.js";
-import { choiceLine, ChooseSystem, listedToday, soonest, SystemFirstRun, systemFirstRunAt, type SystemResultView } from "./system-setup.js";
+import { choiceLine, ChooseSystem, listedToday, nextOf, sameService, waitingForNext, SystemFirstRun, systemFirstRunAt, type SystemResultView } from "./system-setup.js";
 import { GenesisAlsoRead, OtherSystems, SystemFactsList, SystemSettings } from "./system-settings.js";
 import { ListsSystemName, ListsTeamServices } from "./church-notes.js";
 import { refusalLine, SystemNotices } from "./system-pages.js";
@@ -1195,7 +1195,7 @@ export function App() {
   // A church on another system: no service to choose here (first run chose it) and none of Planning Center's extras; it
   // waits for its system's next service as Planning Center's waits for the next plan.
   const finishFacts = offPc ? { ...pcFinishFacts, service: { deferred: false, watching: true }, kids: { looking: false, answered: false },
-    plan: { waiting: Boolean(onSystem && systemWaiting), found: false, service: onSystem ? sys.connection?.service_name ?? null : null }, more: { offered: false, done: false } } : pcFinishFacts;
+    plan: { waiting: Boolean(onSystem && systemWaiting), found: false, service: onSystem && sys.connection?.system !== "b1" ? sys.connection?.service_name ?? null : null }, more: { offered: false, done: false } } : pcFinishFacts;
 
   // What Check my setup knows from the page (native's setup_check adds its own when it is built). The report never holds
   // the church, plan titles or people: their words are passed as `never`.
@@ -1455,14 +1455,15 @@ export function App() {
     if (!c?.service_id) throw new SystemReadFailure(c?.system ?? "b1", "bad-id", c?.church_id ?? null);
     const today = macToday();
     if (c.service_day && c.service_day < today) {
-      const r = await churchSystems.choices(c.system, c.church_id);
-      // The next one of the same service (by the name the system gives it, as Planning Center keeps the service type),
-      // never another kind of plan or event (final review M2). With none listed yet, Ozzie waits and says so.
-      const same = r.choices.filter(x => !c.service_name || x.name === c.service_name);
+      const r = await churchSystems.choices(c.system, c.church_id, undefined, c.service_id);
+      // The next one of the same service (B1 Church: by the plan type B1 gives the watched plan; otherwise by the name
+      // the system gives it, as Planning Center keeps the service type), never another kind of plan or event (final
+      // review M2). With none listed yet, Ozzie waits and says so.
+      const same = sameService(r.choices, { name: c.service_name, day: c.service_day, kind: r.watched_kind ?? null, ministry: r.watched_ministry ?? null }, c.system);
       // B1 Church lists a plan a day early far ahead of UTC: the list is compared as listedToday says (system-setup.ts).
-      const first = r.outcome === "ok" ? soonest(same, listedToday(c.system)) : null;
+      const first = r.outcome === "ok" ? nextOf(same, c.service_name, listedToday(c.system)) : null;
       if (r.outcome === "ok" && !first) {
-        setSystemWaiting(`No upcoming ${c.service_name ? `${c.service_name} ` : ""}${c.system === "b1" ? "plan" : "event"} is listed in ${systemWords(c.system).name} yet. Ozzie looks again each time it checks.`);
+        setSystemWaiting(waitingForNext(c.system, c.service_name, systemWords(c.system).name));
       } else setSystemWaiting(null);
       // Moved on only while the same church and service are still watched (a switch may have come meanwhile).
       const still = churchSystem.get().connection;

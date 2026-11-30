@@ -504,6 +504,57 @@ describe("a Mac set up on B1 Church, opened again", () => {
     for (const page of ["Today", "Settings"]) { await app.go(page); expect(dom.seen()).not.toMatch(SEVERAL_SERVICES); }
   }, 60_000);
 
+  it("moves on to B1 Church's next plan of the same plan type when its plans are named by date, as B1 names them (live 2026-11-30)", async () => {
+    seed("b1");
+    vi.setSystemTime(new Date("2026-11-24T15:05:00Z"));
+    // No later plan has the watched plan's name: B1 says which service each is one week of, the watched one included.
+    native.choices = { outcome: "ok", watched_kind: "TYPsunday", watched_ministry: "MINworship", choices: [
+      { id: "PLA0000youth", day: "2026-11-25", name: "Nov 25, 2026", shared: true, kind: "TYPyouth", ministry: "MINworship" },
+      { id: "PLA0000nov29", day: "2026-11-29", name: "Nov 29, 2026", shared: true, kind: "TYPsunday", ministry: "MINworship" }] };
+    const app = await launch();
+    await app.waitFor("Moved on to");
+    expect(dom.seen()).toContain("Moved on to Sunday, November 29 · Nov 29, 2026 because Sunday, November 22 has passed.");
+    // The list is asked about the plan watched now, so B1 can say its plan type.
+    const asked = native.calls.filter(([c]) => c === "church_system_choices").map(([, a]) => a.watched);
+    expect(asked.length).toBeGreaterThan(0);
+    expect(asked[0]).toBe("PLA0000nov22");
+    const saved = JSON.parse(storage.getItem("ozzie.church-system.v1")!) as { connection: { service_id: string; service_day: string } };
+    expect(saved.connection).toMatchObject({ service_id: "PLA0000nov29", service_day: "2026-11-29" });
+    expect(native.calls.filter(([c]) => c === "church_system_check").map(([, a]) => a.serviceId)).toEqual(["PLA0000nov29"]);
+  }, 60_000);
+
+  it("the Monday after its Sunday, with the watched plan still listed, Ozzie moves on to the next one (review H1)", async () => {
+    kept.set("ozzie.church-system.v1", JSON.stringify({ main: "b1", genesis: null, connection: { system: "b1", church_id: "CHU0000cedar", church_name: "Cedar Hollow Fellowship",
+      address: "cedarhollow", service_id: "PLA0000nov29", service_day: "2026-11-29", service_name: "Nov 29, 2026", zone: "America/Chicago", result_seen: true } }));
+    vi.setSystemTime(new Date("2026-11-30T15:05:00Z"));
+    // Native lists plans from yesterday, so the plan watched now is still in the list, with its own name.
+    native.choices = { outcome: "ok", watched_kind: "TYPsunday", watched_ministry: "MINworship", choices: [
+      { id: "PLA0000nov29", day: "2026-11-29", name: "Nov 29, 2026", shared: true, kind: "TYPsunday", ministry: "MINworship" },
+      { id: "PLA0000dec06", day: "2026-12-06", name: "Dec 6, 2026", shared: true, kind: "TYPsunday", ministry: "MINworship" }] };
+    const app = await launch();
+    await app.waitFor("Moved on to");
+    expect(dom.seen()).toContain("Moved on to Sunday, December 6 · Dec 6, 2026 because Sunday, November 29 has passed.");
+    expect(dom.seen()).not.toContain("Ozzie is waiting for the next plan");
+    const saved = JSON.parse(storage.getItem("ozzie.church-system.v1")!) as { connection: { service_id: string } };
+    expect(saved.connection.service_id).toBe("PLA0000dec06");
+    expect(native.calls.filter(([c]) => c === "church_system_check").map(([, a]) => a.serviceId)).toEqual(["PLA0000dec06"]);
+  }, 60_000);
+
+  it("waiting for B1 Church's next plan, Ozzie never calls it by last week's name or says nothing is listed", async () => {
+    seed("b1");
+    vi.setSystemTime(new Date("2026-11-24T15:05:00Z"));
+    // Another service's plan is listed, none of the watched plan's type.
+    native.choices = { outcome: "ok", watched_kind: "TYPsunday", choices: [{ id: "PLA0000youth", day: "2026-11-25", name: "Nov 25, 2026", shared: true, kind: "TYPyouth" }] };
+    const app = await launch();
+    await app.waitFor("Ozzie is waiting for the next plan");
+    expect(dom.seen()).not.toContain("Sunday Gathering plan");
+    expect(dom.seen()).not.toContain("No upcoming");
+    await app.go("Services");
+    expect(dom.seen()).not.toContain("No upcoming");
+    const saved = JSON.parse(storage.getItem("ozzie.church-system.v1")!) as { connection: { service_id: string } };
+    expect(saved.connection.service_id).toBe("PLA0000nov22");
+  }, 60_000);
+
   it("moves on only to the next one of the same service; with none listed yet, it waits and says so", async () => {
     seed("b1");
     vi.setSystemTime(new Date("2026-11-24T15:05:00Z"));

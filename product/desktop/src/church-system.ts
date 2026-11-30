@@ -175,8 +175,15 @@ export interface Connected { outcome: string; church: { id: string; name: string
  * day, and for B1 Church). `people`: how many people Breeze lists on it, counted only for the events on the soonest day
  * when several share it (native breeze.rs `MAX_PICK_COUNTS`); null where not counted.
  */
-export interface ServiceChoice { id: string; day: string; name: string | null; shared: boolean | null; time?: string | null; people?: number | null }
-export interface Choices { outcome: string; choices: ServiceChoice[] }
+export interface ServiceChoice {
+  id: string; day: string; name: string | null; shared: boolean | null; time?: string | null; people?: number | null;
+  /** B1 Church: the plan's plan type, which service it is one week of (an id of B1's); absent for a plan with no type, when not read, and for Breeze. */
+  kind?: string;
+  /** B1 Church: the plan's ministry, which may hold several services (an id of B1's); absent when not read, and for Breeze. */
+  ministry?: string;
+}
+/** `watched_kind`, `watched_ministry`: B1 Church's `kind` and `ministry` of the plan watched now, when the list was asked about it and B1 said. */
+export interface Choices { outcome: string; choices: ServiceChoice[]; watched_kind?: string; watched_ministry?: string }
 export interface Checked { outcome: string; capture: string | null }
 export interface SavedKey { system: SystemId; church_id: string }
 /** A check of a watched service kept on this Mac (native church_systems.rs `save_check`), from its file name alone. */
@@ -205,9 +212,11 @@ export function validChoices(raw: unknown): Choices {
     const time = typeof c.time === "string" && /^(?:[01]\d|2[0-3]):[0-5]\d$/u.test(c.time) ? c.time : null;
     const people = typeof c.people === "number" && Number.isSafeInteger(c.people) && c.people >= 0 && c.people <= 100_000 ? c.people : null;
     return id(c.id) && isDateOnly(c.day) ? [{ id: c.id as string, day: c.day, name: text(c.name, 200), shared: typeof c.shared === "boolean" ? c.shared : null,
-      ...(time ? { time } : {}), ...(people !== null ? { people } : {}) }] : [];
+      ...(time ? { time } : {}), ...(people !== null ? { people } : {}), ...(id(c.kind) ? { kind: c.kind as string } : {}),
+      ...(id(c.ministry) ? { ministry: c.ministry as string } : {}) }] : [];
   });
-  return { outcome: word(r.outcome), choices };
+  return { outcome: word(r.outcome), choices, ...(id(r.watched_kind) ? { watched_kind: r.watched_kind as string } : {}),
+    ...(id(r.watched_ministry) ? { watched_ministry: r.watched_ministry as string } : {}) };
 }
 /** Saved checks as native lists them: each with a file name of its form, a checked id and a real time; anything else is left out. */
 export function validSavedChecks(raw: unknown): SavedCheck[] {
@@ -229,9 +238,12 @@ export const churchSystems = {
     call<unknown>("church_system_connect", { system, address, how }, outcome => ({ outcome, church: null })).then(validConnected),
   verify: (system: SystemId, churchId: string) =>
     call<unknown>("church_system_verify", { system, churchId }, outcome => ({ outcome, church: null })).then(validConnected),
-  /** `from`: the first day the page counts as upcoming (system-setup.ts `listedToday`), so native counts who is on each of that day's events. */
-  choices: (system: OtherSystem, churchId: string, from?: string) =>
-    call<unknown>("church_system_choices", { system, churchId, ...(from ? { from } : {}) }, outcome => ({ outcome, choices: [] })).then(validChoices),
+  /**
+   * `from`: the first day the page counts as upcoming (system-setup.ts `listedToday`), so native counts who is on each of that day's events.
+   * `watched`: the plan watched now, so B1 Church says which service it is one week of (`Choices.watched_kind`). B1 Church only.
+   */
+  choices: (system: OtherSystem, churchId: string, from?: string, watched?: string) =>
+    call<unknown>("church_system_choices", { system, churchId, ...(from ? { from } : {}), ...(watched && system === "b1" ? { watched } : {}) }, outcome => ({ outcome, choices: [] })).then(validChoices),
   check: (system: SystemId, churchId: string, serviceId: string | null, zone: string | null) =>
     call<Checked>("church_system_check", { system, churchId, serviceId, zone }, outcome => ({ outcome, capture: null })),
   forget: (system: SystemId, churchId: string) =>

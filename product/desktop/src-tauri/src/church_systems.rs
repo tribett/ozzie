@@ -190,11 +190,22 @@ pub struct Choice {
     /// Breeze: how many people are listed on it, read only for the events on the soonest day when several share it
     /// (breeze.rs `MAX_PICK_COUNTS`); null where not read, and for B1 Church.
     pub people: Option<u32>,
+    /// B1 Church: the plan's plan type, which service it is one week of (an id of B1's, b1.rs `plan_kind`); null for a
+    /// plan with no type, elsewhere, or when it couldn't be read.
+    pub kind: Option<String>,
+    /// B1 Church: the plan's ministry, which may hold several services (an id of B1's); null elsewhere or when it
+    /// couldn't be read.
+    pub ministry: Option<String>,
 }
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct Choices {
     pub outcome: &'static str,
     pub choices: Vec<Choice>,
+    /// B1 Church: `kind` of the plan watched now (`watched`), which has usually passed and isn't listed; null when
+    /// none was named, it has no type, B1 no longer has it, or it couldn't be read.
+    pub watched_kind: Option<String>,
+    /// B1 Church: `ministry` of the plan watched now, the same way.
+    pub watched_ministry: Option<String>,
 }
 /// A check: "ok" with the capture's JSON (core/src/church-systems/types.ts checks it again), or one closed word.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -396,6 +407,7 @@ pub(crate) fn choices_with(
     system: System,
     church: &str,
     from: Option<&str>,
+    watched: Option<&str>,
     http: &dyn Http,
     clock: &dyn Clock,
     pacer: &Pacer,
@@ -404,6 +416,8 @@ pub(crate) fn choices_with(
     let none = |outcome| Choices {
         outcome,
         choices: Vec::new(),
+        watched_kind: None,
+        watched_ministry: None,
     };
     if system == System::Genesis {
         return none("unsupported");
@@ -417,19 +431,30 @@ pub(crate) fn choices_with(
         Err(word) => return none(word),
     };
     let listed = match system {
-        System::B1 => b1::plans(http, clock, &key, &church).map(|plans| {
-            plans
-                .into_iter()
-                .map(|p| Choice {
-                    id: p.id.as_str().to_owned(),
-                    day: p.service_date.to_string(),
-                    name: p.name.map(|n| n.as_str().to_owned()),
-                    shared: p.shared,
-                    time: None,
-                    people: None,
-                })
-                .collect()
-        }),
+        // The plan watched now, when the page names it: B1 says which service it is one week of in the same request
+        // (b1.rs `plans_after`). Anything that isn't a plain id is not asked about.
+        System::B1 => {
+            let watched = watched.and_then(Id::new);
+            b1::plans_after(http, clock, &key, &church, watched.as_ref()).map(|list| {
+                let text = |id: Option<Id>| id.map(|k| k.as_str().to_owned());
+                let kind = (text(list.watched_kind), text(list.watched_ministry));
+                let choices = list
+                    .choices
+                    .into_iter()
+                    .map(|p| Choice {
+                        id: p.id.as_str().to_owned(),
+                        day: p.service_date.to_string(),
+                        name: p.name.map(|n| n.as_str().to_owned()),
+                        shared: p.shared,
+                        time: None,
+                        people: None,
+                        kind: text(p.kind),
+                        ministry: text(p.ministry),
+                    })
+                    .collect();
+                (choices, kind)
+            })
+        }
         _ => breeze::events(
             http,
             clock,
@@ -439,7 +464,7 @@ pub(crate) fn choices_with(
             from.and_then(ozzie_church_systems::capture::Date::parse),
         )
         .map(|events| {
-            events
+            let choices = events
                 .into_iter()
                 .map(|e| Choice {
                     id: e.id.as_str().to_owned(),
@@ -448,14 +473,19 @@ pub(crate) fn choices_with(
                     shared: None,
                     time: e.time,
                     people: e.people,
+                    kind: None,
+                    ministry: None,
                 })
-                .collect()
+                .collect();
+            (choices, (None, None))
         }),
     };
     match listed {
-        Ok(choices) => Choices {
+        Ok((choices, (watched_kind, watched_ministry))) => Choices {
             outcome: "ok",
             choices,
+            watched_kind,
+            watched_ministry,
         },
         Err(error) => none(error.word()),
     }
@@ -762,6 +792,7 @@ pub async fn church_system_choices(
     system: String,
     church_id: String,
     from: Option<String>,
+    watched: Option<String>,
 ) -> Result<Choices, &'static str> {
     let system = system_of(&system)?;
     let shared = state.inner().0.clone();
@@ -770,6 +801,7 @@ pub async fn church_system_choices(
             system,
             &church_id,
             from.as_deref(),
+            watched.as_deref(),
             &http,
             &shared.clock,
             &shared.pacer,
@@ -781,6 +813,8 @@ pub async fn church_system_choices(
         Err(error) => Choices {
             outcome: error.word(),
             choices: Vec::new(),
+            watched_kind: None,
+            watched_ministry: None,
         },
     })
     .await

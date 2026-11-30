@@ -224,6 +224,53 @@ export function systemCounts(capture: Pick<SystemCapture, "assignments">): { sch
 export function soonest(choices: readonly ServiceChoice[], today: string): ServiceChoice | null {
   return [...choices].filter(c => c.day >= today).sort((a, b) => a.day.localeCompare(b.day) || a.id.localeCompare(b.id))[0] ?? null;
 }
+/**
+ * What Ozzie says while the watched service's day has passed and its next one isn't found. A B1 plan's name is that
+ * week's own (often its date), so the plan waited for is never called by it; and B1 may list plans of other services,
+ * so the line says what Ozzie found, never that nothing is listed.
+ */
+export const waitingForNext = (system: OtherSystem, serviceName: string | null, systemName: string): string => system === "b1"
+  ? "Ozzie hasn't found the next plan for this service in B1 Church yet. It looks again each time it checks."
+  : `No upcoming ${serviceName ? `${serviceName} ` : ""}event is listed in ${systemName} yet. Ozzie looks again each time it checks.`;
+/** The weekday of a `YYYY-MM-DD` day, 0 for Sunday; null for anything else. */
+const weekday = (day: string | null): number | null => {
+  const at = day ? Date.parse(`${day}T00:00:00Z`) : NaN;
+  return Number.isFinite(at) ? new Date(at).getUTCDay() : null;
+};
+/** What is known of the service watched now: its name and day as kept on this Mac, and B1 Church's plan type and ministry when the list said them. */
+export interface WatchedService { name: string | null; day: string | null; kind: string | null; ministry: string | null }
+/**
+ * The plans or events that are later weeks of the service watched now, so Ozzie moves on to that service's next one and
+ * never to another kind of plan or event (final review M2). A B1 plan's name can't tell alone: B1 names a new plan by
+ * its date ("Dec 6, 2026"), so no later plan ever has last week's name. Only ones after the watched day: the list
+ * still holds the watched plan the day after its service, and a second service on the watched day isn't "next".
+ * - B1 Church says the watched plan's plan type: the plans of that type, whatever they are named or whatever weekday
+ *   they are on (a Christmas Eve plan of the Sunday type is that service's next one).
+ * - It says only its ministry (a plan with no type): a ministry may hold several services, so only that ministry's
+ *   plans with the watched plan's name or on its weekday. A Wednesday plan is never taken for the Sunday one.
+ * - Neither is known (Breeze; a watched plan B1 no longer has; an answer that couldn't be read): the ones with the
+ *   watched service's own name. With no name kept either, Breeze's events are all taken, as before; for B1 Church
+ *   nothing is, and Ozzie waits rather than move on to a plan it can't tell is the same service.
+ */
+export function sameService(choices: readonly ServiceChoice[], watched: WatchedService, system: OtherSystem = "breeze"): ServiceChoice[] {
+  const later = choices.filter(x => !watched.day || x.day > watched.day);
+  if (watched.kind) return later.filter(x => x.kind === watched.kind);
+  const on = weekday(watched.day);
+  if (watched.ministry) return later.filter(x => x.ministry === watched.ministry && ((watched.name !== null && x.name === watched.name) || (on !== null && weekday(x.day) === on)));
+  if (!watched.name) return system === "b1" ? [] : later;
+  return later.filter(x => x.name === watched.name);
+}
+/**
+ * The next one of the watched service among `same` (`sameService`): on the soonest day on or after `today`. Two of
+ * them on that day (one plan type's "9am" and "11am") stay apart by name: the one with the watched name, else the
+ * first by id. The name decides only within one day, so a week renamed "Advent Sunday" is never skipped.
+ */
+export function nextOf(same: readonly ServiceChoice[], watchedName: string | null, today: string): ServiceChoice | null {
+  const first = soonest(same, today);
+  if (!first) return null;
+  const thatDay = same.filter(x => x.day === first.day);
+  return (watchedName ? soonest(thatDay.filter(x => x.name === watchedName), today) : null) ?? first;
+}
 /** A name that reads like a service: "Sunday Service", "Worship", "Mass", "Gathering". */
 const SERVICE_NAME = /\b(?:service|services|worship|mass|gathering|celebration|sunday)\b/iu;
 /** Why Ozzie picked the one it did among several on the same day, as the first result says it. */

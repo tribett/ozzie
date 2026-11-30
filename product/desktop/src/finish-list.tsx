@@ -150,7 +150,8 @@ export function FinishSettingUp({ facts, onStartWithMac, onChooseService, onKids
       case "waiting": return <p className="finish-body">
         {w.system === "planning-center"
           ? `When someone at your church makes the next ${facts.plan.service ? `${facts.plan.service} ` : ""}plan in Planning Center Services, Ozzie finds it by itself. It looks again every hour while it's open. If it's the only service with a plan, Ozzie starts watching it by itself; otherwise it asks you on Today.`
-          : `When someone at your church adds the next ${facts.plan.service ? `${facts.plan.service} ` : ""}${w.system === "b1" ? "plan" : "event"} in ${w.name}, Ozzie finds it by itself and watches it. It looks again each time it checks.`}</p>;
+          : w.system === "b1" ? `When someone at your church adds the next plan for this service in ${w.name}, Ozzie finds it by itself and watches it. It looks again each time it checks.`
+          : `When someone at your church adds the next ${facts.plan.service ? `${facts.plan.service} ` : ""}event in ${w.name}, Ozzie finds it by itself and watches it. It looks again each time it checks.`}</p>;
       case "more": return moreBody ?? null;
     }
   };

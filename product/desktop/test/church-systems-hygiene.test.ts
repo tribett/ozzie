@@ -113,7 +113,9 @@ describe("Finish setting up for a church on another system", () => {
     React.createElement(FinishSettingUp, { facts, onStartWithMac: () => {}, onChooseService: () => {}, onKidsRules: () => {}, onChooseAi: () => {},
       store: { get: () => ({ notNow: [], hidden: false }), notNow: () => {}, hide: () => {} } }))).replace(/&#x27;/gu, "'");
   it("says the next plan or event is found in the church's own system", () => {
-    expect(shown("b1")).toContain("When someone at your church adds the next Sunday Gathering plan in B1 Church, Ozzie finds it by itself and watches it.");
+    // A B1 plan's name is that week's own (often its date): the next plan is never called by it.
+    expect(shown("b1")).toContain("When someone at your church adds the next plan for this service in B1 Church, Ozzie finds it by itself and watches it.");
+    expect(shown("b1")).not.toContain("Sunday Gathering plan");
     expect(shown("breeze")).toContain("adds the next Sunday Gathering event in Breeze");
     expect(shown("b1")).not.toContain("Planning Center");
   });

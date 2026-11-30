@@ -498,6 +498,7 @@ fn the_plans_to_choose_from() {
             System::B1,
             CHURCH,
             None,
+            None,
             &b1_church(),
             &clock,
             &pacer,
@@ -510,6 +511,7 @@ fn the_plans_to_choose_from() {
         choices_with(
             System::Genesis,
             "CHGfict",
+            None,
             None,
             &b1_church(),
             &clock,
@@ -534,10 +536,27 @@ fn the_plans_to_choose_from() {
         .with(
             &format!("{B1}/doing/plans/ids"),
             200,
-            serde_json::json!([{"id": "PLAfict01", "prepared": false}, {"id": "PLAfict02", "prepared": true}]),
+            // B1's own answer also names the plan watched now (PLAfict00, last week's: asked about, not listed), and
+            // which service each plan is one week of: its plan type, or its ministry when it has no type.
+            serde_json::json!([
+                {"id": "PLAfict01", "prepared": false, "planTypeId": "TYPfict01", "ministryId": "MINfict01"},
+                {"id": "PLAfict02", "prepared": true, "planTypeId": null, "ministryId": "MINfict01"},
+                {"id": "PLAfict00", "prepared": false, "planTypeId": "TYPfict01", "ministryId": "MINfict01"},
+            ]),
         );
-    let listed = choices_with(System::B1, CHURCH, None, &fake, &clock, &pacer, &store);
+    let listed = choices_with(
+        System::B1,
+        CHURCH,
+        None,
+        Some("PLAfict00"),
+        &fake,
+        &clock,
+        &pacer,
+        &store,
+    );
     assert_eq!(listed.outcome, "ok");
+    assert_eq!(listed.watched_kind.as_deref(), Some("TYPfict01"));
+    assert_eq!(listed.watched_ministry.as_deref(), Some("MINfict01"));
     assert_eq!(
         listed.choices,
         vec![
@@ -548,6 +567,8 @@ fn the_plans_to_choose_from() {
                 shared: Some(true),
                 time: None,
                 people: None,
+                kind: Some("TYPfict01".into()),
+                ministry: Some("MINfict01".into()),
             },
             Choice {
                 id: "PLAfict02".into(),
@@ -556,9 +577,21 @@ fn the_plans_to_choose_from() {
                 shared: Some(false),
                 time: None,
                 people: None,
+                kind: None,
+                ministry: Some("MINfict01".into()),
             },
         ]
     );
+    // Nothing watched, or something that isn't an id: the same list, and nothing said about a watched plan.
+    for watched in [None, Some("not an id"), Some("../PLAfict00")] {
+        let listed = choices_with(
+            System::B1, CHURCH, None, watched, &fake, &clock, &pacer, &store,
+        );
+        assert_eq!(listed.outcome, "ok");
+        assert_eq!(listed.choices.len(), 2);
+        assert_eq!(listed.watched_kind, None);
+        assert_eq!(listed.watched_ministry, None);
+    }
 }
 
 #[test]
@@ -1024,6 +1057,7 @@ fn a_keychain_call_waiting_on_macos_is_known_while_it_waits_and_forgotten_once_i
     let choices = choices_with(
         System::B1,
         CHURCH,
+        None,
         None,
         &b1_church(),
         &FixedClock::new(),

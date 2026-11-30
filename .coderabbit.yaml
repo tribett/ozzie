@@ -1,0 +1,35 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# CodeRabbit reviews pull requests on the public Ozzie repository (free for open source).
+# It comments only; it never approves or merges. Ozzie's own rules are in docs/handoff/NEVER-LIST.md.
+language: en-US
+tone_instructions: "Plain, direct English. Say what is wrong and what input shows it. No praise, no jokes."
+reviews:
+  profile: chill
+  path_filters:
+    - "!pnpm-lock.yaml"
+    - "!**/Cargo.lock"
+    - "!core/test/church-systems/captures/**"
+    - "!docs/images/**"
+  path_instructions:
+    - path: "**"
+      instructions: >-
+        Ozzie reads a church's scheduling system and must never overstate what it knows: "couldn't be verified"
+        is always better than a wrong "covered" or a wrong suggestion of who is free. Flag any change that turns
+        an unknown, failed or partial read into a confident answer. Flag any change that adds a write to a church
+        system, a new network host, or a secret in the repository. People's names must never reach an AI model:
+        flag anything that sends a name, email or phone number instead of a placeholder. Test data must be
+        fictional. See docs/handoff/NEVER-LIST.md.
+    - path: "product/desktop/src/**"
+      instructions: >-
+        Text a person reads must be plain English. It never says skills, sessions, agent, log, connector or
+        harness. Buttons name the person and the effect; never a bare "Approve" or "Block". Ozzie never scores,
+        ranks or labels a person, and is never described as a person, pastor or shepherd.
+    - path: "core/church-systems/**"
+      instructions: >-
+        Every read is a GET of a fixed path on the system's one host. Only named fields are read. A wrong type
+        makes the read invalid; it is never guessed. Check that a new field cannot give a wrong answer where
+        there was none before.
+    - path: "core/native-auth/**"
+      instructions: >-
+        Sign-in and Keychain code. Tokens stay in native code and the Keychain and never reach the page, a log,
+        an error message or a model. Check failure paths: nothing is saved on a refused or cancelled sign-in.
