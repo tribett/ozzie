@@ -12,7 +12,10 @@ import { sundayOperations } from "../../../core/src/operations-capture.js";
 import { buildSystemBrief } from "../../../core/src/church-systems/brief.js";
 import { fictionalB1, fictionalBreeze } from "../../../core/src/church-systems/fictional.js";
 import type { SystemCapture } from "../../../core/src/church-systems/types.js";
-import { breezeUntimedCapture } from "../../../core/test/church-systems/fixtures.js";
+import { b1KidsCapture, breezeUntimedCapture } from "../../../core/test/church-systems/fixtures.js";
+import { withSystemKids } from "../../../core/src/church-systems/kids.js";
+import { KIDS_RULES } from "../../../core/test/harness/fixtures.js";
+import { fewConfirmedTitle } from "../src/sunday-page.js";
 import { wednesdayCapture } from "../../../core/test/fixtures/service-days/wednesday.js";
 import { findGroups, findItems, GROUPS, listsForFind, nameColumns, namesUnaskable, NO_ROLE, planPeople, rulesHeadings, startingPoints, unaskableWords, type FindInput, type FindItem,
   type FindService } from "../src/find-items.js";
@@ -42,6 +45,49 @@ const titlesIn = (input: FindInput, typed: string, group?: string) => found(inpu
 const PC_NAMES = Object.values(nov22Capture().names);
 
 describe("the Services page's findings, for every service watched", () => {
+  it("a kids rule's finding at a service time names that time, so two of one team are told apart (review of issue 50)", () => {
+    // B1 Church: Kids Ministry's Nursery at 9:00 and Preschool at 11:00, one person accepted at each, the rule asks 2.
+    const kidsPlan = b1KidsCapture();
+    const NINE = { starts_at: "2026-11-22T09:00:00-06:00", ends_at: "2026-11-22T10:30:00-06:00" };
+    const ELEVEN = { starts_at: "2026-11-22T11:00:00-06:00", ends_at: "2026-11-22T12:30:00-06:00" };
+    const timed: SystemCapture = { ...kidsPlan, service: { ...kidsPlan.service!, ends_at: ELEVEN.ends_at, times: 2 },
+      positions: kidsPlan.positions.map(p => p.id === "POS-nursery" ? { ...p, time: NINE } : p.id === "POS-pre" ? { ...p, time: ELEVEN } : p) };
+    const kidsTitles = (c: SystemCapture) => {
+      const systemKids = withSystemKids(rules, "b1:CHU0000cedar", "GRP-kids", 2, "Kids Ministry").systemKids!;
+      const built = buildSystemBrief(c, { confirmedZone: "America/Chicago", systemKids }, c.completed_at, { fictional: true });
+      if (!built.ok) throw new Error(built.reason);
+      const service: FindService = { name: null, brief: built.brief, decisions: [], operations: null, names: c.names, capture: c, key: k => k };
+      return findItems(base({ services: [service] })).filter(i => i.title.includes("fewer confirmed")).map(i => i.title);
+    };
+    expect(kidsTitles(timed)).toEqual([
+      "Kids Ministry has fewer confirmed people than your rule asks, Sun 9:00 AM", "Kids Ministry has fewer confirmed people than your rule asks, Sun 11:00 AM"]);
+    // With no church time zone known (or one this Mac doesn't know), the time is on this Mac's clock, as the card says it
+    // (sunday-page.tsx `onChurchClock`), never on UTC's (second review of issue 50, L).
+    for (const zone of [null, "Not/AZone"]) {
+      const systemKids = withSystemKids(rules, "b1:CHU0000cedar", "GRP-kids", 2, "Kids Ministry").systemKids!;
+      const built = buildSystemBrief(timed, { confirmedZone: "America/Chicago", systemKids }, timed.completed_at, { fictional: true });
+      if (!built.ok) throw new Error(built.reason);
+      const brief = { ...built.brief, time_zone: zone };
+      const f = brief.findings.find(x => x.kind === "too-few-confirmed")!;
+      const card = /at (\d{1,2}:\d{2}\s[AP]M)\.$/u.exec(fewConfirmedTitle(f, undefined, false, zone))![1]!;
+      const day = new Date(f.position!.interval!.starts_at).toLocaleString("en-US", { weekday: "short" });
+      const row = findItems(base({ services: [{ name: null, brief, decisions: [], operations: null, names: timed.names, capture: timed, key: k => k }] }))
+        .find(i => i.title.includes("fewer confirmed"))!;
+      expect(row.title, String(zone)).toBe(`Kids Ministry has fewer confirmed people than your rule asks, ${day} ${card}`);
+    }
+    // Counted across the service, said by no time, as before.
+    expect(kidsTitles(b1KidsCapture())).toEqual(["Kids Ministry has fewer confirmed people than your rule asks"]);
+    // Planning Center's kids rule counts at each service time too: its finding names its time (the fictional church's
+    // 14:30 UTC service, on its Eastern clock).
+    const pc = withFictionalOperations(nov22Capture());
+    const pcBrief: FindService = { name: null, brief: buildSundayBrief(pc, KIDS_RULES, pc.completed_at, true), decisions: [], operations: null, names: pc.names, capture: pc, key: k => k };
+    const pcKids = pcBrief.brief.findings.filter(f => f.kind === "too-few-confirmed");
+    expect(pcKids.length).toBeGreaterThan(0);
+    expect(pcKids.every(f => f.position?.interval)).toBe(true);
+    expect(findItems(base({ services: [pcBrief] })).filter(i => i.title.includes("fewer confirmed")).map(i => i.title))
+      .toEqual(pcKids.map(f => `${f.position!.name} has fewer confirmed people than your rule asks, Sun 9:30 AM`));
+  });
+
   it("lists each open card in the page's words, Needs a decision before Worth a look, going to that card", () => {
     const input = base({ services: [pcService()] });
     const decide = findItems(input).filter(i => i.group === "decide");

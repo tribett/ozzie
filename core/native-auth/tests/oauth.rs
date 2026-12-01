@@ -773,6 +773,418 @@ fn a_refresh_the_same_check_refuses_signs_nothing_out() {
         assert_eq!(store.get("local:1001", "1001").unwrap(), previous);
     }
 }
+/// Issue 57: a new sign-in Planning Center answered with tokens, then stopped before its save wrote
+/// them. Runs a one-time step at a chosen point (as the person cancelling there, or the clock
+/// running out there, would), and otherwise answers as `Refusing` does. Fictional values only.
+type Step = Box<dyn FnOnce() + Send>;
+struct Stopping {
+    inner: Arc<Refusing>,
+    /// Run once the token exchange is in hand (before it is returned).
+    at_exchange: Mutex<Option<Step>>,
+    /// Run once the identity read is in hand (before it is returned).
+    at_identity: Mutex<Option<Step>>,
+    /// The exchange itself fails after its step: Planning Center handed back no tokens.
+    exchange_fails: bool,
+}
+impl Stopping {
+    fn new(inner: Arc<Refusing>) -> Arc<Self> {
+        Self::failing(inner, false)
+    }
+    fn failing(inner: Arc<Refusing>, exchange_fails: bool) -> Arc<Self> {
+        Arc::new(Self {
+            inner,
+            at_exchange: Mutex::default(),
+            at_identity: Mutex::default(),
+            exchange_fails,
+        })
+    }
+}
+fn run(step: &Mutex<Option<Step>>) {
+    let step = step.lock().unwrap().take();
+    if let Some(step) = step {
+        step();
+    }
+}
+impl Provider for Stopping {
+    fn exchange(&self, c: &str, code: &str, v: &str) -> Result<Tokens, AuthError> {
+        run(&self.at_exchange);
+        if self.exchange_fails {
+            return Err(AuthError::ProviderFailure);
+        }
+        self.inner.exchange(c, code, v)
+    }
+    fn organization(&self, a: &str) -> Result<String, AuthError> {
+        self.inner.organization(a)
+    }
+    fn organization_detailed(&self, a: &str) -> Result<String, OrganizationFailure> {
+        let answer = self.inner.organization_detailed(a);
+        run(&self.at_identity);
+        answer
+    }
+    fn refresh(&self, c: &str, r: &str) -> Result<Tokens, AuthError> {
+        self.inner.refresh(c, r)
+    }
+    fn revoke(&self, c: &str, t: &str, h: &str) -> Result<(), AuthError> {
+        self.inner.revoke(c, t, h)
+    }
+}
+/// A store that runs a one-time step at its next read, or refuses every write (a Keychain write
+/// that failed, or whose outcome isn't known).
+#[derive(Default)]
+struct Stalling {
+    store: MemoryStore,
+    at_read: Mutex<Option<Step>>,
+    unwritable: std::sync::atomic::AtomicBool,
+}
+impl CredentialStore for Stalling {
+    fn put(&self, w: &str, o: &str, value: &[u8]) -> Result<(), StoreError> {
+        if self.unwritable.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(StoreError::Unavailable);
+        }
+        self.store.put(w, o, value)
+    }
+    fn get(&self, w: &str, o: &str) -> Result<Option<Vec<u8>>, StoreError> {
+        run(&self.at_read);
+        self.store.get(w, o)
+    }
+    fn delete(&self, w: &str, o: &str) -> Result<(), StoreError> {
+        self.store.delete(w, o)
+    }
+    fn accounts(&self) -> Result<Vec<(String, String)>, StoreError> {
+        self.store.accounts()
+    }
+}
+/// How a sign-in is stopped after Planning Center answered it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Stop {
+    /// The person pressed Cancel.
+    Cancel,
+    /// Another sign-in or a church switch stopped this controller (`interrupt`): its next check refuses.
+    Interrupt,
+    /// The five minutes a sign-in has ran out.
+    Expire,
+}
+impl Stop {
+    fn error(self) -> AuthError {
+        match self {
+            Stop::Cancel | Stop::Interrupt => AuthError::Cancelled,
+            Stop::Expire => AuthError::Expired,
+        }
+    }
+    fn step(self, auth: &Arc<AuthController>, clock: &Arc<std::sync::atomic::AtomicU64>) -> Step {
+        let (auth, clock) = (Arc::downgrade(auth), clock.clone());
+        Box::new(move || match self {
+            Stop::Cancel => auth.upgrade().unwrap().cancel(),
+            Stop::Interrupt => auth.upgrade().unwrap().interrupt(),
+            Stop::Expire => clock.store(ATTEMPT_LIFETIME_MS, std::sync::atomic::Ordering::SeqCst),
+        })
+    }
+}
+/// Where, between Planning Center's answer and the Keychain write, the sign-in is stopped.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum At {
+    /// The token exchange came back.
+    Exchange,
+    /// The identity read confirmed the church.
+    Identity,
+    /// The slot it would replace was read, just before the write.
+    SlotRead,
+}
+/// A sign-in controller on a clock the test moves: bound to 1001 as `local:1001`, or one-click.
+fn stoppable(
+    store: Arc<dyn CredentialStore>,
+    provider: Arc<Stopping>,
+    one_click: bool,
+) -> (Arc<AuthController>, Arc<std::sync::atomic::AtomicU64>) {
+    let clock = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let now = clock.clone();
+    let now: Arc<dyn Fn() -> u64 + Send + Sync> =
+        Arc::new(move || now.load(std::sync::atomic::Ordering::SeqCst));
+    let auth = if one_click {
+        AuthController::find_organization(
+            "fictional-app-client".into(),
+            "local:",
+            store,
+            provider,
+            now,
+        )
+    } else {
+        AuthController::new(
+            Binding {
+                workspace: "local:1001".into(),
+                organization: "1001".into(),
+                client_id: "fictional-client".into(),
+            },
+            store,
+            provider,
+            now,
+        )
+    };
+    (Arc::new(auth.unwrap()), clock)
+}
+/// Arms `stop` at `at`; false when that point is never reached on this path.
+fn arm(
+    at: At,
+    stop: Stop,
+    auth: &Arc<AuthController>,
+    clock: &Arc<std::sync::atomic::AtomicU64>,
+    provider: &Stopping,
+    store: &Stalling,
+) {
+    let step = Some(stop.step(auth, clock));
+    match at {
+        At::Exchange => *provider.at_exchange.lock().unwrap() = step,
+        At::Identity => *provider.at_identity.lock().unwrap() = step,
+        At::SlotRead => *store.at_read.lock().unwrap() = step,
+    }
+}
+#[test]
+fn issue_57_a_sign_in_stopped_after_planning_center_answered_is_signed_out_once() {
+    // Bound with nothing saved, bound with this church's older sign-in saved (another credential),
+    // or one-click. A bound sign-in with nothing saved never reads its slot before the write.
+    let kinds = [
+        ("bound", false, false),
+        ("bound, older saved", false, true),
+        ("one-click", true, false),
+    ];
+    for (kind, one_click, older) in kinds {
+        for at in [At::Exchange, At::Identity, At::SlotRead] {
+            if at == At::SlotRead && !one_click && !older {
+                continue;
+            }
+            for stop in [Stop::Cancel, Stop::Interrupt, Stop::Expire] {
+                for (refresh, revoked) in [
+                    (
+                        Some("fictional-refused-refresh"),
+                        ("fictional-refused-refresh", "refresh_token"),
+                    ),
+                    (None, ("fictional-refused-access", "access_token")),
+                ] {
+                    // Planning Center accepts the revoke, is out of reach, or refuses it: one
+                    // request, never retried, and the sign-in ends as it would have.
+                    for answer in [
+                        Ok(()),
+                        Err(AuthError::ProviderFailure),
+                        Err(AuthError::RevokeRefused),
+                    ] {
+                        let case = format!("{kind} {at:?} {stop:?} {refresh:?} {answer:?}");
+                        let store = Arc::new(Stalling::default());
+                        if older {
+                            let saved = saved_record(
+                                "1001",
+                                "fictional-other-access",
+                                "fictional-other-refresh",
+                            );
+                            store.put("local:1001", "1001", &saved).unwrap();
+                        }
+                        let before = store.store.0.lock().unwrap().clone();
+                        let inner = Refusing::new(refresh, Ok("1001".into()));
+                        *inner.revoke.lock().unwrap() = answer;
+                        let provider = Stopping::new(inner.clone());
+                        let (auth, clock) = stoppable(store.clone(), provider.clone(), one_click);
+                        let callback = callback_url(&auth);
+                        arm(at, stop, &auth, &clock, &provider, &store);
+                        let result = auth.callback(&callback);
+                        assert_eq!(result.as_ref().err(), Some(&stop.error()), "{case}");
+                        assert_eq!(*store.store.0.lock().unwrap(), before, "{case}");
+                        let client = if one_click {
+                            "fictional-app-client"
+                        } else {
+                            "fictional-client"
+                        };
+                        assert_eq!(
+                            inner.revoked(),
+                            [(
+                                client.to_string(),
+                                revoked.0.to_string(),
+                                revoked.1.to_string()
+                            )],
+                            "{case}"
+                        );
+                        let status = auth.status().unwrap();
+                        assert_ne!(status.state, ConnectionState::Connected, "{case}");
+                        match stop {
+                            Stop::Cancel => {
+                                assert_eq!(status.state, ConnectionState::Cancelled, "{case}")
+                            }
+                            Stop::Expire => {
+                                assert_eq!(status.state, ConnectionState::Expired, "{case}")
+                            }
+                            Stop::Interrupt => {}
+                        }
+                        if one_click {
+                            assert!(auth.adopt_found().is_err(), "{case}");
+                        }
+                        names_no_credential(&[
+                            format!("{result:?}"),
+                            format!("{status:?}"),
+                            serde_json::to_string(&status).unwrap(),
+                            serde_json::to_string(&result.err()).unwrap(),
+                        ]);
+                    }
+                }
+            }
+        }
+    }
+}
+#[test]
+fn issue_57_a_stopped_sign_in_any_saved_sign_in_may_be_is_never_signed_out() {
+    // Planning Center may hand back a credential saved here, for this church or another: same
+    // access token or same refresh token is the same credential, and signing it out would sign a
+    // working church out.
+    for held in [
+        ("fictional-refused-access", "fictional-other-refresh"),
+        ("fictional-other-access", "fictional-refused-refresh"),
+    ] {
+        for slot in ["1001", "2002"] {
+            for one_click in [false, true] {
+                for (at, stop) in [
+                    (At::Exchange, Stop::Cancel),
+                    (At::Exchange, Stop::Expire),
+                    (At::Identity, Stop::Cancel),
+                    (At::Identity, Stop::Interrupt),
+                    (At::SlotRead, Stop::Cancel),
+                ] {
+                    if at == At::SlotRead && !one_click && slot != "1001" {
+                        continue;
+                    }
+                    let case = format!("{held:?} {slot} {one_click} {at:?} {stop:?}");
+                    let store = Arc::new(Stalling::default());
+                    let theirs = saved_record(slot, held.0, held.1);
+                    store.put(&format!("local:{slot}"), slot, &theirs).unwrap();
+                    let inner = Refusing::new(Some("fictional-refused-refresh"), Ok("1001".into()));
+                    let provider = Stopping::new(inner.clone());
+                    let (auth, clock) = stoppable(store.clone(), provider.clone(), one_click);
+                    let callback = callback_url(&auth);
+                    arm(at, stop, &auth, &clock, &provider, &store);
+                    assert_eq!(auth.callback(&callback).err(), Some(stop.error()), "{case}");
+                    assert!(inner.revoked().is_empty(), "{case}");
+                    assert_eq!(
+                        store.get(&format!("local:{slot}"), slot).unwrap(),
+                        Some(theirs),
+                        "{case}"
+                    );
+                }
+            }
+        }
+    }
+    // Nor when this Mac can't tell what it keeps: the saved sign-ins can't be listed, or one
+    // can't be read.
+    for (unlisted, locked) in [(true, false), (false, true)] {
+        for one_click in [false, true] {
+            let case = format!("unlisted {unlisted} locked {locked} one-click {one_click}");
+            let store = Arc::new(Lockable::default());
+            store
+                .put(
+                    "local:2002",
+                    "2002",
+                    &saved_record("2002", "fictional-other-access", "fictional-other-refresh"),
+                )
+                .unwrap();
+            let inner = Refusing::new(Some("fictional-refused-refresh"), Ok("1001".into()));
+            let provider = Stopping::new(inner.clone());
+            let (auth, clock) = stoppable(store.clone(), provider.clone(), one_click);
+            let callback = callback_url(&auth);
+            *provider.at_exchange.lock().unwrap() = Some(Stop::Cancel.step(&auth, &clock));
+            store
+                .unlisted
+                .store(unlisted, std::sync::atomic::Ordering::SeqCst);
+            store
+                .locked
+                .store(locked, std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(
+                auth.callback(&callback).err(),
+                Some(AuthError::Cancelled),
+                "{case}"
+            );
+            assert!(inner.revoked().is_empty(), "{case}");
+        }
+    }
+}
+#[test]
+fn issue_57_a_keychain_write_that_failed_is_never_signed_out() {
+    // A refused or uncertain Keychain write may still hold the credential: it is left as it is.
+    for one_click in [false, true] {
+        let store = Arc::new(Stalling::default());
+        store
+            .unwritable
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let inner = Refusing::new(Some("fictional-refused-refresh"), Ok("1001".into()));
+        let provider = Stopping::new(inner.clone());
+        let (auth, _clock) = stoppable(store.clone(), provider.clone(), one_click);
+        let result = auth.callback(&callback_url(&auth));
+        assert_eq!(
+            result.as_ref().err(),
+            Some(&AuthError::Store(StoreError::Unavailable)),
+            "{one_click}"
+        );
+        assert!(inner.revoked().is_empty(), "{one_click}");
+        names_no_credential(&[format!("{result:?}"), format!("{:?}", auth.status())]);
+    }
+}
+#[test]
+fn issue_57_a_sign_in_stopped_before_planning_center_answered_has_nothing_to_sign_out() {
+    for one_click in [false, true] {
+        for stop in [Stop::Cancel, Stop::Expire] {
+            let case = format!("{one_click} {stop:?}");
+            // Stopped before the browser came back: the callback is not this attempt's any more
+            // (cancelled) or arrives too late (expired); nothing is exchanged.
+            let store = Arc::new(Stalling::default());
+            let inner = Refusing::new(Some("fictional-refused-refresh"), Ok("1001".into()));
+            let provider = Stopping::new(inner.clone());
+            let (auth, clock) = stoppable(store.clone(), provider.clone(), one_click);
+            let callback = callback_url(&auth);
+            stop.step(&auth, &clock)();
+            assert!(auth.callback(&callback).is_err(), "{case}");
+            assert!(inner.revoked().is_empty(), "{case}");
+            assert!(store.store.0.lock().unwrap().is_empty(), "{case}");
+            // Stopped during the exchange, which then handed back no tokens.
+            let store = Arc::new(Stalling::default());
+            let inner = Refusing::new(Some("fictional-refused-refresh"), Ok("1001".into()));
+            let provider = Stopping::failing(inner.clone(), true);
+            let (auth, clock) = stoppable(store.clone(), provider.clone(), one_click);
+            let callback = callback_url(&auth);
+            arm(At::Exchange, stop, &auth, &clock, &provider, &store);
+            assert_eq!(
+                auth.callback(&callback).err(),
+                Some(AuthError::ProviderFailure),
+                "{case}"
+            );
+            assert!(inner.revoked().is_empty(), "{case}");
+            assert!(store.store.0.lock().unwrap().is_empty(), "{case}");
+        }
+    }
+}
+#[test]
+fn issue_57_a_refresh_stopped_before_its_write_is_unchanged() {
+    // A refresh's own stop-before-write revoke (review M, L3) is its own; this issue adds none to
+    // it. Cancelled at the identity read: the renewed credential is signed out once, aside.
+    let store = Arc::new(Stalling::default());
+    let inner = Refusing::new(Some("fictional-refused-refresh"), Ok("1001".into()));
+    let provider = Stopping::new(inner.clone());
+    let (auth, clock) = stoppable(store.clone(), provider.clone(), false);
+    auth.callback(&callback_url(&auth)).unwrap();
+    let saved = store.get("local:1001", "1001").unwrap();
+    assert!(inner.revoked().is_empty());
+    arm(At::Identity, Stop::Cancel, &auth, &clock, &provider, &store);
+    assert_eq!(auth.refresh().err(), Some(AuthError::Cancelled));
+    assert_eq!(store.get("local:1001", "1001").unwrap(), saved);
+    // The aside revoke runs on its own thread; a second one, had this issue added it, would land
+    // before `refresh` returned or alongside the aside one.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while inner.revoked().is_empty() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert_eq!(
+        inner.revoked(),
+        [(
+            "fictional-client".to_string(),
+            "fictional-refreshed-refresh".to_string(),
+            "refresh_token".to_string()
+        )]
+    );
+}
 #[test]
 fn provider_denial_callback_is_denied_ends_the_attempt_and_saves_nothing() {
     // Onboarding spec N2: "You chose not to allow Ozzie" is told apart from cancelling on this Mac.
@@ -1088,4 +1500,195 @@ fn a_saved_record_naming_an_unknown_scope_set_is_refused() {
     let auth = controller(store.clone());
     assert_eq!(auth.refresh().err(), Some(AuthError::InvalidToken));
     assert_eq!(auth.status().unwrap().scopes, None);
+}
+
+/// Issue 57, review L1: two sign-ins that Planning Center may answer with the same credential, one
+/// stopped and signing it out. Every call is logged in order across both; the revoke can be held
+/// until the test releases it. Fictional values only.
+struct Holding {
+    name: &'static str,
+    log: Arc<Mutex<Vec<String>>>,
+    at_exchange: Mutex<Option<Step>>,
+    revoking: Mutex<Option<std::sync::mpsc::SyncSender<()>>>,
+    release: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+}
+impl Holding {
+    fn new(name: &'static str, log: &Arc<Mutex<Vec<String>>>) -> Arc<Self> {
+        Arc::new(Self {
+            name,
+            log: log.clone(),
+            at_exchange: Mutex::default(),
+            revoking: Mutex::default(),
+            release: Mutex::default(),
+        })
+    }
+    fn note(&self, what: &str) {
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("{} {what}", self.name));
+    }
+}
+impl Provider for Holding {
+    fn exchange(&self, _: &str, _: &str, _: &str) -> Result<Tokens, AuthError> {
+        self.note("exchange");
+        run(&self.at_exchange);
+        Ok(Tokens {
+            access_token: "fictional-held-access".into(),
+            refresh_token: Some("fictional-held-refresh".into()),
+            token_type: "bearer".into(),
+            expires_in: 7200,
+        })
+    }
+    fn organization(&self, _: &str) -> Result<String, AuthError> {
+        Ok("1001".into())
+    }
+    fn refresh(&self, _: &str, _: &str) -> Result<Tokens, AuthError> {
+        Err(AuthError::ProviderFailure)
+    }
+    fn revoke(&self, _: &str, _: &str, _: &str) -> Result<(), AuthError> {
+        self.note("revoke");
+        if let Some(revoking) = self.revoking.lock().unwrap().take() {
+            revoking.send(()).unwrap();
+        }
+        let release = self.release.lock().unwrap().take();
+        if let Some(release) = release {
+            release
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap();
+        }
+        self.note("revoked");
+        Ok(())
+    }
+}
+/// A sign-in bound to 1001 as `local:1001`, and its provider; A's is cancelled once its exchange
+/// is in hand and holds its revoke until released.
+fn holding(
+    name: &'static str,
+    store: &Arc<MemoryStore>,
+    log: &Arc<Mutex<Vec<String>>>,
+) -> (Arc<AuthController>, Arc<Holding>) {
+    let provider = Holding::new(name, log);
+    let auth = Arc::new(
+        AuthController::new(
+            Binding {
+                workspace: "local:1001".into(),
+                organization: "1001".into(),
+                client_id: "fictional-client".into(),
+            },
+            store.clone(),
+            provider.clone(),
+            Arc::new(|| 0),
+        )
+        .unwrap(),
+    );
+    (auth, provider)
+}
+fn hold_revoke(
+    auth: &Arc<AuthController>,
+    provider: &Holding,
+) -> (
+    std::sync::mpsc::Receiver<()>,
+    std::sync::mpsc::SyncSender<()>,
+) {
+    let (revoking_tx, revoking_rx) = std::sync::mpsc::sync_channel(1);
+    let (release_tx, release_rx) = std::sync::mpsc::sync_channel(1);
+    let weak = Arc::downgrade(auth);
+    *provider.at_exchange.lock().unwrap() =
+        Some(Box::new(move || weak.upgrade().unwrap().cancel()));
+    *provider.revoking.lock().unwrap() = Some(revoking_tx);
+    *provider.release.lock().unwrap() = Some(release_rx);
+    (revoking_rx, release_tx)
+}
+#[test]
+fn issue_57_review_l1_no_second_receiver_listens_while_a_stopped_sign_in_signs_out() {
+    // The app's own guard: the revoke runs on the stopped sign-in's receiver thread, which holds the
+    // one fixed callback address until it ends. A second sign-in's receiver can't start meanwhile,
+    // so its browser callback (and its exchange) can't arrive before that sign-out has finished.
+    use std::{
+        io::{Read, Write},
+        net::TcpStream,
+    };
+    let _port = LOOPBACK.lock().unwrap_or_else(|e| e.into_inner());
+    let store = Arc::new(MemoryStore::default());
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let (first, first_provider) = holding("a", &store, &log);
+    let (second, _) = holding("b", &store, &log);
+    let (revoking, release) = hold_revoke(&first, &first_provider);
+    let callback = callback_url(&first);
+    let path = callback
+        .strip_prefix("http://127.0.0.1:42819")
+        .unwrap()
+        .to_string();
+    let mut receiver = ozzie_native_auth::callback::CallbackServer::start(first.clone()).unwrap();
+    let browser = std::thread::spawn(move || {
+        let mut stream = TcpStream::connect("127.0.0.1:42819").unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .unwrap();
+        write!(
+            stream,
+            "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:42819\r\n\r\n"
+        )
+        .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).map(|_| response)
+    });
+    revoking
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    let _ = callback_url(&second);
+    assert!(matches!(
+        ozzie_native_auth::callback::CallbackServer::start(second.clone()),
+        Err(AuthError::InvalidConfiguration)
+    ));
+    release.send(()).unwrap();
+    assert!(browser.join().unwrap().is_ok());
+    receiver.stop();
+    assert_eq!(first.status().unwrap().state, ConnectionState::Cancelled);
+    // Once the first receiver has ended, the next one listens.
+    let mut next = ozzie_native_auth::callback::CallbackServer::start(second.clone()).unwrap();
+    next.stop();
+    assert_eq!(
+        *log.lock().unwrap(),
+        ["a exchange", "a revoke", "a revoked"]
+    );
+}
+#[test]
+fn issue_57_review_l1_a_second_sign_in_waits_for_a_stopped_one_to_finish_signing_out() {
+    // Beyond the receiver's address: a second sign-in's callback, here delivered directly, is not
+    // exchanged until the first sign-in's check of the saved sign-ins and its revoke have ended.
+    // Otherwise Planning Center could hand the second the credential the first is signing out.
+    let store = Arc::new(MemoryStore::default());
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let (first, first_provider) = holding("a", &store, &log);
+    let (second, _) = holding("b", &store, &log);
+    let (revoking, release) = hold_revoke(&first, &first_provider);
+    let (first_callback, second_callback) = (callback_url(&first), callback_url(&second));
+    let worker = first.clone();
+    let first_result = std::thread::spawn(move || worker.callback(&first_callback));
+    revoking
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    let worker = second.clone();
+    let second_result = std::thread::spawn(move || worker.callback(&second_callback));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(300);
+    while !log.lock().unwrap().iter().any(|line| line == "b exchange")
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    release.send(()).unwrap();
+    assert_eq!(
+        first_result.join().unwrap().err(),
+        Some(AuthError::Cancelled)
+    );
+    assert_eq!(
+        second_result.join().unwrap().unwrap().state,
+        ConnectionState::Connected
+    );
+    assert_eq!(
+        *log.lock().unwrap(),
+        ["a exchange", "a revoke", "a revoked", "b exchange"]
+    );
 }

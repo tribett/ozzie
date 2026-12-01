@@ -13,7 +13,7 @@
 // are looked up on this Mac with labels of their own (KeptNames), never minted in the session shared with the AI.
 import { dayPage, DRAFT_ASK, mentionsBackgroundCheck } from "../ask.js";
 import { fold } from "../draft-request.js";
-import { BACKGROUND_CHECKS, BACKGROUND_LINE, backgroundChecksOn, forModels, kidsTeams } from "../kids-rules.js";
+import { BACKGROUND_CHECKS, BACKGROUND_LINE, backgroundChecksOn, forModels, kidsTeams, mayBeServing } from "../kids-rules.js";
 import { longDate, SUNDAY_WORDS, type DayWords } from "../service-day.js";
 import { rosterNeedsYou, rosterSummary, type Finding, type RosterRole } from "../sunday-brief.js";
 import { canRemind } from "../reminder-draft.js";
@@ -230,7 +230,8 @@ function finding(row: Row, said: SaidDay = NO_DAY, day: Day = null, here: Here |
     }
     case "fewer confirmed than the church rules ask": {
       const c = num(row["confirmed"]) ?? 0, needed = num(row["needed"]), asked = num(row["asked_no_answer"]) ?? 0, unsent = num(row["request_not_sent"]) ?? 0;
-      // No service time (B1 Church counts across the service; an untimed Breeze event): said by its day instead.
+      // No service time (a B1 Church team counted across the service; an untimed Breeze event): said by its day instead. A
+      // B1 team counted at each of its roles' own times (issue 50) carries that time, as Planning Center's do.
       return `${role}${at(row["time"], said) || ` ${atService(day)}`} has ${c ? plural(c, "confirmed person", "confirmed people") : "no confirmed people"}${needed === null ? "" : `, and your Church rules ask for at least ${needed}`}.` +
         `${asked ? ` ${plural(asked, "more is", "more are")} asked with no answer yet.` : ""}${unsent ? ` ${plural(unsent, "more has", "more have")} a request not sent yet.` : ""}` +
         " Pending isn't counted, and Ozzie doesn't check ages.";
@@ -826,10 +827,32 @@ export function backgroundSentence(f: Finding, person: string, role: string, zon
   const start = localIso(f.position?.interval?.starts_at, zone), checked = localIso(f.checked_at, zone);
   const look = f.tone === "look" && f.check === "none-current"
     ? " Planning Center showed no current background checks for anyone on your kids teams; your Planning Center login may not be able to see them." : "";
+  const where = `${role}${start ? ` at ${timeOf(start, said)}` : ` ${atService(day)}`}`;
+  // Someone included only because their answer couldn't be read is never called scheduled, as on the card (issue 59).
+  const why = mayBeServing(f) ? `Planning Center gave an answer Ozzie couldn't read for this person on ${where}, so they may be serving.` : `Scheduled for ${where}.`;
   // `tone` null: under a heading that already says it ("On the Sunday page, needing a decision:").
-  return `${tone ? `${tone}: ` : ""}${what} Scheduled for ${role}${start ? ` at ${timeOf(start, said)}` : ` ${atService(day)}`}. Your Church rules ask for a current background check before serving with kids.${look}` +
+  return `${tone ? `${tone}: ` : ""}${what} ${why} Your Church rules ask for a current background check before serving with kids.${look}` +
     ` From ${f.source ?? PEOPLE_SOURCE}${checked ? `, checked ${checkedAt(checked)}` : ""}. ${KEPT_HERE}`;
 }
+/**
+ * A kids count with people whose answer Ozzie couldn't read (`unreadable`: church-systems/kids.ts, and kids-rules.ts since issue 59):
+ * how many, said on this Mac after the overview row's sentence, never a name (second review of issue 50). The overview row
+ * a model reads carries no such count: its closed grammar (fixed/vocabulary.json) has no key for one.
+ */
+const unreadableSaid = (f: Finding) => {
+  const n = f.unreadable?.length ?? 0;
+  // "1 person" / "2 people" when no one is confirmed and the row's sentence says no one asked or not sent before it (as
+  // keptCounts gives them); otherwise "1 more" (issue 59).
+  const before = f.waiting?.length ? 0 : (f.asked?.length ?? 0) + (f.not_sent?.length ?? 0);
+  return n ? ` ${!f.confirmed?.length && !before ? plural(n, "person", "people") : `${n} more`} gave an answer Ozzie couldn't read.` : "";
+};
+/**
+ * A kids row as said on this Mac: where someone's answer couldn't be read the row a model reads gives
+ * asked and not sent as not known (tools.ts), but this finding holds them, so they are said as before. Never where the
+ * system doesn't say whether a request was sent (Breeze's `waiting`): those stay not known.
+ */
+const keptCounts = (row: Row, f: Finding): Row => f.unreadable?.length && !f.waiting?.length
+  ? { ...row, asked_no_answer: f.asked?.length ?? 0, request_not_sent: f.not_sent?.length ?? 0 } : row;
 /** A background-check finding's sentence with kept names, and its source. */
 function kept(data: HarnessData, names: KeptNames, f: Finding, tone: string | null, said: SaidDay = NO_DAY): { text: string; source: { source: string; check_time: string } } {
   return {
@@ -958,7 +981,8 @@ function scheduledOn(data: HarnessData, teams: ReadonlySet<string>) {
       const rel = row?.["relationships"] as Record<string, { data?: { id?: unknown } | null } | undefined> | undefined;
       const status = (row?.["attributes"] as Row | undefined)?.["status"];
       const team = rel?.["team"]?.data?.id, person = rel?.["person"]?.data?.id;
-      if (row?.["type"] === "PlanPerson" && typeof team === "string" && teams.has(team) && typeof person === "string" && ["C", "U", "Confirmed", "Unconfirmed"].includes(String(status))) people.add(person);
+      // Anyone whose answer couldn't be read is scheduled here too, as kids-rules.ts rule 2 counts them (issue 59).
+      if (row?.["type"] === "PlanPerson" && typeof team === "string" && teams.has(team) && typeof person === "string" && status !== "D" && status !== "Declined") people.add(person);
     }
   }
   const checks = reads.filter(x => x.collection === BACKGROUND_CHECKS);
@@ -1053,8 +1077,8 @@ export async function kidsAnswer(tools: HarnessTools, q: KidsQuestion, signal: A
       continue;
     }
     const row = overviewRow(shared.findIndex(x => x.id === f.id));
-    const text = row ? inSystem(finding(row) ?? "", data.source ?? null) || null : null;
-    if (text) out.paragraphs.push(`${tone}: ${text}${decided(row!, day)}`);
+    const text = row ? inSystem(finding(keptCounts(row, f)) ?? "", data.source ?? null) || null : null;
+    if (text) out.paragraphs.push(`${tone}: ${text}${unreadableSaid(f)}${decided(row!, day)}`);
   }
   if (hidden.length) out.paragraphs.push(setAside(hidden.length, background ? "background check" : "finding", day));
   if (!mine.length && !hidden.length) {
@@ -1286,8 +1310,8 @@ export async function rosterAnswer(tools: HarnessTools, q: { kind: Exclude<Roste
     const decidedBy = new Map(applyDecisions(brief, tools.data.decisions).items.map(i => [i.finding.id, i]));
     return mine.flatMap(f => {
       const row = rowAt(overview, "findings", shared.findIndex(x => x.id === f.id));
-      const text = row ? inSystem(finding(row) ?? "", sys.name) || null : null;
-      return text && row ? [`${toneWith(f, decidedBy)}: ${text}${decided(row, serviceDay(tools.data))}`] : [];
+      const text = row ? inSystem(finding(keptCounts(row, f)) ?? "", sys.name) || null : null;
+      return text && row ? [`${toneWith(f, decidedBy)}: ${text}${unreadableSaid(f)}${decided(row, serviceDay(tools.data))}`] : [];
     });
   };
   const paragraphs: string[] = [];

@@ -10,9 +10,10 @@ import {
   CONNECT, churchSystems as defaultBridge, eventWhen, formatAt, HOST_SENTENCE, keychainAsking, readProblemText, systemWords, useKeychainAsking, type AlsoRead, type ChurchSystemState,
   type MainSystem, type ServiceChoice, type SystemConnection,
 } from "./church-system.js";
-import { choiceLine, SystemConnect, TimeZoneQuestion } from "./system-setup.js";
+import { choiceLine, seriesBesideTyped, SystemConnect, TimeZoneQuestion, watchingPlan } from "./system-setup.js";
 import { Icon } from "./icons.js";
 import { zoneLabel } from "./proactive-page.js";
+import { useSettingsPlace, WATCHED_SERVICE_PLACE } from "./settings-places.js";
 
 type Bridge = Pick<typeof defaultBridge, "verify" | "forget" | "choices" | "check" | "connect" | "saved">;
 const clock = (ms: number) => formatAt(ms, { hour: "numeric", minute: "2-digit" }) ?? "just now";
@@ -67,6 +68,7 @@ export function SystemSettings({ connection, onConnection, onForget, onConnect, 
   const system = connection.system;
   const words = systemWords(system);
   const church = connection.church_name ?? "your church";
+  const watchedPlace = useSettingsPlace(WATCHED_SERVICE_PLACE);
   const [checked, setChecked] = useState<{ text: string; ok: boolean } | null>(null);
   const [working, setWorking] = useState(false);
   const [confirm, setConfirm] = useState(false);
@@ -118,8 +120,10 @@ export function SystemSettings({ connection, onConnection, onForget, onConnect, 
         </div>
       </div>}
     </section>
-    <section className="find" aria-labelledby="system-service-title">
-      <h3 id="system-service-title" className="settings-t">Which service Ozzie watches</h3>
+    {/* A place Settings can open at (Today's "Choose which plan Ozzie watches" card): the whole box, so its top shows,
+        named by its heading as the church system's own slot is. */}
+    <section className="find settings-place" aria-labelledby={WATCHED_SERVICE_PLACE} tabIndex={-1} ref={watchedPlace}>
+      <h3 id={WATCHED_SERVICE_PLACE} className="settings-t">Which service Ozzie watches</h3>
       <p className="find-body">{connection.service_id ? `Ozzie watches ${connection.service_day ? choiceLine({ day: connection.service_day, name: connection.service_name }) : connection.service_name ?? "one service"}.` : "No service is chosen yet."}</p>
       <div className="row form-actions"><button type="button" className="btn btn-secondary" disabled={choosing === "reading"} onClick={list}>Choose a different one</button></div>
       {choosing === "reading" && <p className="small" role="status"><Icon name="spinner" small spin /> Reading what's planned in {words.name}…</p>}
@@ -128,7 +132,7 @@ export function SystemSettings({ connection, onConnection, onForget, onConnect, 
         : <ul className="list">{choosing.slice(0, 24).map(c => <li key={c.id} className="row">
           <span>{choiceLine(c)}{sharedLabel(system, c.shared) ? ` · ${sharedLabel(system, c.shared)}` : ""}</span>
           <button type="button" className="btn btn-secondary btn-sm" disabled={c.id === connection.service_id}
-            onClick={() => { onConnection({ ...connection, service_id: c.id, service_day: c.day, service_name: c.name }); setChoosing(null); }}>Watch this one</button>
+            onClick={() => { onConnection(watchingPlan(connection, c, seriesBesideTyped(choosing, c))); setChoosing(null); }}>Watch this one</button>
         </li>)}</ul>)}
     </section>
     {SYSTEMS[system].zoneAsked && <section className="find" aria-labelledby="system-zone-title">

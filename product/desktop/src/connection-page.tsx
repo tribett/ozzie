@@ -2,7 +2,7 @@ import { OtherAiAppsSetup } from "./other-ai-apps-setup.js";
 import { PhoneNoticeSection } from "./phone-notice-section.js";
 import { SiriShortcutsSection } from "./siri-shortcuts-section.js";
 import type { ShortcutsSettings } from "./siri-shortcuts.js";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { moreOf, operationsGranted, yourName, YOUR_NAME_MAX, type ConnectionStatus } from "./connection.js";
 import { askForOperations, useOperationsReads } from "./operations-reads.js";
 import { MORE_LOST } from "./read-more.js";
@@ -21,6 +21,7 @@ import { eyeLine, genesisNoJobs, keepTitle, SERVICES, Services } from "./day-phr
 import { promise } from "./promises.js";
 import { useSystemWords } from "./church-system.js";
 import { TEXT_SIZE_NOTE } from "./text-size.js";
+import { SettingsPlaces } from "./settings-places.js";
 
 /** How Planning Center words a connection at sign-in (spec §6), said beside the promise. */
 export const CONNECTION_WORDING = "Planning Center's page may say Ozzie could also make changes. That's how Planning Center words every connection.";
@@ -229,7 +230,8 @@ export function ConnectionPage({ system, others, watched, status, kept = null, s
   // on screen, only those that are (Updates shows only when it has a version to say).
   const page = useRef<HTMLDivElement>(null);
   const places = useRef(new Map<string, HTMLElement>());
-  const at = (id: string) => (el: HTMLElement | null) => { if (el) places.current.set(id, el); else places.current.delete(id); };
+  // One function for the page's life, so the parts registering through SettingsPlaces aren't drawn again for it (review L4).
+  const at = useCallback((id: string) => (el: HTMLElement | null) => { if (el) places.current.set(id, el); else places.current.delete(id); }, []);
   const [shown, setShown] = useState<readonly string[] | null>(null);
   const shares = Boolean(sharing || siri);
   useLayoutEffect(() => {
@@ -272,7 +274,8 @@ export function ConnectionPage({ system, others, watched, status, kept = null, s
     && (s.id !== "calendars-title" || calendars) && (s.id !== "updates-title" || updates) && (s.id !== "systems-title" || others))
     // The church's own system names its section.
     .map(s => s.id === "pco-title" && system ? { ...s, label: `${w.name} and which service Ozzie watches` } : s);
-  return <div className="col settings" ref={page}>
+  // Parts drawn by other files register their own places too (settings-places.ts), so Settings can open at one.
+  return <SettingsPlaces.Provider value={at}><div className="col settings" ref={page}>
     {/* Headed like every other page: the sidebar's name small above, then a title that says something (polish pass). */}
     <p className="eyebrow">Settings</p>
     <h1 className="h1">How Ozzie is set up on this Mac</h1>
@@ -431,5 +434,5 @@ export function ConnectionPage({ system, others, watched, status, kept = null, s
         </div>
       </div>
     </section>}
-  </div>;
+  </div></SettingsPlaces.Provider>;
 }

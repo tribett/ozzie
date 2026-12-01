@@ -9,6 +9,7 @@ import { operationsNotChecked, type GroupMeeting, type SundayOperations } from "
 import { Icon } from "./icons.js";
 import { acceptModelReply, buildRewordRequest, restoreDraft, templateDraft, REWORDINGS, type PlaceholderDraft, type Rewording } from "../../../core/src/draft-request.js";
 import { canEscalate, escalationDraft, restoreEscalation } from "../../../core/src/escalation-draft.js";
+import { mayBeServing, unplacedUncertain } from "../../../core/src/kids-rules.js";
 import {
   applyDecisions, changeText, decide, decisionsStorageKey, loadDecisions, REASON_MAX, saveDecisions, withDecision, withoutDecision,
   type DecidedItem, type DecisionChoice, type DecisionHistory, type SundayDecision,
@@ -751,9 +752,18 @@ export function fewConfirmedTitle(f: Finding, d: DayWords = SUNDAY_WORDS, dayles
   if (f.source) return c === 0 ? `No one has accepted in ${f.position!.name}${at}.` : `Only ${count(c, "person has", "people have")} accepted in ${f.position!.name}${at}.`;
   return c === 0 ? `No confirmed people in ${f.position!.name}${at}.` : `Only ${count(c, "confirmed person", "confirmed people")} in ${f.position!.name}${at}.`;
 }
+/**
+ * People whose answer Ozzie couldn't read on a kids count: "1 person" / "2 people" when no one is confirmed and no one is said
+ * before them, otherwise "1 more" / "2 more"; "so this count may be low" only when `low` (Worth a look, and no later reason
+ * says it). Issue 59.
+ */
+function unreadableLine(f: Finding, unreadable: number, before: number, low: boolean): string {
+  const who = !f.confirmed?.length && !before ? count(unreadable, "person", "people") : `${unreadable} more`;
+  return `${who} gave an answer Ozzie couldn't read${low ? ", so this count may be low" : ""}.`;
+}
 /** Pending is never confirmed, and an unsent request is never called asked. */
 export function fewConfirmedBody(f: Finding): string {
-  const asked = f.asked?.length ?? 0, unsent = f.not_sent?.length ?? 0;
+  const asked = f.asked?.length ?? 0, unsent = f.not_sent?.length ?? 0, unreadable = f.unreadable?.length ?? 0;
   // A church on B1 Church or Breeze: someone it doesn't say was sent the request (Breeze) is never called asked or not sent.
   if (f.source) {
     const waiting = f.waiting?.length ?? 0;
@@ -761,17 +771,25 @@ export function fewConfirmedBody(f: Finding): string {
       asked ? `${asked} more ${asked === 1 ? "is" : "are"} asked but ${asked === 1 ? "hasn't" : "haven't"} answered.` : "",
       unsent ? `${unsent} more ${unsent === 1 ? "is" : "are"} penciled in, but the request hasn't been sent.` : "",
       waiting ? `${waiting} more ${waiting === 1 ? "hasn't" : "haven't"} answered yet; ${f.source} doesn't say whether the request was sent.` : "",
-      !asked && !unsent && !waiting ? "No one else is waiting to answer." : "",
+      // Someone whose answer couldn't be read may have accepted: said whatever the tone (second review of issue 50).
+      unreadable ? unreadableLine(f, unreadable, asked + unsent + waiting, f.tone === "look") : "",
+      !asked && !unsent && !waiting && !unreadable ? "No one else is waiting to answer." : "",
       `Your Church rules ask for at least ${f.needed ?? 2} confirmed. Ozzie counts people who accepted in ${f.source} as confirmed; it doesn't check ages.`,
-      f.tone === "look" ? `${f.source} has an answer Ozzie couldn't read for someone there, so this count may be low.` : "",
+      f.tone === "look" && !unreadable ? `${f.source} has an answer Ozzie couldn't read for someone there, so this count may be low.` : "",
     ].filter(Boolean).join(" ");
   }
+  const unplaced = unplacedUncertain(f);
   return [
     asked ? `${asked} more ${asked === 1 ? "is" : "are"} asked but ${asked === 1 ? "hasn't" : "haven't"} answered.` : "",
     unsent ? `${unsent} more ${unsent === 1 ? "is" : "are"} penciled in, but the request hasn't been sent.` : "",
-    !asked && !unsent ? "No one else is asked yet." : "",
+    // Someone whose answer couldn't be read may have confirmed: said whatever the tone, as on B1 Church's card (issue 59).
+    // "So this count may be low" once: on the no-time line when that is said too.
+    unreadable ? unreadableLine(f, unreadable, asked + unsent, f.tone === "look" && !unplaced) : "",
+    // Never beside the no-time line: who it says may be pending here too (re-review M1).
+    !asked && !unsent && !unreadable && !unplaced ? "No one else is asked yet." : "",
     `Your Church rules ask for at least ${f.needed ?? 2}. Ozzie counts confirmed people; it doesn't check ages.`,
-    f.tone === "look" ? "Planning Center doesn't show which service time some confirmed people serve, so this count may be low." : "",
+    // Only where confirmed people aren't placed at a time, never for an answer Ozzie couldn't read alone (issue 59).
+    unplaced ? "Planning Center doesn't show which service time some confirmed people serve, so this count may be low." : "",
   ].filter(Boolean).join(" ");
 }
 /** Nothing about a check beyond whether one is current on file, or when it runs out relative to the service's day. */
@@ -918,8 +936,13 @@ function FindingCard({ item, names, checkedAt, sender, sunday, canReword, onDeci
       break;
     case "background-check":
       title = backgroundTitle(nameOf(names, finding.person_id), finding.check, d);
-      body = `Scheduled for ${finding.position!.name} ${finding.position!.interval ? `at ${clock(finding.position!.interval.starts_at, zone)}` : d.thisOne}. Your Church rules ask for a current background check before serving with kids.${
+      {
+        const where = `${finding.position!.name} ${finding.position!.interval ? `at ${clock(finding.position!.interval.starts_at, zone)}` : d.thisOne}`;
+        // Someone included only because their answer couldn't be read is never called scheduled (issue 59, re-review L1).
+        body = `${mayBeServing(finding) ? `Planning Center gave an answer Ozzie couldn't read for this person on ${where}, so they may be serving.` : `Scheduled for ${where}.`
+        } Your Church rules ask for a current background check before serving with kids.${
         finding.tone === "look" && finding.check === "none-current" ? " Planning Center showed no current background checks for anyone on your kids teams; your Planning Center login may not be able to see them." : ""}`;
+      }
       break;
     case "blockout": {
       // Planning Center's own count stands: they're still counted, so no role reads as open (sunday-brief.ts).

@@ -12,6 +12,7 @@ import { blockoutRoles, blockoutTime, blockoutWhen, findingService, roleReasons,
 import type { DecidedBrief, DecidedItem } from "./sunday-decisions.js";
 import { SUNDAY_WORDS, type DayWords } from "./service-day.js";
 import { noOneToList } from "./church-systems/facts.js";
+import { mayBeServing, unplacedUncertain } from "./kids-rules.js";
 import { SYSTEM_IDS, SYSTEMS } from "./church-systems/types.js";
 
 /** The fixed speaking rate the native voice uses, in words per minute. */
@@ -128,28 +129,46 @@ function needsPeople(f: Finding, ctx: Ctx): string {
   return `${pos.name} still needs ${f.remaining === 1 ? "one more person" : `${f.remaining} more people`}${at}. ${help}${unchecked}`;
 }
 
+/**
+ * People whose answer Ozzie couldn't read on a kids count, said aloud: "One person" / "2 people" when no one is confirmed and
+ * no one is said before them, otherwise "One more" / "2 more"; "so it's worth a look" only when `look` (issue 59).
+ */
+function unreadableSaid(f: Finding, before: number, look: boolean): string {
+  const n = f.unreadable?.length ?? 0;
+  if (!n) return "";
+  const who = !f.confirmed?.length && !before ? (n === 1 ? "One person" : `${n} people`) : n === 1 ? "One more" : `${n} more`;
+  return ` ${who} gave an answer Ozzie couldn't read${look ? ", so it's worth a look" : ""}.`;
+}
 /** Kids team count: confirmed people only (pending isn't counted), never "adults". */
 function fewConfirmed(f: Finding, ctx: Ctx): string {
   const pos = f.position!, c = f.confirmed?.length ?? 0, asked = f.asked?.length ?? 0;
   const at = pos.interval ? ` at the ${clock(pos.interval.starts_at, ctx.timeZone)} service` : noTime(f, ctx);
   // A church on B1 Church or Breeze (core church-systems/kids.ts): confirmed is who accepted there, said in its words.
   if (f.source) {
-    const waiting = (f.asked?.length ?? 0) + (f.not_sent?.length ?? 0) + (f.waiting?.length ?? 0);
+    const waiting = (f.asked?.length ?? 0) + (f.not_sent?.length ?? 0) + (f.waiting?.length ?? 0), unreadable = f.unreadable?.length ?? 0;
+    // Someone whose answer couldn't be read may have accepted: counted whatever the tone (second review of issue 50).
     return `${c === 0 ? "No one has accepted" : `Only ${one(c, "person has", "people have")} accepted`} in ${pos.name}${at}. Your Church rules ask for at least ${f.needed ?? 2} confirmed.` +
       `${waiting ? ` ${waiting === 1 ? "One more hasn't" : `${waiting} more haven't`} answered yet.` : ""}` +
-      `${f.tone === "look" ? ` ${f.source} has an answer Ozzie couldn't read for someone there, so it's worth a look.` : ""}`;
+      unreadableSaid(f, waiting, f.tone === "look") +
+      `${f.tone === "look" && !unreadable ? ` ${f.source} has an answer Ozzie couldn't read for someone there, so it's worth a look.` : ""}`;
   }
   const who = c === 0 ? "No confirmed people" : `Only ${one(c, "confirmed person", "confirmed people")}`;
   const more = asked ? ` ${asked === 1 ? "One more is asked but hasn't" : `${asked} more are asked but haven't`} answered.` : "";
-  const unsure = f.tone === "look" ? " Planning Center doesn't show which service time some confirmed people serve, so it's worth a look." : "";
-  return `${who} in ${pos.name}${at}. Your Church rules ask for at least ${f.needed ?? 2}.${more}${unsure}`;
+  // Only where confirmed people aren't placed at a time, never for an answer Ozzie couldn't read alone (issue 59).
+  const unplaced = unplacedUncertain(f);
+  const unsure = unplaced ? " Planning Center doesn't show which service time some confirmed people serve, so it's worth a look." : "";
+  // Someone whose answer couldn't be read may have confirmed: counted whatever the tone, as for B1 Church; "worth a look"
+  // once, at the end (issue 59).
+  const unreadSaid = unreadableSaid(f, asked, f.tone === "look" && !unplaced);
+  return `${who} in ${pos.name}${at}. Your Church rules ask for at least ${f.needed ?? 2}.${more}${unreadSaid}${unsure}`;
 }
 /**
  * Background check: only "no current check on file" or when it runs out relative to the service's day. Never a name, even with
  * names turned on (review L3): a briefing can be heard by anyone in the room. The Sunday page shows who.
  */
 function background(f: Finding, ctx: Ctx): string {
-  const one = `One person on ${f.position?.name ?? "a kids team"}`;
+  // Someone included only because their answer couldn't be read may be serving: never called scheduled (issue 59).
+  const one = `One person on ${f.position?.name ?? "a kids team"}${mayBeServing(f) ? ", who may be serving there," : ""}`;
   // With more than one service watched, the team's own service, never every service's words ("your services").
   const day = serviceOfTeam(f.position?.team_id, ctx.services) ?? ctx.name;
   switch (f.check) {

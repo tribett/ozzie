@@ -177,6 +177,8 @@ export function briefTarget(f: Finding, occurrence: string, occurrenceLabel?: st
       ...(f.kind === "too-few-confirmed" || f.kind === "background-check" ? [f.needed ?? null, sorted(f.asked), sorted(f.not_sent), f.check ?? null, f.tone] : []),
       // Who hasn't answered where the system doesn't say whether the request was sent (Breeze): only when there is someone.
       ...(f.waiting?.length ? [sorted(f.waiting)] : []),
+      // Whose answer couldn't be read (a kids count, any system): only when there is someone.
+      ...(f.unreadable?.length ? [["unreadable", sorted(f.unreadable)]] : []),
       // A blockout adds each role it overlaps and how Planning Center counts the person there.
       ...(f.kind === "blockout" ? [(f.serving ?? []).map(s => [s.team_id, s.name, s.status, s.interval?.starts_at ?? null, s.interval?.ends_at ?? null])] : [])]),
     labels: { ...(team && f.position ? { team: f.position.name } : {}), ...(occurrenceLabel ? { occurrence: occurrenceLabel } : {}) },

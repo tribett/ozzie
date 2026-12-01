@@ -2711,6 +2711,97 @@ fn background_checks_are_read_last_and_only_for_people_scheduled_on_kids_teams()
     );
 }
 
+/// A `team_members` read holding `rows` (status, person, team), as the check records it.
+fn members_read(rows: &[(Option<&str>, &str, &str)]) -> SundayRead {
+    let data: Vec<Value> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, (status, person, team))| {
+            let mut attributes = json!({"team_position_name":"Keys"});
+            if let Some(status) = status {
+                attributes["status"] = json!(status);
+            }
+            json!({"id":format!("{}", 3000 + i),"type":"PlanPerson","attributes":attributes,
+                "relationships":{"person":person_rel(person),"team":team_rel(team)}})
+        })
+        .collect();
+    serde_json::from_value(
+        json!({"collection":"team_members","offset":0,"checked_at":"2026-11-20T15:00:00Z",
+        "outcome":"ok","body":{"data":data}}),
+    )
+    .unwrap()
+}
+
+#[test]
+fn background_checks_are_for_anyone_on_a_kids_team_who_didnt_decline_confirmed_and_pending_first() {
+    // Issue 59, as the webview's rule 2: someone whose answer Ozzie couldn't read may be serving.
+    let read = members_read(&[
+        (Some("S"), "55", "71"),
+        (Some("C"), "50", "71"),
+        (None, "56", "71"),
+        (Some("D"), "54", "71"),
+        (Some("Declined"), "57", "71"),
+        (Some("Unconfirmed"), "53", "71"),
+        (Some("C"), "58", "70"),
+    ]);
+    let kids = ["71".to_string()];
+    assert_eq!(background_people(&[&read], &kids), ["50", "53", "55", "56"]);
+    // A recording may hold a read for any of them, never for someone who declined or is off the kids teams.
+    let mut people: Vec<&str> = kids_people_on(&read, &kids, true);
+    people.extend(kids_people_on(&read, &kids, false));
+    assert_eq!(people, ["50", "53", "55", "56"]);
+}
+
+#[test]
+fn at_the_cap_confirmed_and_pending_people_are_read_before_anyone_whose_answer_couldnt_be_read() {
+    // One unreadable person first in the plan, then 40 confirmed: the 40 are read, as before; the
+    // unreadable person isn't, and the webview names them as not part of this check.
+    let mut rows: Vec<(Option<&str>, String, &str)> = vec![(Some("S"), "700".into(), "71")];
+    rows.extend((0..40).map(|i| (Some("C"), format!("{}", 600 + i), "71")));
+    let rows: Vec<(Option<&str>, &str, &str)> =
+        rows.iter().map(|(s, p, t)| (*s, p.as_str(), *t)).collect();
+    let read = members_read(&rows);
+    let kids = ["71".to_string()];
+    let people = background_people(&[&read], &kids);
+    assert_eq!(people.len(), MAX_BACKGROUND_PEOPLE);
+    assert_eq!((people[0].as_str(), people[39].as_str()), ("600", "639"));
+    assert!(!people.iter().any(|p| p == "700"));
+    // Below the cap, after everyone confirmed or pending, across every team_members read.
+    let other = members_read(&[(Some("U"), "601", "71")]);
+    let first = members_read(&[(Some("S"), "700", "71"), (Some("C"), "600", "71")]);
+    assert_eq!(
+        background_people(&[&first, &other], &kids),
+        ["600", "601", "700"]
+    );
+}
+
+#[test]
+fn an_undocumented_kids_team_status_refuses_the_page_so_no_background_check_is_read() {
+    // Today the Services read accepts only C, U, D and their long forms: any other status refuses
+    // the whole page (the webview says who is scheduled didn't fully load), so it never reaches rule 2.
+    let script = operations().page(
+        format!("{PLAN}/team_members?include=person&per_page=100&offset=0"),
+        json!({"data":[
+            {"id":"45","type":"PlanPerson","attributes":{"status":"S","team_position_name":"Keys"},"relationships":{"person":person_rel("55"),"team":team_rel("71")}},
+            {"id":"40","type":"PlanPerson","attributes":{"status":"C","team_position_name":"Keys"},"relationships":{"person":person_rel("50"),"team":team_rel("71")}}],
+            "included":[{"id":"50","type":"Person","attributes":{"full_name":"Avery Fictional"}},
+                        {"id":"55","type":"Person","attributes":{"full_name":"Finley Fictional"}}]}),
+    );
+    let capture = kids_check(&granted(), &script, &["71"]).unwrap();
+    let members = reads(&capture, "team_members");
+    assert!(
+        members
+            .iter()
+            .all(|r| r.outcome == "invalid-response" && r.body.is_none())
+    );
+    assert!(
+        !script
+            .seen()
+            .iter()
+            .any(|u| u.contains("background_checks"))
+    );
+}
+
 #[test]
 fn without_a_kids_team_no_background_check_is_ever_read() {
     let script = kids_sunday();

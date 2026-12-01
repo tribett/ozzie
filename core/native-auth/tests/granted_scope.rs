@@ -244,6 +244,53 @@ fn a_grant_wider_than_asked_or_without_services_is_refused_saved_nowhere_and_rev
 }
 
 #[test]
+fn a_wider_grant_any_saved_sign_in_may_be_is_never_signed_out() {
+    // Issue 57, review L3: Planning Center may hand back a credential saved here, for this church
+    // or another (same access token or same refresh token). Refusing its wider grant must not sign
+    // that saved church out; a credential no saved sign-in is, is still signed out once.
+    let saved = |organization: &str, access: &str, refresh: &str| {
+        format!(
+            r#"{{"client_id":"fictional-client","organization":"{organization}","tokens":{{"access_token":"{access}","refresh_token":"{refresh}","token_type":"bearer","expires_in":7200}}}}"#
+        )
+        .into_bytes()
+    };
+    for (held, revoked) in [
+        (("fictional-wide-access", "fictional-other-refresh"), false),
+        (("fictional-other-access", "fictional-wide-refresh"), false),
+        (("fictional-other-access", "fictional-other-refresh"), true),
+    ] {
+        for slot in ["1001", "2002"] {
+            let case = format!("{held:?} {slot}");
+            let store = Arc::new(MemoryStore::default());
+            let theirs = saved(slot, held.0, held.1);
+            store.put(&format!("local:{slot}"), slot, &theirs).unwrap();
+            let http = Scripted::new();
+            http.token(
+                "fictional-wide-access",
+                Some("fictional-wide-refresh"),
+                Some(OPERATIONS),
+            );
+            let auth = controller(&store, &http);
+            assert_eq!(
+                sign_in(&auth, Scopes::Services).err(),
+                Some(AuthError::ScopeMismatch),
+                "{case}"
+            );
+            assert_eq!(
+                store.get(&format!("local:{slot}"), slot).unwrap(),
+                Some(theirs),
+                "{case}"
+            );
+            let expected: Vec<(String, String)> = if revoked {
+                vec![("fictional-wide-refresh".into(), "refresh_token".into())]
+            } else {
+                vec![]
+            };
+            assert_eq!(http.revoked(), expected, "{case}");
+        }
+    }
+}
+#[test]
 fn operations_count_only_when_calendar_people_and_groups_were_all_granted() {
     for (granted, expected) in [
         (OPERATIONS, Scopes::ServicesAndOperations),

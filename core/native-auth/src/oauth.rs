@@ -18,6 +18,14 @@ fn browser_error(error: &str) -> AuthError {
     }
 }
 pub const ATTEMPT_LIFETIME_MS: u64 = 300_000;
+/// One regular sign-in callback at a time in this process, from its token exchange to its save or
+/// its sign-out (`discard_unsaved`): a sign-in stopped before its write checks the saved sign-ins
+/// and revokes its credential before another regular sign-in callback can be handed one (issue 57,
+/// review L1). Refreshes and the Sunday authority's path (which never signs anything out here)
+/// don't take it. A callback waiting for the turn can't be cancelled until the turn frees; that is
+/// safe in the app because the one fixed callback address already keeps a second receiver, and so
+/// a second callback, from running while the first one's receiver is alive.
+static SIGN_IN_TURN: Mutex<()> = Mutex::new(());
 /// How long before a saved sign-in's access token runs out (Planning Center's last two hours) a read
 /// renews it first (`AuthController::renew_if_due`): longer than a whole Sunday check and its waits.
 pub const RENEW_BEFORE_MS: u64 = 10 * 60_000;
@@ -1107,7 +1115,15 @@ impl AuthController {
         // Planning Center issued these tokens before now, so their life counted from here ends no
         // earlier than theirs does by more than this save takes; `RENEW_BEFORE_MS` covers that.
         let runs_out = (self.now)().saturating_add(tokens.expires_in.saturating_mul(1000));
-        self.check_writer(generation, expires, writer)?;
+        // A sign-in stopped from here until its write (a cancel, an interrupt, its five minutes
+        // running out) holds these tokens nowhere: it is signed out at Planning Center, guarded
+        // as a refused one is (`discard_unsaved`, issue 57). A refresh never is here.
+        if let Err(error) = self.check_writer(generation, expires, writer) {
+            if !rotating {
+                self.discard_unsaved(&tokens, None);
+            }
+            return Err(error);
+        }
         // The same userinfo read as always; its church name is kept for the person to see.
         let organization = self
             .provider
@@ -1167,7 +1183,12 @@ impl AuthController {
                 self.binding.organization.clone(),
             ),
         };
-        self.check_writer(generation, expires, writer)?;
+        if let Err(error) = self.check_writer(generation, expires, writer) {
+            if !rotating {
+                self.discard_unsaved(&tokens, Some(bound_organization.as_str()));
+            }
+            return Err(error);
+        }
         // The saved connection a sign-in replaces, to put back if the sign-in is cancelled after
         // its write and to revoke once it succeeded, as the registration it was issued to (which
         // may differ: Ozzie's own, or one typed under Advanced; review R, L2c). A finder learns
@@ -1198,7 +1219,16 @@ impl AuthController {
         let bytes =
             Zeroizing::new(serde_json::to_vec(&record).map_err(|_| AuthError::InvalidToken)?);
         let mut state = self.lock()?;
-        self.check_writer(generation, expires, writer)?;
+        if let Err(error) = self.check_writer(generation, expires, writer) {
+            // Signed out with this controller's state released (`discard_unsaved` reads it).
+            drop(state);
+            if !rotating {
+                self.discard_unsaved(&record.tokens, Some(bound_organization.as_str()));
+            }
+            return Err(error);
+        }
+        // A write the Keychain refused, or whose outcome isn't known, is never signed out: the
+        // slot may hold this credential now (issue 57).
         let put = self.store.put(&workspace, &bound_organization, &bytes);
         if writer.is_some() && put.is_err() {
             // An uncertain failed put never supplies cleanup or receipt evidence.
@@ -1425,9 +1455,30 @@ impl AuthController {
         named: Option<&str>,
         diagnostic: &OrganizationDiagnostic,
     ) {
-        if self.sunday.is_some()
-            || *diagnostic == OrganizationDiagnostic::userinfo(UserInfoReason::TransportFailure)
-        {
+        if *diagnostic == OrganizationDiagnostic::userinfo(UserInfoReason::TransportFailure) {
+            return;
+        }
+        self.discard_unsaved(tokens, named);
+    }
+    /// A new sign-in's credential Planning Center issued that `save` didn't write: refused
+    /// (`discard_refused`), or stopped before the write by a cancel, an interrupt or the sign-in's
+    /// five minutes running out (issue 57). `named`: the church Planning Center named, if known.
+    /// Signed out at Planning Center, once and best effort, only when no slot this Mac keeps may
+    /// hold it (as `discard_refused` says), while the sign-in's operation is still held. Never
+    /// after a Keychain write was tried, nor on the Sunday authority's path.
+    ///
+    /// The slot check and the revoke are not atomic with the Keychain: a credential saved into a
+    /// slot after the listing would still be revoked. What keeps a newer sign-in out of that window
+    /// (review L1): this runs inside `callback`, holding `SIGN_IN_TURN`, so no other regular
+    /// sign-in callback in this process exchanges a code or saves until it has ended (a refresh
+    /// and the Sunday authority's sign-in don't take the turn). In the app, also, it runs on the
+    /// stopped sign-in's loopback receiver thread, which keeps the one fixed callback address
+    /// (`callback::CallbackServer`) until it ends: the next sign-in's receiver can't listen
+    /// before then. `Connections` joins the current sign-in's receiver before preparing another;
+    /// one it abandoned is stopped off-thread and keeps the address until it ends.
+    /// Another process writing the same Keychain item meanwhile is not excluded.
+    fn discard_unsaved(&self, tokens: &Tokens, named: Option<&str>) {
+        if self.sunday.is_some() {
             return;
         }
         let prefix: Option<&str> = match self.finding {
@@ -2427,6 +2478,10 @@ impl AuthController {
         state.status.organization_diagnostic = None;
         state.status.scopes = None;
         drop(state);
+        // Waits for any other sign-in's exchange, save or sign-out to end (`SIGN_IN_TURN`).
+        let _turn = SIGN_IN_TURN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut diagnostic = None;
         let result = (|| {
             self.check(attempt.generation, Some(attempt.expires))?;
@@ -2441,11 +2496,11 @@ impl AuthController {
                 self.provider
                     .exchange_grant(&self.binding.client_id, code, &attempt.verifier)?;
             // What Planning Center granted, never what was asked for. A wider grant is refused
-            // and its credential revoked; nothing is saved.
+            // and its credential revoked unless a saved sign-in here may be it; nothing is saved.
             let scopes = match Scopes::granted(attempt.scopes, scope.as_deref()) {
                 Ok(scopes) => scopes,
                 Err(error) => {
-                    self.discard(&tokens);
+                    self.discard_unsaved(&tokens, None);
                     return Err(error);
                 }
             };

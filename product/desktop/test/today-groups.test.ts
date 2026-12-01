@@ -123,6 +123,13 @@ describe("which group an item is in", () => {
     // With no check on screen the unchecked-service card would say the same sentence: only the asking card shows.
     expect(todayItems(input({ watch, sunday: null, choosePlan: line })).some(i => i.subject.type === "sunday-unchecked")).toBe(false);
     expect(todayItems(input({ watch, sunday: null, choosePlan: null })).some(i => i.subject.type === "sunday-unchecked")).toBe(true);
+    // Its card is a setup card: a muted badge saying what Ozzie is waiting for, as "Waiting for a plan" and "Not connected
+    // yet" are, never the findings' "Needs a decision" (issue 58, item 3).
+    const html = renderToStaticMarkup(React.createElement(TodayPage, { brief: null, names: {}, onSunday: () => {}, now: FRI, zone: ET, store: memoryStore(),
+      choosePlan: { line, onSettings: () => {} } }));
+    const card = html.slice(html.lastIndexOf("<article", html.indexOf("Choose which plan Ozzie watches")));
+    expect(card).toMatch(/^<article[^>]*><div class="find-top"><span class="badge b-muted"><svg[^]*?<\/svg>Waiting for your choice<\/span>/u);
+    expect(card.slice(0, card.indexOf("</article>"))).not.toContain("Needs a decision");
     // The check on screen is newer: the card carries the report.
     const folded = todayItems(input({ watch, sunday: sundayAt("2026-11-20T14:00:00.000Z") }));
     expect(folded.filter(i => GROUP_OF[i.state] === "attention").map(i => i.id)).toEqual(["sunday:92902197"]);

@@ -654,10 +654,15 @@ export class HarnessTools {
         case "streak": Object.assign(base, { person: this.#person(f.person_id), sundays_in_a_row: f.sundays ?? NOT_KNOWN }); break;
         case "worth-a-look": Object.assign(base, { reads_not_completed: own.failed, too_old_to_treat_as_current: !!f.stale }); break;
         // Counts only: who is confirmed or pending stays on this Mac. Where the system doesn't say whether a request was
-        // sent (Breeze: `waiting`), neither count is known, never 0.
-        case "too-few-confirmed": Object.assign(base, { role: this.#role(f), time: span(f.position?.interval, zone), confirmed: f.confirmed?.length ?? 0,
-          needed: f.needed ?? NOT_KNOWN, asked_no_answer: f.waiting?.length ? NOT_KNOWN : f.asked?.length ?? 0,
-          request_not_sent: f.waiting?.length ? NOT_KNOWN : f.not_sent?.length ?? 0, ages: AGES }); break;
+        // sent (Breeze: `waiting`), or someone's answer couldn't be read (`unreadable`: they may be asked or not sent too,
+        // and aren't counted there), neither count is known, never 0 (third review of issue 50).
+        case "too-few-confirmed": {
+          const unknown = Boolean(f.waiting?.length || f.unreadable?.length);
+          Object.assign(base, { role: this.#role(f), time: span(f.position?.interval, zone), confirmed: f.confirmed?.length ?? 0,
+            needed: f.needed ?? NOT_KNOWN, asked_no_answer: unknown ? NOT_KNOWN : f.asked?.length ?? 0,
+            request_not_sent: unknown ? NOT_KNOWN : f.not_sent?.length ?? 0, ages: AGES });
+          break;
+        }
         // Each role as Planning Center still counts the person on it (as groups.clashes): never an open role.
         case "blockout": Object.assign(base, { person: this.#person(f.person_id),
           serving: (f.serving ?? []).map(s => ({ role: this.#roleOf(s.name, s.team_id), status: s.status, time: span(s.interval, zone) })) }); break;

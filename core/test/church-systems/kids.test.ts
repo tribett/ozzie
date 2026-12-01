@@ -191,6 +191,24 @@ describe("Breeze: kids roles", () => {
     expect(JSON.stringify(f)).not.toMatch(/Planning Center|Fictional|asked with no answer|not sent yet/u);
   });
 
+  it("someone whose answer on another role of the same name couldn't be read is uncertain, never only waiting (review of issue 50)", () => {
+    // A second Nursery role: Ash hasn't answered on one and has an answer Ozzie couldn't read on the other.
+    const capture = breezeKids({
+      positions: [...breezeKids().positions, { id: "9631", team_id: null, needed: 1 }],
+      labels: { ...breezeKids().labels, "position:9631": "Nursery" },
+      assignments: [...breezeKids().assignments, { id: "71005", position_id: "9631", person_id: "157804", status: "unknown", asked: null }],
+    });
+    const [f] = kidsOf(capture, marked(BREEZE, "nursery", 2));
+    expect(f).toMatchObject({ tone: "look", confirmed: ["157803"], asked: [], not_sent: [] });
+    expect(f!.waiting).toBeUndefined();
+    expect(f!.why).toEqual([
+      "Your Church rules ask for at least 2 confirmed people on this kids role at each service time.",
+      "Breeze shows 1 person who accepted for this service time, and Ozzie counts accepted as confirmed.",
+      "Breeze gave an answer Ozzie couldn't read for 1 person on this role, so Ozzie can't count them.",
+      "Ozzie counts confirmed people on the role; it doesn't check ages.",
+    ]);
+  });
+
   it("matches a role by its name, so a mark holds for the next event's own role ids", () => {
     const next = breezeKids({
       positions: [{ id: "9711", team_id: null, needed: null }], labels: { church: "Juniper Street Church", "position:9711": "  NURSERY " },

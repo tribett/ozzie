@@ -45,6 +45,15 @@ describe("which items, in which order", () => {
       .toEqual(["Start Ozzie when this Mac starts", "Ozzie is waiting for the next plan"]);
   });
 
+  it("leaves a B1 Church day it can't tell apart to Today's own card, so it is never said twice (issue 58, item 5)", () => {
+    const unclear = { ...SETTLED, start: { asked: false, on: false }, plan: { waiting: true, found: false, unclear: true } };
+    expect(finishItems(unclear).map(i => i.id)).toEqual(["start"]);
+    expect(text(render(unclear))).not.toContain("Choose which plan Ozzie watches");
+    expect(text(render(unclear))).not.toContain("waiting for the next plan");
+    // Only waiting that ends by itself is the list's.
+    expect(finishItems({ ...unclear, plan: { waiting: true, found: false, unclear: false } }).map(i => i.id)).toEqual(["start", "waiting"]);
+  });
+
   it("shows at most four, letting done ones go first, then the last open ones", () => {
     expect(finishItems(ALL_OPEN).map(i => i.id)).toEqual(["start", "service", "kids", "ai"]);
     expect(finishItems({ ...ALL_OPEN, start: { asked: true, on: null } }).map(i => i.id)).toEqual(["service", "kids", "ai", "waiting"]);

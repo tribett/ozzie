@@ -39,6 +39,13 @@ export interface SystemConnection {
   zone: string | null;
   /** A result of the watched service has been on screen (first run is done once it has). */
   result_seen: boolean;
+  /**
+   * B1 Church: the person chose the watched plan with Watch this one, a plan with no plan type on a day its ministry
+   * also had typed plans (system-setup.ts `seriesBesideTyped`), so its series is the untyped one beside typed plans.
+   * Present only when true; it goes with the connection (Disconnect, a switch, another church) and with any other
+   * plan chosen, and moving on keeps it only to an untyped plan.
+   */
+  untyped_series?: true;
 }
 /**
  * Genesis: read beside the main system (design §8), or as the main system itself (round 5: a church that uses only
@@ -78,7 +85,7 @@ export function readChurchSystem(raw: string | null): ChurchSystemState {
       system: c.system, church_id: c.church_id as string, church_name: text(c.church_name, 200), address: c.address as string,
       service_id: id(c.service_id), service_day: isDateOnly(c.service_day) ? c.service_day : null,
       service_name: text(c.service_name, 200), zone: zoneOf(c.zone),
-      result_seen: c.result_seen === true,
+      result_seen: c.result_seen === true, ...(c.untyped_series === true ? { untyped_series: true as const } : {}),
     } : null;
     const g = r.genesis as Record<string, unknown> | null | undefined;
     const genesis: AlsoRead | null = g && typeof g === "object" && g.system === "genesis" && id(g.church_id) ? {

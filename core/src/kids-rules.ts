@@ -2,10 +2,12 @@
 //
 // 1. "At least N confirmed people at each service time" for each team the church marks as a kids
 //    team (no team is assumed). It counts confirmed Planning Center Services assignments already
-//    read; pending is never confirmed, and an unsent request is never called asked. Services has no
-//    age, so this counts confirmed people, never "adults".
+//    read; pending is never confirmed, and an unsent request is never called asked. An answer Ozzie
+//    can't read (not C, U or D) is never confirmed either: it makes the count uncertain (issue 59).
+//    Services has no age, so this counts confirmed people, never "adults".
 // 2. "A current background check before serving with kids": for people scheduled (confirmed or
-//    pending) on a kids team, the People background-check read (`people_background_checks`). The
+//    pending) on a kids team, and anyone there whose answer Ozzie can't read (issue 59), the People
+//    background-check read (`people_background_checks`). The
 //    native read asks Planning Center for cleared checks only, so an unfinished or not-cleared check
 //    never reaches Ozzie; a person reads as either having a current check on file or not. Nothing
 //    about a check is shown beyond "no current background check on file" or "expires before Sunday".
@@ -26,6 +28,17 @@ export const KIDS_MAX_TEAMS = 10;
 /** Every "What I didn't check" line about background checks starts so; models never see them (forModels). */
 export const BACKGROUND_LINE = "Background checks";
 const SOURCE = "Planning Center People";
+/** How rule 1's line starts when confirmed people Planning Center doesn't place at a time might serve this one. */
+const UNPLACED_LINE = "Planning Center doesn't show which service time";
+/**
+ * A Planning Center kids count is Worth a look because confirmed people aren't placed at a time, not only because an answer
+ * couldn't be read (issue 59): what the briefing and the card say about some confirmed people's service time holds only then.
+ */
+export const unplacedUncertain = (f: Finding) => f.tone === "look" && f.why.some(line => line.startsWith(UNPLACED_LINE));
+/** Rule 2's line for someone included only because Planning Center gave an answer Ozzie couldn't read (issue 59). */
+const MAY_BE_SERVING = "Planning Center gave an answer Ozzie couldn't read for this person on this team, so they may be serving.";
+/** A background-check finding about someone included only because their answer couldn't be read: never "scheduled". */
+export const mayBeServing = (f: Finding) => f.kind === "background-check" && f.why.includes(MAY_BE_SERVING);
 
 const isId = (v: unknown): v is string => typeof v === "string" && /^[1-9]\d{0,19}$/.test(v);
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -136,7 +149,8 @@ export function kidsFindings(capture: SundayCapture, rules: SundayRules, ctx: Ki
     const ids = new Set([...needs.filter(n => teamOf(n) === team.team_id).flatMap(n => relIds(n, "time")), ...own.flatMap(m => relIds(m, "times"))]);
     const served = [...ids].filter(id => times.has(id)).sort((a, b) => times.get(a)!.starts_at.localeCompare(times.get(b)!.starts_at));
     const placed = (m: Row) => relIds(m, "times").some(id => times.has(id));
-    const unplaced = unique(own.filter(m => statusOf(m.attributes?.status) === "C" && !placed(m)).flatMap(m => relIds(m, "person")));
+    const unplacedWith = (status: string) => unique(own.filter(m => statusOf(m.attributes?.status) === status && !placed(m)).flatMap(m => relIds(m, "person")));
+    const unplaced = unplacedWith("C"), unplacedUnread = unplacedWith("?");
     const at = (time: string | null) => own.filter(m => time === null || relIds(m, "times").includes(time));
     const slots: (string | null)[] = served.length ? served : [null];
     for (const time of slots) {
@@ -147,37 +161,61 @@ export function kidsFindings(capture: SundayCapture, rules: SundayRules, ctx: Ki
       if (confirmed.length >= team.min_confirmed) continue;
       // Confirmed people Planning Center doesn't place at a time might serve this one: then it's uncertain, not a fact.
       const maybe = time === null ? [] : unplaced.filter(p => !confirmed.includes(p));
-      const uncertain = confirmed.length + maybe.length >= team.min_confirmed;
-      const asked = people("U", true), not_sent = people("U", false).filter(p => !asked.includes(p));
+      // Someone whose answer Ozzie couldn't read here (or at no time, as for confirmed people above) may have confirmed:
+      // uncertain too, even when they haven't answered on another row; said once, never as asked or not sent (issue 59).
+      const unreadHere = unique([...people("?"), ...(time === null ? [] : unplacedUnread)]).filter(p => !confirmed.includes(p));
+      const uncertain = confirmed.length + maybe.length + unreadHere.filter(p => !maybe.includes(p)).length >= team.min_confirmed;
+      // The no-time line is said only when the count is uncertain; otherwise the people it would say are said by their own
+      // answers here, unreadable or pending, never left out (re-review M1 of issue 59).
+      const noTime = uncertain ? maybe : [];
+      const unread = unreadHere.filter(p => !noTime.includes(p));
+      // Pending is said only for people said nowhere else: never someone confirmed here (review L1 of issue 59), nor someone
+      // the no-time line or the unreadable line says.
+      const said = new Set([...confirmed, ...noTime, ...unread]);
+      const asked = people("U", true).filter(p => !said.has(p)), not_sent = people("U", false).filter(p => !asked.includes(p) && !said.has(p));
       const interval = time === null ? null : times.get(time)!;
       findings.push({
         id: `kids:${team.team_id}:${time ?? "sunday"}`, key: JSON.stringify(["too-few-confirmed", team.team_id, interval?.starts_at ?? null]),
         kind: "too-few-confirmed", tone: uncertain ? "look" : "decision",
         position: { id: `kids:${team.team_id}`, team_id: team.team_id, name, interval },
-        needed: team.min_confirmed, confirmed, asked, not_sent,
+        needed: team.min_confirmed, confirmed, asked, not_sent, ...(unread.length ? { unreadable: unread } : {}),
         why: [
           `Your Church rules ask for at least ${team.min_confirmed} confirmed people on this kids team at each service time.`,
           `Planning Center shows ${confirmed.length} confirmed for ${interval ? "this service time" : d.thisOne}.`,
           ...(asked.length || not_sent.length ? [`Pending isn't counted as confirmed: ${[
             ...(asked.length ? [`${asked.length} asked with no answer yet`] : []), ...(not_sent.length ? [`${not_sent.length} not sent yet`] : [])].join(", ")}.`] : []),
-          ...(uncertain ? [`Planning Center doesn't show which service time ${plural(maybe.length, "confirmed person", "confirmed people")} ${maybe.length === 1 ? "serves" : "serve"}, so Ozzie can't count them for this time.`] : []),
+          ...(noTime.length ? [`${UNPLACED_LINE} ${plural(noTime.length, "confirmed person", "confirmed people")} ${noTime.length === 1 ? "serves" : "serve"}, so Ozzie can't count them for this time.`] : []),
+          ...(unread.length ? [`Planning Center gave an answer Ozzie couldn't read for ${plural(unread.length, "person", "people")} on this team, so Ozzie can't count them.`] : []),
           "Ozzie counts confirmed people on the team; it doesn't check ages.",
         ],
       });
     }
   }
 
-  // Rule 2: a current background check for everyone confirmed or pending on a kids team.
+  // Rule 2: a current background check for everyone confirmed or pending on a kids team, and for anyone there whose answer
+  // Ozzie couldn't read, who may be serving (owner decision 2026-12-01, issue 59). Someone confirmed or pending on any kids
+  // row is taken from that row, as before; the others only after, from their first unreadable row.
   if (!backgroundChecksOn(rules)) return { findings, not_checked };
   const kidsIds = new Set(teams.map(t => t.team_id));
   const scheduled = new Map<string, Row>();
-  for (const m of members) {
-    const person = relIds(m, "person")[0];
-    if (person && kidsIds.has(teamOf(m) ?? "") && ["C", "U"].includes(statusOf(m.attributes?.status)) && !scheduled.has(person)) scheduled.set(person, m);
+  const unreadOnly = new Set<string>();
+  for (const status of [["C", "U"], ["?"]]) {
+    for (const m of members) {
+      const person = relIds(m, "person")[0];
+      if (!person || !kidsIds.has(teamOf(m) ?? "") || !status.includes(statusOf(m.attributes?.status)) || scheduled.has(person)) continue;
+      scheduled.set(person, m);
+      if (status[0] === "?") unreadOnly.add(person);
+    }
   }
   if (!scheduled.size) return { findings, not_checked };
   const reads = capture.reads.filter(r => r.collection === BACKGROUND_CHECKS);
-  if (!reads.length) return { findings, not_checked: [...not_checked, "Background checks weren't part of this check. Check Planning Center again to include them."] };
+  // The native check reads background checks for the same people, confirmed and pending first (sunday_check.rs
+  // `background_people`), but its Services read refuses a page with a status it doesn't know, so in practice no read is made
+  // for someone whose answer couldn't be read. With no one confirmed or pending here nothing was read, and the others are
+  // named by number, never "check again".
+  if (!reads.length) return { findings, not_checked: [...not_checked, unreadOnly.size === scheduled.size
+    ? `Background checks for ${plural(unreadOnly.size, "person", "people")} weren't part of this check.`
+    : "Background checks weren't part of this check. Check Planning Center again to include them."] };
   if (reads.every(r => r.outcome === "not-requested")) return { findings, not_checked: [...not_checked,
     "Background checks weren't checked: this Planning Center connection doesn't include People. Reconnect with Calendar, People and Groups in Settings to check them."] };
 
@@ -213,7 +251,9 @@ export function kidsFindings(capture: SundayCapture, rules: SundayRules, ctx: Ki
   }
   // No cleared check visible in any read that answered can also mean this login can't see background checks,
   // whatever happened to the other reads (they are listed as not checked).
-  const nothingVisible = results.length > 0 && results.every(r => r.rows === 0);
+  // Judged on confirmed and pending people when there are any, as before rule 2 included unreadable answers.
+  const basis = results.some(r => !unreadOnly.has(r.person)) ? results.filter(r => !unreadOnly.has(r.person)) : results;
+  const nothingVisible = basis.length > 0 && basis.every(r => r.rows === 0);
   for (const r of results) {
     if (r.state === "on-file") continue;
     if (r.state === "no-date") { gap("no-date", r.person); continue; }
@@ -227,6 +267,7 @@ export function kidsFindings(capture: SundayCapture, rules: SundayRules, ctx: Ki
       position: { id: `kids:${team}`, team_id: team, name: ctx.teamNames.get(team) ?? "A kids team", interval: time ? times.get(time)! : null },
       why: [
         "Your Church rules ask for a current background check before anyone serves on a kids team.",
+        ...(unreadOnly.has(r.person) ? [MAY_BE_SERVING] : []),
         r.state === "none-current" ? "Planning Center People shows no current background check on file for this person."
           : r.state === "expires-before-sunday" ? `Planning Center People shows the background check on file expires before ${d.thisOne}.`
             : "Planning Center People shows the background check on file expires on the day of this service, so it may not count that day.",

@@ -50,6 +50,9 @@ describe("Church rules on B1 Church and Breeze", () => {
     const t = rulesPage("b1", NONE, { system: "b1", church: B1_CHURCH, choices: kidsChoices(b1KidsCapture()), untied: 1 });
     const w = SYSTEM_KIDS_WORDS.b1;
     for (const line of [w.title, w.body, w.times, w.checks, w.untied!(1)]) expect(t).toContain(line);
+    // Issue 50, the owner's words (2026-12-01): when B1 Church places each of a team's roles at one service time, the
+    // team is counted at each time; otherwise across the service.
+    expect(w.times).toBe("When B1 Church lists each of a team's roles on only one service time, Ozzie counts who accepted at each time. Otherwise it counts everyone who accepted across the service, because B1 Church doesn't say which service time each person serves.");
     expect(t).toContain("Kids Ministry serves with kids");
     expect(t).toContain("Its roles: Nursery, Preschool");
     expect(t).toContain(SYSTEM_RULES(systemWords("b1")));
@@ -118,6 +121,76 @@ describe("the kids card, Today and the briefing on B1 Church and Breeze", () => 
     const f = kidsFinding(b1KidsCapture(), B1_RULES);
     expect(fewConfirmedTitle(f, undefined, false, "America/Chicago")).toBe("Only 1 person has accepted in Kids Ministry this Sunday.");
     expect(fewConfirmedBody(f)).toBe("1 more is asked but hasn't answered. 1 more is penciled in, but the request hasn't been sent. Your Church rules ask for at least 2 confirmed. Ozzie counts people who accepted in B1 Church as confirmed; it doesn't check ages.");
+  });
+
+  it("B1 Church, a team counted at each service time (issue 50): the card and Today name that time", () => {
+    // Nursery at 9:00 and Preschool at 11:00, each its own time in B1 Church: Ivy accepted on both, so 1 at each time.
+    const base = b1KidsCapture();
+    const NINE = { starts_at: "2026-11-22T09:00:00-06:00", ends_at: "2026-11-22T10:30:00-06:00" };
+    const ELEVEN = { starts_at: "2026-11-22T11:00:00-06:00", ends_at: "2026-11-22T12:30:00-06:00" };
+    const capture: SystemCapture = { ...base, service: { ...base.service!, ends_at: ELEVEN.ends_at, times: 2 },
+      positions: base.positions.map(p => p.id === "POS-nursery" ? { ...p, time: NINE } : p.id === "POS-pre" ? { ...p, time: ELEVEN } : p) };
+    const found = briefOf(capture, B1_RULES).findings.filter(f => f.kind === "too-few-confirmed");
+    expect(found.map(f => fewConfirmedTitle(f, undefined, false, "America/Chicago"))).toEqual([
+      "Only 1 person has accepted in Kids Ministry at 9:00 AM.", "Only 1 person has accepted in Kids Ministry at 11:00 AM."]);
+    expect(fewConfirmedBody(found[1]!)).toBe("No one else is waiting to answer. Your Church rules ask for at least 2 confirmed. Ozzie counts people who accepted in B1 Church as confirmed; it doesn't check ages.");
+    const lines = decisionLines(applyDecisions(briefOf(capture, B1_RULES), []).items, { rooms: 0, followUps: 0 }, "America/Chicago").named.map(l => l.text)
+      .filter(l => l.startsWith("Kids Ministry"));
+    expect(lines).toEqual(["Kids Ministry: fewer confirmed people than your rule asks, Sun 9:00 AM.", "Kids Ministry: fewer confirmed people than your rule asks, Sun 11:00 AM."]);
+    // On the Services page, each card at its own time (its Why I flagged this lines are pinned in core kids-times.test.ts).
+    const t = text(renderToStaticMarkup(React.createElement(SystemWordsContext.Provider, { value: systemWords("b1") }, React.createElement(SundayPage, {
+      brief: briefOf(capture, B1_RULES), names, busy: false, problem: "", sender: "Pat", connected: true, hasRecording: false, configured: true, canReword: false,
+      decisions: [], onDecisions: none, operations: null, onCheck: none, onRecording: none, onExample: none, openInPlanningCenter: null,
+    }))));
+    expect(t).toContain("Kids Ministry · Sunday, November 22 at 9:00 AM Only 1 person has accepted in Kids Ministry at 9:00 AM.");
+    expect(t).toContain("Kids Ministry · Sunday, November 22 at 11:00 AM Only 1 person has accepted in Kids Ministry at 11:00 AM.");
+    expect(t).not.toContain("Kids Ministry · this Sunday");
+    expect(t).not.toContain("Planning Center");
+  });
+
+  it("says someone whose answer Ozzie couldn't read, whatever the tone, and 'No one else' only when there is no one (second review of issue 50)", () => {
+    // Q1: B1 Church, both Kids Ministry roles at 9:00. Ivy accepted; Moss was asked on Nursery and couldn't be read on Preschool.
+    const base = b1KidsCapture();
+    const NINE = { starts_at: "2026-11-22T09:00:00-06:00", ends_at: "2026-11-22T10:30:00-06:00" };
+    const q1: SystemCapture = { ...base, service: { ...base.service!, ends_at: "2026-11-22T12:30:00-06:00", times: 2 },
+      positions: base.positions.map(p => p.team_id === "GRP-kids" ? { ...p, time: NINE } : p),
+      assignments: [...base.assignments.filter(a => !["ASN-ivy", "ASN-moss", "ASN-fern", "ASN-ivy2"].includes(a.id)),
+        { id: "ASN-ivy", position_id: "POS-nursery", person_id: "PER-ivy", status: "accepted", asked: true },
+        { id: "ASN-moss", position_id: "POS-nursery", person_id: "PER-moss", status: "unconfirmed", asked: true },
+        { id: "ASN-moss2", position_id: "POS-pre", person_id: "PER-moss", status: "unknown", asked: null }] };
+    const at = (min: number) => kidsFinding(q1, withSystemKids(NONE, B1_CHURCH, "GRP-kids", min, "Kids Ministry"));
+    expect(fewConfirmedTitle(at(4), undefined, false, "America/Chicago")).toBe("Only 1 person has accepted in Kids Ministry at 9:00 AM.");
+    expect(fewConfirmedBody(at(4))).toBe("1 more gave an answer Ozzie couldn't read. Your Church rules ask for at least 4 confirmed. Ozzie counts people who accepted in B1 Church as confirmed; it doesn't check ages.");
+    // Worth a look when that answer could make up the rule.
+    expect(fewConfirmedBody(at(2))).toBe("1 more gave an answer Ozzie couldn't read, so this count may be low. Your Church rules ask for at least 2 confirmed. Ozzie counts people who accepted in B1 Church as confirmed; it doesn't check ages.");
+    // Q5: Breeze. Ash hasn't answered on Nursery and couldn't be read on a second Nursery role.
+    const b = breezeKidsCapture();
+    const q5 = breezeKidsCapture({ positions: [...b.positions, { id: "9631", team_id: null, needed: 1 }], labels: { ...b.labels, "position:9631": "Nursery" },
+      assignments: [...b.assignments, { id: "71005", position_id: "9631", person_id: "157804", status: "unknown", asked: null }] });
+    expect(fewConfirmedBody(kidsFinding(q5, withSystemKids(NONE, BREEZE_CHURCH, "nursery", 3, "Nursery"))))
+      .toBe("1 more gave an answer Ozzie couldn't read. Your Church rules ask for at least 3 confirmed. Ozzie counts people who accepted in Breeze as confirmed; it doesn't check ages.");
+    // A plain unreadable answer on a decision (said "No one else" before when no one else was pending): Moss and Fern can't be read.
+    const plain = b1KidsCapture({ assignments: base.assignments.map(a => a.id === "ASN-moss" || a.id === "ASN-fern" ? { ...a, status: "unknown" as const } : a) });
+    expect(fewConfirmedBody(kidsFinding(plain, withSystemKids(NONE, B1_CHURCH, "GRP-kids", 4, "Kids Ministry"))))
+      .toBe("2 more gave an answer Ozzie couldn't read. Your Church rules ask for at least 4 confirmed. Ozzie counts people who accepted in B1 Church as confirmed; it doesn't check ages.");
+  });
+
+  it("no one accepted and no one said before it: \"N people\" couldn't be read, never \"N more\" (issue 59)", () => {
+    const unknown = (ids: string[]) => b1KidsCapture().assignments.map(a => ids.includes(a.id) ? { ...a, status: "unknown" as const } : a);
+    const b1 = (ids: string[], min: number) => kidsFinding(b1KidsCapture({ assignments: unknown(ids) }), withSystemKids(NONE, B1_CHURCH, "GRP-kids", min, "Kids Ministry"));
+    // Ivy, Moss and Fern can't be read: no one accepted, and nobody else is said.
+    expect(fewConfirmedBody(b1(["ASN-ivy", "ASN-ivy2", "ASN-moss", "ASN-fern"], 2)))
+      .toBe("3 people gave an answer Ozzie couldn't read, so this count may be low. Your Church rules ask for at least 2 confirmed. Ozzie counts people who accepted in B1 Church as confirmed; it doesn't check ages.");
+    // Only Ivy can't be read: Moss asked and Fern not sent are said first, so "1 more".
+    expect(fewConfirmedBody(b1(["ASN-ivy", "ASN-ivy2"], 3)))
+      .toBe("1 more is asked but hasn't answered. 1 more is penciled in, but the request hasn't been sent. 1 more gave an answer Ozzie couldn't read. Your Church rules ask for at least 3 confirmed. Ozzie counts people who accepted in B1 Church as confirmed; it doesn't check ages.");
+    const b = breezeKidsCapture();
+    const breeze = breezeKidsCapture({ assignments: b.assignments.map(a => ["71003", "71004"].includes(a.id) ? { ...a, status: "unknown" as const } : a) });
+    expect(fewConfirmedBody(kidsFinding(breeze, BREEZE_RULES)))
+      .toBe("2 people gave an answer Ozzie couldn't read, so this count may be low. Your Church rules ask for at least 2 confirmed. Ozzie counts people who accepted in Breeze as confirmed; it doesn't check ages.");
+    const one = breezeKidsCapture({ assignments: b.assignments.filter(a => a.id !== "71004").map(a => a.id === "71003" ? { ...a, status: "unknown" as const } : a) });
+    expect(fewConfirmedBody(kidsFinding(one, withSystemKids(NONE, BREEZE_CHURCH, "nursery", 3, "Nursery"))))
+      .toBe("1 person gave an answer Ozzie couldn't read. Your Church rules ask for at least 3 confirmed. Ozzie counts people who accepted in Breeze as confirmed; it doesn't check ages.");
   });
 
   it("Breeze: never says a request was or wasn't sent", () => {

@@ -10,7 +10,7 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-const KEY: &str = "fictional-workspace:1001";
+const KEY: &str = "local:1001:1001";
 
 #[derive(Default)]
 struct MemoryStore(Mutex<std::collections::HashMap<String, Vec<u8>>>);
@@ -28,6 +28,17 @@ impl CredentialStore for MemoryStore {
     fn delete(&self, w: &str, o: &str) -> Result<(), StoreError> {
         self.0.lock().unwrap().remove(&format!("{w}:{o}"));
         Ok(())
+    }
+    /// Every saved (workspace, organization), as `MacKeychain` lists them from attributes.
+    fn accounts(&self) -> Result<Vec<(String, String)>, StoreError> {
+        Ok(self
+            .0
+            .lock()
+            .unwrap()
+            .keys()
+            .filter_map(|key| key.rsplit_once(':'))
+            .map(|(w, o)| (w.to_string(), o.to_string()))
+            .collect())
     }
 }
 impl MemoryStore {
@@ -117,7 +128,7 @@ impl Http for Shared {
 }
 fn binding() -> Binding {
     Binding {
-        workspace: "fictional-workspace".into(),
+        workspace: "local:1001".into(),
         organization: "1001".into(),
         client_id: "fictional-client".into(),
     }
@@ -366,9 +377,7 @@ fn a_saved_record_with_an_unknown_set_is_refused_not_guessed() {
         .saved()
         .unwrap()
         .replace("services+check-ins", "services+check-ins+giving");
-    store
-        .put("fictional-workspace", "1001", widened.as_bytes())
-        .unwrap();
+    store.put("local:1001", "1001", widened.as_bytes()).unwrap();
     http.token("fictional-a2", Some("fictional-r2"), None);
     let restarted = controller(&store, &http);
     assert!(restarted.refresh().is_err());
@@ -390,9 +399,7 @@ fn disconnect_and_a_new_sign_in_never_fail_on_a_saved_spelling_this_version_cann
             .saved()
             .unwrap()
             .replace("services+check-ins", unknown);
-        store
-            .put("fictional-workspace", "1001", later.as_bytes())
-            .unwrap();
+        store.put("local:1001", "1001", later.as_bytes()).unwrap();
         let restarted = controller(&store, &http);
         let status = restarted.disconnect().unwrap();
         assert_eq!(status.state, ConnectionState::Disconnected, "{unknown}");
@@ -407,7 +414,7 @@ fn disconnect_and_a_new_sign_in_never_fail_on_a_saved_spelling_this_version_cann
     let store = Arc::new(MemoryStore::default());
     let http = Scripted::new();
     store
-        .put("fictional-workspace", "1001", b"not a saved sign-in")
+        .put("local:1001", "1001", b"not a saved sign-in")
         .unwrap();
     let auth = controller(&store, &http);
     assert_eq!(
@@ -426,9 +433,7 @@ fn disconnect_and_a_new_sign_in_never_fail_on_a_saved_spelling_this_version_cann
         .saved()
         .unwrap()
         .replace("services+check-ins", "services+check-ins+giving");
-    store
-        .put("fictional-workspace", "1001", later.as_bytes())
-        .unwrap();
+    store.put("local:1001", "1001", later.as_bytes()).unwrap();
     http.token(
         "fictional-a2",
         Some("fictional-r2"),
@@ -462,9 +467,7 @@ fn disconnect_on_an_unreadable_sign_in_checks_its_church_and_still_revokes_a_ref
         .replace("services+check-ins", "services+check-ins+giving")
         .replace(r#""organization":"1001""#, r#""organization":"1002""#);
     assert!(other.contains(r#""organization":"1002""#));
-    store
-        .put("fictional-workspace", "1001", other.as_bytes())
-        .unwrap();
+    store.put("local:1001", "1001", other.as_bytes()).unwrap();
     let status = controller(&store, &http).disconnect().unwrap();
     assert_eq!(status.state, ConnectionState::Disconnected);
     assert_eq!(status.problem, Some(AuthError::OrganizationUnverified));
@@ -483,9 +486,7 @@ fn disconnect_on_an_unreadable_sign_in_checks_its_church_and_still_revokes_a_ref
         .unwrap()
         .replace(r#""expires_in":7200"#, r#""expires_in":0"#);
     assert!(damaged.contains(r#""expires_in":0"#));
-    store
-        .put("fictional-workspace", "1001", damaged.as_bytes())
-        .unwrap();
+    store.put("local:1001", "1001", damaged.as_bytes()).unwrap();
     let status = controller(&store, &http).disconnect().unwrap();
     assert_eq!(status.state, ConnectionState::Disconnected);
     assert_eq!(status.problem, None);

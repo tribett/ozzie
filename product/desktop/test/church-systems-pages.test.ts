@@ -3,6 +3,7 @@
 // key check's outcome in its own words, the time zone question, the service step, the service's page in the system's own
 // words, and Settings. Rendered without native code: the native calls are stand-ins. Fictional data only.
 import React from "react";
+import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(() => new Promise(() => {})) }));
@@ -10,9 +11,9 @@ import { installFakeDom } from "./fake-dom.js";
 import { inZone } from "./zone.js";
 import {
   addressLabel, churchSystemStore, CONNECT, connectProblem, HOST_SENTENCE, keyGoesTo, readChurchSystem, readProblemText, SystemWordsContext, systemWords,
-  type ChurchSystemState, type Connected, type SystemConnection,
+  type ChurchSystemState, type Connected, type ServiceChoice, type SystemConnection,
 } from "../src/church-system.js";
-import { CHOOSE, ChooseSystem, choiceLine, clockWords, nextOf, pickService, sameService, unclearDay, waitingForNext, SystemConnect, SystemService, systemCounts, systemFirstRunAt, soonest, TimeZoneQuestion, type SystemResultView } from "../src/system-setup.js";
+import { CHOOSE, ChooseSystem, choiceLine, clockWords, nextOf, pickService, sameService, seriesBesideTyped, unclearAt, unclearDay, waitingForNext, watchedClock, type WatchedService, SystemConnect, SystemService, systemCounts, systemFirstRunAt, soonest, TimeZoneQuestion, type SystemResultView } from "../src/system-setup.js";
 import { OtherSystems, SystemFactsList, SystemSettings, switchForgets } from "../src/system-settings.js";
 import { formatAt, NOT_CHOSEN, validChoices, validConnected } from "../src/church-system.js";
 import { helpFor } from "../src/ask-panel.js";
@@ -491,6 +492,13 @@ describe("the service's page on another system", () => {
 });
 
 describe("Settings and Keeping watch for another system", () => {
+  it("the place Today's card opens Settings at draws no focus ring around the whole box, as Settings' other places don't (review L3)", () => {
+    const html = renderToStaticMarkup(React.createElement(SystemSettings, { connection: B1, onConnection: () => {}, onForget: () => {}, onConnect: () => {}, startsAt: null, systemZone: null }));
+    expect(html).toMatch(/<section class="find settings-place" aria-labelledby="system-service-title" tabindex="-1">/u);
+    const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
+    expect(css).toContain(".oz .settings-slot:focus, .oz .settings-place:focus { outline: none; }");
+  });
+
   it("shows the church, checks the connection, disconnects only after saying what it forgets, and says what it can't see", async () => {
     const verify = vi.fn(async (): Promise<Connected> => ({ outcome: "works", church: { id: "CHU0000cedar", name: "Cedar Hollow Fellowship" } }));
     const forget = vi.fn(async () => "forgotten");
@@ -673,8 +681,9 @@ describe("a zone, date or name a church system sends is never trusted to format 
     expect(next(ministry.slice(0, 2), sunday)).toBeNull();
     // Named by service: the name finds it, on any weekday.
     expect(next([{ id: "PLAsat", day: "2026-12-05", name: "Sunday AM", shared: true, ministry: "MINworship" }], { ...sunday, name: "Sunday AM" })).toBe("PLAsat");
-    // The watched plan predates the church's plan types and the new ones have a type: still found, by ministry and weekday.
-    expect(next([{ id: "PLAnew", day: "2026-12-06", name: "Dec 6, 2026", shared: true, kind: "TYPsunday", ministry: "MINworship" }], sunday)).toBe("PLAnew");
+    // The watched plan predates the church's plan types and the new ones have a type: which of them is this service is
+    // asked once, even of one plan alone (review M1); once chosen, its plan type finds the weeks after it.
+    expect(next([{ id: "PLAnew", day: "2026-12-06", name: "Dec 6, 2026", shared: true, kind: "TYPsunday", ministry: "MINworship" }], sunday)).toBeNull();
     // The church took up plan types after this plan was chosen, and two typed services meet that weekday: which one is
     // this service can't be told, so Ozzie waits, and doesn't skip to a later week either (issue 55).
     const typed = [
@@ -688,25 +697,182 @@ describe("a zone, date or name a church system sends is never trusted to format 
     expect(unclearDay(typed, sunday, "2026-11-30")).toBe("2026-12-06");
     expect(waitingForNext("b1", sunday.name, "B1 Church", unclearDay(typed, sunday, "2026-11-30")))
       .toBe("B1 Church lists more than one plan on Sunday, December 6, and Ozzie can't tell which one is this service. In Settings, under Which service Ozzie watches, press Choose a different one, then Watch this one beside your service's plan. If the plans look the same there, give your service's plan its own name in B1 Church first.");
-    // The watched plan has no plan type: the day's one plan without a type is its own series, beside a typed one.
+    // The day's one plan without a type, beside a typed one, may be a one-off with B1's own date name: asked (review M1).
     const mixed = [{ ...typed[0]! }, { id: "PLAplain06", day: "2026-12-06", name: "Dec 6, 2026", shared: true, ministry: "MINworship" }];
-    expect(next(mixed, sunday)).toBe("PLAplain06");
-    expect(unclearDay(mixed, sunday, "2026-11-30")).toBeNull();
+    expect(next(mixed, sunday)).toBeNull();
+    expect(unclearDay(mixed, sunday, "2026-11-30")).toBe("2026-12-06");
     // Two without a type beside a typed one can't be told apart either.
     expect(unclearDay([...mixed, { ...mixed[1]!, id: "PLAplain06b" }], sunday, "2026-11-30")).toBe("2026-12-06");
     // An unclear day that has passed (the list still holds yesterday) never holds up the days after it.
-    expect(nextOf(sameService(typed, sunday, "b1", "2026-12-07"), sunday.name, "2026-12-07")?.id).toBe("PLAsund13");
-    expect(unclearDay(typed, sunday, "2026-12-07")).toBeNull();
-    // No unclear day where the plan type is known, where every plan that day has one type, or with no types at all.
+    const after = [typed[0]!, typed[1]!, { id: "PLAplain13", day: "2026-12-13", name: "Dec 13, 2026", shared: true, ministry: "MINworship" }];
+    expect(nextOf(sameService(after, sunday, "b1", "2026-12-07"), sunday.name, "2026-12-07")?.id).toBe("PLAplain13");
+    expect(unclearDay(after, sunday, "2026-12-07")).toBeNull();
+    // The day after it is asked about in its turn when it has a typed plan (review M1).
+    expect(unclearDay(typed, sunday, "2026-12-07")).toBe("2026-12-13");
+    // No unclear day where the watched plan's type is known, or with no types at all; plans of one type are asked about (review M1).
     expect(unclearDay(typed, { ...sunday, kind: "TYPsunday" }, "2026-11-30")).toBeNull();
-    expect(unclearDay([typed[1]!, typed[2]!], sunday, "2026-11-30")).toBeNull();
+    expect(unclearDay([typed[1]!, typed[2]!], sunday, "2026-11-30")).toBe("2026-12-06");
     expect(unclearDay(ministry, sunday, "2026-11-30")).toBeNull();
-    // Told apart by the watched name, it is found; and a clear earlier day is still taken.
-    expect(next([{ ...typed[0]!, name: "Kids" }, { ...typed[1]!, name: "Sunday AM" }], { ...sunday, name: "Sunday AM" })).toBe("PLAsund06");
-    expect(next([{ id: "PLAsun06b", day: "2026-12-06", name: "x", shared: true, ministry: "MINworship" }, { ...typed[0]!, day: "2026-12-13" }, typed[2]!], sunday)).toBe("PLAsun06b");
+    // A clear earlier day is still taken.
+    // A typed plan with the watched name beside another typed plan is asked about once (re-review L1′); alone, it is taken.
+    expect(next([{ ...typed[0]!, name: "Kids" }, { ...typed[1]!, name: "Sunday AM" }], { ...sunday, name: "Sunday AM" })).toBeNull();
+    expect(next([{ ...typed[1]!, name: "Sunday AM" }], { ...sunday, name: "Sunday AM" })).toBe("PLAsund06");
+    expect(next([{ id: "PLAsun06b", day: "2026-12-06", name: "Dec 6, 2026", shared: true, ministry: "MINworship" }, { ...typed[0]!, day: "2026-12-13" }, typed[2]!], sunday)).toBe("PLAsun06b");
     // With no day kept for the watched plan, only its name can tell.
     expect(sameService(ministry, { ...sunday, day: null }, "b1").map(c => c.id)).toEqual(["PLAsun29"]);
     expect(sameService(ministry, { ...sunday, day: null, name: null }, "b1")).toEqual([]);
+  });
+
+  it("beside a plan with a plan type, no plan is taken for an untyped watched plan's series by its date name: Ozzie asks, once (review M1)", () => {
+    // The watched plan predates the church's plan types. B1 names every new plan by its date, so a funeral nobody
+    // renamed is "Dec 6, 2026" too, in the same style as the watched "Nov 29, 2026".
+    const sunday = { name: "Nov 29, 2026", day: "2026-11-29", kind: null, ministry: "MINworship" };
+    const sun = { id: "PLAsun", day: "2026-12-06", name: "Dec 6, 2026", shared: true, kind: "TYPsunday", ministry: "MINworship" };
+    const plain = (name: string | null) => ({ id: "PLAplain06", day: "2026-12-06", name, shared: true, ministry: "MINworship" });
+    const next = (list: ServiceChoice[], watched: WatchedService = sunday) => nextOf(sameService(list, watched, "b1", "2026-11-30"), watched.name, "2026-11-30")?.id ?? null;
+    // The reviewer's probe: before, PLAplain06 (the funeral) was taken and nothing was asked.
+    expect(next([sun, plain("Dec 6, 2026")])).toBeNull();
+    expect(unclearAt([sun, plain("Dec 6, 2026")], sunday, "2026-11-30")).toEqual({ day: "2026-12-06", plans: 2 });
+    for (const name of ["Funeral - Rowan Fictional", "Funeral Dec 6, 2026", null]) {
+      expect(next([sun, plain(name)]), String(name)).toBeNull();
+      expect(unclearDay([sun, plain(name)], sunday, "2026-11-30"), String(name)).toBe("2026-12-06");
+    }
+    // A lone plan with a plan type is asked about too, in words for one plan.
+    expect(next([sun])).toBeNull();
+    expect(unclearAt([sun], sunday, "2026-11-30")).toEqual({ day: "2026-12-06", plans: 1 });
+    expect(waitingForNext("b1", sunday.name, "B1 Church", "2026-12-06", 1))
+      .toBe("B1 Church lists one plan on Sunday, December 6, and Ozzie can't tell whether it is this service. If it is, in Settings, under Which service Ozzie watches, press Choose a different one, then Watch this one beside it. If it isn't, Ozzie looks past it once that day has passed.");
+    // Asked once: the plan chosen has a plan type, and from then on its next one is found by it.
+    const dec13 = { ...sun, id: "PLAsun13", day: "2026-12-13", name: "Dec 13, 2026" };
+    expect(next([{ ...sun, id: "PLAkids", kind: "TYPkids" }, dec13], { ...sunday, name: "Dec 6, 2026", day: "2026-12-06", kind: "TYPsunday" })).toBe("PLAsun13");
+    // A series the church named itself keeps its own name beside typed plans: that one plan is found by it.
+    expect(next([sun, plain("Sunday AM")], { ...sunday, name: "Sunday AM" })).toBe("PLAplain06");
+    // Only an untyped plan, or the day's only plan, is taken by the watched name beside typed plans (re-review L1′).
+    expect(next([{ ...sun, name: "Sunday AM" }, { ...sun, id: "PLAkids", kind: "TYPkids", name: "Kids" }], { ...sunday, name: "Sunday AM" })).toBeNull();
+    expect(next([{ ...sun, name: "Sunday AM" }], { ...sunday, name: "Sunday AM" })).toBe("PLAsun");
+    // The re-review's probe: a typed kids plan also named "Sunday AM" beside the untyped series' date-named plan.
+    const probe = [{ ...sun, id: "Pkids", day: "2026-12-13", kind: "TYPkids", name: "Sunday AM" }, { ...plain("Dec 13, 2026"), id: "Pseries", day: "2026-12-13" }];
+    expect(next(probe, { ...sunday, name: "Sunday AM" })).toBeNull();
+    expect(unclearDay(probe, { ...sunday, name: "Sunday AM" }, "2026-11-30")).toBe("2026-12-13");
+    expect(next([sun, plain("Sunday AM"), { ...plain("Sunday AM"), id: "PLAplain06b" }], { ...sunday, name: "Sunday AM" })).toBeNull();
+  });
+
+  it("once the person chose an untyped plan beside typed ones, its later weeks are found beside typed plans without asking (review of M1)", () => {
+    // Week 1: the watched plan has no plan type, and Sunday's ministry has a typed kids plan beside an untyped one: asked.
+    const kids = (day: string) => ({ id: `PLAkids${day.slice(8)}`, day, name: `${day}`, shared: true, kind: "TYPkids", ministry: "MINworship" });
+    const plain = (id: string, day: string, name: string) => ({ id, day, name, shared: true, ministry: "MINworship" });
+    const week1 = [kids("2026-11-29"), plain("PLAsun29", "2026-11-29", "Nov 29, 2026")];
+    // The person pressed Watch this one on the untyped plan: that is remembered with the watched service.
+    expect(seriesBesideTyped(week1, week1[1]!)).toBe(true);
+    // A typed plan chosen, a plan alone on its day, or one in another ministry: nothing to remember.
+    expect(seriesBesideTyped(week1, week1[0]!)).toBe(false);
+    expect(seriesBesideTyped([week1[1]!], week1[1]!)).toBe(false);
+    expect(seriesBesideTyped([{ ...kids("2026-11-29"), ministry: "MINkids" }, week1[1]!], week1[1]!)).toBe(false);
+    const chosen: WatchedService = { name: "Nov 29, 2026", day: "2026-11-29", kind: null, ministry: "MINworship", besideTyped: true };
+    const next = (list: ServiceChoice[], watched: WatchedService = chosen) => nextOf(sameService(list, watched, "b1", "2026-11-30"), watched.name, "2026-11-30")?.id ?? null;
+    // Week 2, the same shape: its one untyped plan named in the same date style is taken, with nothing asked.
+    const week2 = [kids("2026-12-06"), plain("PLAsun06", "2026-12-06", "Dec 6, 2026")];
+    expect(next(week2)).toBe("PLAsun06");
+    expect(unclearAt(week2, chosen, "2026-11-30")).toBeNull();
+    // A one-off named otherwise beside it changes nothing; another untyped plan with B1's date name (a funeral nobody
+    // renamed), or no untyped plan in that style, is asked about.
+    expect(next([...week2, plain("PLAfun06", "2026-12-06", "Funeral - Rowan Fictional")])).toBe("PLAsun06");
+    expect(next([...week2, plain("PLAfun06", "2026-12-06", "Dec 6, 2026")])).toBeNull();
+    expect(unclearAt([...week2, plain("PLAfun06", "2026-12-06", "Dec 6, 2026")], chosen, "2026-11-30")).toEqual({ day: "2026-12-06", plans: 3 });
+    expect(next([kids("2026-12-06")])).toBeNull();
+    expect(next([kids("2026-12-06"), plain("PLAfun06", "2026-12-06", "Funeral - Rowan Fictional")])).toBeNull();
+    // Without that choice remembered, the same week is asked about (review M1).
+    expect(next(week2, { ...chosen, besideTyped: false })).toBeNull();
+    // Kept on this Mac with the church's watched service only when true; anything else is left out.
+    const kept = (v: unknown) => readChurchSystem(JSON.stringify({ main: "b1", connection: { ...B1, untyped_series: v }, genesis: null })).connection;
+    expect(kept(true)).toMatchObject({ untyped_series: true });
+    for (const v of [false, "yes", 1, null]) expect(kept(v), String(v)).not.toHaveProperty("untyped_series");
+  });
+
+  it("the one-plan words are used only when B1 Church lists one plan that day in every ministry (re-review M2′)", () => {
+    const sunday = { name: "Nov 29, 2026", day: "2026-11-29", kind: null, ministry: "MINworship" };
+    const worship = { id: "PLAworship13", day: "2026-12-13", name: "Dec 13, 2026", shared: true, kind: "TYPsunday", ministry: "MINworship" };
+    const kids = { id: "PLAkids13", day: "2026-12-13", name: "Dec 13, 2026", shared: true, kind: "TYPkids", ministry: "MINkids" };
+    // The probe: one plan in the watched ministry, another in the kids ministry; Settings lists both, alike.
+    expect(unclearAt([worship, kids], sunday, "2026-11-30")).toEqual({ day: "2026-12-13", plans: 2 });
+    expect(unclearAt([worship], sunday, "2026-11-30")).toEqual({ day: "2026-12-13", plans: 1 });
+    // Plans of other days don't count.
+    expect(unclearAt([worship, { ...kids, day: "2026-12-16" }], sunday, "2026-11-30")).toEqual({ day: "2026-12-13", plans: 1 });
+  });
+
+  it("on a day with no plan types, an untyped watched plan's series is the one plan named in its style, or by its own name (review M2)", () => {
+    const sunday = { name: "Nov 29, 2026", day: "2026-11-29", kind: null, ministry: "MINworship" };
+    const plan = (id: string, name: string | null, day = "2026-12-06") => ({ id, day, name, shared: true, ministry: "MINworship" });
+    const next = (list: ServiceChoice[], watched: WatchedService = sunday) => nextOf(sameService(list, watched, "b1", "2026-11-30"), watched.name, "2026-11-30")?.id ?? null;
+    const asked = (list: ServiceChoice[], watched: WatchedService = sunday) => unclearAt(list, watched, "2026-11-30");
+    // The reviewer's probe: before, the funeral was taken because its id sorts first.
+    expect(next([plan("PLA1funeral", "Funeral - Rowan Fictional"), plan("PLA2series", "Dec 6, 2026")])).toBe("PLA2series");
+    expect(asked([plan("PLA1funeral", "Funeral - Rowan Fictional"), plan("PLA2series", "Dec 6, 2026")])).toBeNull();
+    // A lone one-off on the weekday, or one with no name: asked about, never taken.
+    expect(next([plan("PLA1funeral", "Funeral - Rowan Fictional")])).toBeNull();
+    expect(asked([plan("PLA1funeral", "Funeral - Rowan Fictional")])).toEqual({ day: "2026-12-06", plans: 1 });
+    expect(asked([plan("PLA1", null)])).toEqual({ day: "2026-12-06", plans: 1 });
+    // Two named in its style (a funeral nobody renamed beside the series): which is which can't be told.
+    expect(next([plan("PLA1funeral", "Dec 6, 2026"), plan("PLA2series", "Dec 6, 2026")])).toBeNull();
+    expect(asked([plan("PLA1funeral", "Dec 6, 2026"), plan("PLA2series", "Dec 6, 2026")])).toEqual({ day: "2026-12-06", plans: 2 });
+    // The ordinary weekly series moves on with nothing asked, week after week; another date style is not it.
+    expect(next([plan("PLAdec06", "Dec 6, 2026"), plan("PLAdec13", "Dec 13, 2026", "2026-12-13")])).toBe("PLAdec06");
+    expect(next([plan("PLAdec13", "Dec 13, 2026", "2026-12-13")], { ...sunday, name: "Dec 6, 2026", day: "2026-12-06" })).toBe("PLAdec13");
+    expect(asked([plan("PLAdec06", "Dec 6, 2026")])).toBeNull();
+    expect(next([plan("PLAdec06", "12/6/2026")])).toBeNull();
+    expect(next([plan("PLAdec06", "12/6/2026")], { ...sunday, name: "11/29/2026" })).toBe("PLAdec06");
+    // A series the church renamed is found by its own name, every week, with nothing asked; anything else on that day is asked about.
+    const am = { ...sunday, name: "Sunday AM" };
+    expect(next([plan("PLA1funeral", "Funeral - Rowan Fictional"), plan("PLA2am", "Sunday AM")], am)).toBe("PLA2am");
+    expect(asked([plan("PLA2am", "Sunday AM")], am)).toBeNull();
+    expect(next([plan("PLA2dec", "Dec 6, 2026")], am)).toBeNull();
+    expect(next([plan("PLA2am", "Sunday AM"), plan("PLA3am", "Sunday AM")], am)).toBeNull();
+    // With no name kept, nothing is taken.
+    expect(next([plan("PLAdec06", "Dec 6, 2026")], { ...sunday, name: null })).toBeNull();
+    // Breeze has no ministry or plan type: its events are still found by the service's name, as before.
+    const events = [{ id: "E1", day: "2026-12-06", name: "Funeral - Rowan Fictional", shared: null }, { id: "E2", day: "2026-12-06", name: "Sunday Worship", shared: null }];
+    expect(nextOf(sameService(events, { name: "Sunday Worship", day: "2026-11-29", kind: null, ministry: null }), "Sunday Worship", "2026-11-30")?.id).toBe("E2");
+  });
+
+  it("two of the same name on one day are told apart by the watched service's start time where both are known (issue 55)", () => {
+    // Breeze: the 9:00 and the 11:00 "Sunday Worship" of one Sunday; the ids sort the other way round from the times.
+    const dec06 = [
+      { id: "E900zzz", day: "2026-12-06", name: "Sunday Worship", shared: null, time: "09:00" },
+      { id: "E1100aa", day: "2026-12-06", name: "Sunday Worship", shared: null, time: "11:00" },
+    ];
+    const watched = { name: "Sunday Worship", day: "2026-11-29", kind: null, ministry: null };
+    const next = (list: ServiceChoice[], time: string | null) => nextOf(sameService(list, watched), watched.name, "2026-11-30", time)?.id ?? null;
+    expect(next(dec06, "09:00")).toBe("E900zzz");
+    expect(next(dec06, "11:00")).toBe("E1100aa");
+    // Its start time not known, or none of that day's at it, or their times not known: the first by id, as before.
+    expect(next(dec06, null)).toBe("E1100aa");
+    expect(next(dec06, "10:30")).toBe("E1100aa");
+    expect(next(dec06.map(x => ({ ...x, time: null })), "09:00")).toBe("E1100aa");
+    // The time only tells apart those the name left: never a sooner day's one, never another name at that time.
+    expect(next([...dec06, { id: "E0", day: "2026-12-13", name: "Sunday Worship", shared: null, time: "11:00" }], "11:00")).toBe("E1100aa");
+    const renamed = [{ id: "E1", day: "2026-12-06", name: "Carols", shared: null, time: "09:00" }, { id: "E2", day: "2026-12-06", name: "Sunday Worship", shared: null, time: "11:00" }];
+    expect(nextOf(renamed, "Sunday Worship", "2026-11-30", "09:00")?.id).toBe("E2");
+    // B1 Church lists no plan's time: two plans of one name and day stay apart by id, as before.
+    const plans = [{ id: "PLAb", day: "2026-12-06", name: "Dec 6, 2026", shared: true, kind: "TYPsunday" }, { id: "PLAa", day: "2026-12-06", name: "Dec 6, 2026", shared: true, kind: "TYPsunday" }];
+    expect(nextOf(plans, "Dec 6, 2026", "2026-11-30", "09:00")?.id).toBe("PLAa");
+  });
+
+  it("the watched service's start time: the list's own clock for it, else the last check's start in the church's zone (issue 55)", () => {
+    const listed = [{ id: "E1", day: "2026-11-29", name: "Sunday Worship", shared: null, time: "11:00" }];
+    const held = { church: { time_zone: "America/New_York" }, service: { id: "E1", starts_at: "2026-11-29T14:00:00Z" } };
+    // The list's clock is the church's own, as Breeze writes it.
+    expect(watchedClock(listed, "E1", held, null)).toBe("11:00");
+    // Not in the list (its day is more than a day past): the last check of it, on the church's clock.
+    expect(watchedClock([], "E1", held, null)).toBe("09:00");
+    // The zone the person confirmed comes first (B1 Church asks it).
+    expect(watchedClock([], "E1", held, "America/Chicago")).toBe("08:00");
+    expect(watchedClock([], "E1", { ...held, service: { id: "E1", starts_at: "2026-11-29T23:30:00Z" } }, null)).toBe("18:30");
+    // A check of another service, no check, no zone, or a zone Ozzie doesn't know: not known.
+    expect(watchedClock([], "E2", held, null)).toBeNull();
+    expect(watchedClock([], "E1", null, null)).toBeNull();
+    expect(watchedClock([], "E1", { ...held, church: { time_zone: null } }, null)).toBeNull();
+    expect(watchedClock([], "E1", held, "Not/AZone")).toBeNull();
+    expect(watchedClock([{ ...listed[0]!, time: null }], "E1", null, null)).toBeNull();
   });
 
   it("with neither a plan type nor a ministry known, the next one is found by the service's own name", () => {

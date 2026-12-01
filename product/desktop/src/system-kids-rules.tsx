@@ -5,7 +5,7 @@
 // shared by either system, so there is no background-check rule here, and the section says so. Changing a mark or a count
 // re-checks what was already read; nothing is read or written in the church's system.
 import { KIDS_DEFAULT_MIN, KIDS_MAX_MIN, KIDS_MAX_TEAMS } from "../../../core/src/kids-rules.js";
-import { B1_ACROSS_THE_SERVICE, KIDS_UNIT, systemKidsMarks, withSystemKids, type KidsChoice } from "../../../core/src/church-systems/kids.js";
+import { KIDS_UNIT, systemKidsMarks, withSystemKids, type KidsChoice } from "../../../core/src/church-systems/kids.js";
 import type { SundayRules } from "../../../core/src/sunday-capture.js";
 import type { OtherSystem } from "./church-system.js";
 
@@ -16,7 +16,9 @@ export const SYSTEM_KIDS_WORDS: Readonly<Record<OtherSystem, {
   b1: {
     title: "Kids teams",
     body: "Mark the B1 Church teams that serve with children, and how many confirmed people each needs at every service. A team is the group in B1 Church that a role draws its people from. Confirmed means they accepted in B1 Church; anyone who hasn't answered isn't counted. Ozzie counts confirmed people on the team; it doesn't check ages.",
-    times: B1_ACROSS_THE_SERVICE,
+    // How B1 Church's people are counted (core church-systems/kids.ts, issue 50): at each service time when B1 places each
+    // of a team's roles at one, otherwise across the service, as each finding says.
+    times: "When B1 Church lists each of a team's roles on only one service time, Ozzie counts who accepted at each time. Otherwise it counts everyone who accepted across the service, because B1 Church doesn't say which service time each person serves.",
     checks: "Ozzie can't read background checks from B1 Church, so this rule doesn't check them.",
     none: "Check your service first to see its teams.",
     untied: n => `${n === 1 ? "One role" : `${n} roles`} on the service ${n === 1 ? "has" : "have"} no team in B1 Church, so ${n === 1 ? "it can't" : "they can't"} be marked.`,

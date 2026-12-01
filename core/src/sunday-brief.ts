@@ -53,6 +53,12 @@ export interface Finding {
    * haven't answered yet, never called asked or not sent. Absent on Planning Center's findings.
    */
   waiting?: string[];
+  /**
+   * too-few-confirmed: people who haven't accepted (confirmed) at this time and whose answer on one of the counted roles
+   * (Planning Center: rows) Ozzie couldn't read, so they may have accepted there. Never also asked, not sent or waiting.
+   * Absent when there is no one (Planning Center since issue 59).
+   */
+  unreadable?: string[];
   /** background-check: what Planning Center People shows. Never a check's status, dates or other details. */
   check?: "none-current" | "expires-before-sunday" | "expires-on-sunday";
   /** Where and when this finding's facts were read, when that isn't the Services check (background-check). */

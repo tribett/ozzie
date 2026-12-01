@@ -12,7 +12,7 @@ import { withFictionalOperations } from "../../../core/src/fictional-operations.
 import { promise } from "../src/promises.js";
 
 const native = vi.hoisted(() => ({ calls: [] as [string, Record<string, unknown>][], connect: [] as string[], capture: "" as string, keyGone: false,
-  choices: null as unknown, pcSaved: null as unknown, pcStatus: null as unknown, saved: "" as string }));
+  choices: null as unknown, pcSaved: null as unknown, pcStatus: null as unknown, saved: "" as string, savedList: null as unknown, loadDelay: 0 }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (command: string, args: Record<string, unknown> = {}) => {
     native.calls.push([command, args]);
@@ -52,8 +52,8 @@ vi.mock("@tauri-apps/api/core", () => ({
       case "church_system_forget": return null;
       case "church_system_saved": return [];
       // A check kept on this Mac (native's saved checks), when the case sets one.
-      case "church_system_saved_checks": return native.saved ? [{ path_id: "b1.CHU0000cedar.PLA0000nov22.1795014004000.json", service_id: "PLA0000nov22", completed_at: "2026-11-19T15:00:04Z" }] : [];
-      case "church_system_load_check": return native.saved ? { outcome: "ok", capture: native.saved } : { outcome: "not-found", capture: null };
+      case "church_system_saved_checks": return native.savedList ?? (native.saved ? [{ path_id: "b1.CHU0000cedar.PLA0000nov22.1795014004000.json", service_id: "PLA0000nov22", completed_at: "2026-11-19T15:00:04Z" }] : []);
+      case "church_system_load_check": if (native.loadDelay) await new Promise(r => setTimeout(r, native.loadDelay)); return native.saved ? { outcome: "ok", capture: native.saved } : { outcome: "not-found", capture: null };
       case "church_system_delete_checks": { const had = native.saved ? 1 : 0; native.saved = ""; return had; }
       // The coverage notice: native shows its own fixed words.
       case "notify_sunday_attention": return null;
@@ -94,7 +94,7 @@ let unmount: (() => Promise<void>) | null = null;
 // The fixtures' checks were read at 15:00 UTC on November 20: the app's clock is just after.
 // Each case is a fresh app: the page's module-level schedulers (proactive.ts, the jobs' runner) never carry over.
 beforeEach(() => { vi.resetModules(); vi.useFakeTimers({ shouldAdvanceTime: true }); vi.setSystemTime(new Date("2026-11-20T15:05:00Z")); kept.clear(); native.calls = []; native.connect = []; native.capture = ""; native.keyGone = false;
-  native.choices = null; native.pcSaved = null; native.pcStatus = null; native.saved = ""; });
+  native.choices = null; native.pcSaved = null; native.pcStatus = null; native.saved = ""; native.savedList = null; native.loadDelay = 0; });
 afterEach(async () => { await unmount?.(); unmount = null; vi.useRealTimers(); });
 
 async function launch() {
@@ -537,6 +537,43 @@ describe("a Mac set up on B1 Church, opened again", () => {
     expect(native.calls.filter(([c]) => c === "church_system_check").map(([, a]) => a.serviceId)).toEqual(["PLA0000nov29"]);
   }, 60_000);
 
+  it("Breeze: of two events with the watched name on one day, Ozzie moves on to the one at the watched event's time (issue 55)", async () => {
+    kept.set("ozzie.church-system.v1", JSON.stringify({ main: "breeze", genesis: null, connection: { system: "breeze", church_id: "juniperstreet",
+      church_name: "Juniper Street Church", address: "juniperstreet", service_id: "88120031", service_day: "2026-11-29", service_name: "Sunday Worship", zone: null, result_seen: true } }));
+    vi.setSystemTime(new Date("2026-11-30T15:05:00Z"));
+    native.capture = JSON.stringify(breezeCapture());
+    // Breeze lists from yesterday, so the watched 11:00 event is still listed with its time; next Sunday's 9:00 sorts first by id.
+    native.choices = { outcome: "ok", choices: [
+      { id: "88120031", day: "2026-11-29", name: "Sunday Worship", shared: null, time: "11:00" },
+      { id: "88120900", day: "2026-12-06", name: "Sunday Worship", shared: null, time: "09:00" },
+      { id: "88121100", day: "2026-12-06", name: "Sunday Worship", shared: null, time: "11:00" }] };
+    const app = await launch();
+    await app.waitFor("Moved on to");
+    expect(dom.seen()).toContain("Moved on to Sunday, December 6 at 11:00 AM · Sunday Worship because Sunday, November 29 has passed.");
+    const saved = JSON.parse(storage.getItem("ozzie.church-system.v1")!) as { connection: { service_id: string } };
+    expect(saved.connection.service_id).toBe("88121100");
+  }, 60_000);
+
+  it("Breeze: with the watched event no longer listed, its start comes from its saved check, read before choosing (review L1)", async () => {
+    kept.set("ozzie.church-system.v1", JSON.stringify({ main: "breeze", genesis: null, connection: { system: "breeze", church_id: "juniperstreet",
+      church_name: "Juniper Street Church", address: "juniperstreet", service_id: "88120031", service_day: "2026-11-22", service_name: "Sunday Worship", zone: null, result_seen: true } }));
+    vi.setSystemTime(new Date("2026-11-24T15:05:00Z"));
+    native.capture = JSON.stringify(breezeCapture());
+    // The watched event started at 10:30 AM New York time (its saved check); Breeze lists from yesterday, so not it.
+    native.saved = JSON.stringify(breezeCapture());
+    native.savedList = [{ path_id: "breeze.juniperstreet.88120031.1795014004000.json", service_id: "88120031", completed_at: "2026-11-22T17:00:00Z" }];
+    // Reading it back takes a moment: the list is in before it, so it can't already be on screen (the reviewer's probe).
+    native.loadDelay = 2_000;
+    native.choices = { outcome: "ok", choices: [
+      { id: "88120900", day: "2026-11-29", name: "Sunday Worship", shared: null, time: "09:00" },
+      { id: "88121030", day: "2026-11-29", name: "Sunday Worship", shared: null, time: "10:30" }] };
+    const app = await launch();
+    await app.waitFor("Moved on to");
+    expect(dom.seen()).toContain("Moved on to Sunday, November 29 at 10:30 AM · Sunday Worship because Sunday, November 22 has passed.");
+    const saved = JSON.parse(storage.getItem("ozzie.church-system.v1")!) as { connection: { service_id: string } };
+    expect(saved.connection.service_id).toBe("88121030");
+  }, 60_000);
+
   it("the Monday after its Sunday, with the watched plan still listed, Ozzie moves on to the next one (review H1)", async () => {
     kept.set("ozzie.church-system.v1", JSON.stringify({ main: "b1", genesis: null, connection: { system: "b1", church_id: "CHU0000cedar", church_name: "Cedar Hollow Fellowship",
       address: "cedarhollow", service_id: "PLA0000nov29", service_day: "2026-11-29", service_name: "Nov 29, 2026", zone: "America/Chicago", result_seen: true } }));
@@ -565,8 +602,14 @@ describe("a Mac set up on B1 Church, opened again", () => {
     const app = await launch();
     // The next plan exists and has to be chosen: the item says so, never that Ozzie is waiting for one to be made.
     await app.waitFor("Choose which plan Ozzie watches");
-    await app.press("Choose which plan Ozzie watches");
-    expect(dom.seen()).toContain("B1 Church lists more than one plan on Sunday, November 29, and Ozzie can't tell which one is this service. In Settings, under Which service Ozzie watches, press Choose a different one, then Watch this one beside your service's plan. If the plans look the same there, give your service's plan its own name in B1 Church first.");
+    // Said once, on Today's own card: Finish setting up leaves it to that card, never repeating its title or its
+    // sentence (issue 58, item 5).
+    const times = (said: string) => dom.seen().split(said).length - 1;
+    const sentence = "B1 Church lists more than one plan on Sunday, November 29, and Ozzie can't tell which one is this service. In Settings, under Which service Ozzie watches, press Choose a different one, then Watch this one beside your service's plan. If the plans look the same there, give your service's plan its own name in B1 Church first.";
+    expect(times("Choose which plan Ozzie watches")).toBe(1);
+    expect(times(sentence)).toBe(1);
+    expect(dom.seen()).toContain("Finish setting up");
+    expect(dom.button("Choose which plan Ozzie watches")).toBeNull();
     expect(dom.seen()).not.toContain("adds the next plan for this service");
     expect(dom.seen()).not.toContain("Ozzie is waiting for the next plan");
     // Today asks too, on a card of its own with the way to Settings: the Finish setting up list may be hidden, a check
@@ -575,12 +618,227 @@ describe("a Mac set up on B1 Church, opened again", () => {
     await app.press("Hide this list");
     expect(dom.seen()).toContain("Choose which plan Ozzie watches");
     expect(dom.seen()).toContain("B1 Church lists more than one plan on Sunday, November 29");
-    await app.press("Open Settings");
-    expect(dom.seen()).toContain("Which service Ozzie watches");
+    // Settings opens at "Which service Ozzie watches" itself, not at the top of B1 Church's section (issue 58, item 4).
+    const doc = globalThis.document as unknown as { keepsFocus: boolean };
+    doc.keepsFocus = true;
+    try { await app.press("Open Settings"); } finally { doc.keepsFocus = false; }
+    const landed = dom.focused() as unknown as { tagName: string; textContent: string; getAttribute: (a: string) => string | null };
+    expect([landed.tagName, landed.getAttribute("aria-labelledby")]).toEqual(["SECTION", "system-service-title"]);
+    expect(landed.textContent.startsWith("Which service Ozzie watches")).toBe(true);
     expect(dom.seen()).toContain("Choose a different one");
     const saved = JSON.parse(storage.getItem("ozzie.church-system.v1")!) as { connection: { service_id: string } };
     expect(saved.connection.service_id).toBe("PLA0000nov22");
   }, 60_000);
+
+  it("a lone plan with a plan type, where the watched plan has none, is asked about in words for one plan (review M1)", async () => {
+    kept.set("ozzie.church-system.v1", JSON.stringify({ main: "b1", genesis: null, connection: { system: "b1", church_id: "CHU0000cedar", church_name: "Cedar Hollow Fellowship",
+      address: "cedarhollow", service_id: "PLA0000nov22", service_day: "2026-11-22", service_name: "Nov 22, 2026", zone: "America/Chicago", result_seen: true } }));
+    vi.setSystemTime(new Date("2026-11-24T15:05:00Z"));
+    native.choices = { outcome: "ok", watched_ministry: "MINworship", choices: [
+      { id: "PLA0000sun29", day: "2026-11-29", name: "Nov 29, 2026", shared: true, kind: "TYPsunday", ministry: "MINworship" }] };
+    const app = await launch();
+    await app.waitFor("Choose which plan Ozzie watches");
+    expect(dom.seen()).toContain("B1 Church lists one plan on Sunday, November 29, and Ozzie can't tell whether it is this service. If it is, in Settings, under Which service Ozzie watches, press Choose a different one, then Watch this one beside it. If it isn't, Ozzie looks past it once that day has passed.");
+    const saved = JSON.parse(storage.getItem("ozzie.church-system.v1")!) as { connection: { service_id: string } };
+    expect(saved.connection.service_id).toBe("PLA0000nov22");
+  }, 60_000);
+
+  it("an unclear day with a plan of another ministry too is said with the words for several plans, as Settings lists both (re-review M2′)", async () => {
+    kept.set("ozzie.church-system.v1", JSON.stringify({ main: "b1", genesis: null, connection: { system: "b1", church_id: "CHU0000cedar", church_name: "Cedar Hollow Fellowship",
+      address: "cedarhollow", service_id: "PLA0000nov22", service_day: "2026-11-22", service_name: "Nov 22, 2026", zone: "America/Chicago", result_seen: true } }));
+    vi.setSystemTime(new Date("2026-11-24T15:05:00Z"));
+    native.choices = { outcome: "ok", watched_ministry: "MINworship", choices: [
+      { id: "PLA0000sun29", day: "2026-11-29", name: "Nov 29, 2026", shared: true, kind: "TYPsunday", ministry: "MINworship" },
+      { id: "PLA0000kid29", day: "2026-11-29", name: "Nov 29, 2026", shared: true, kind: "TYPkids", ministry: "MINkids" }] };
+    const app = await launch();
+    await app.waitFor("Choose which plan Ozzie watches");
+    expect(dom.seen()).toContain("B1 Church lists more than one plan on Sunday, November 29, and Ozzie can't tell which one is this service.");
+    expect(dom.seen()).not.toContain("B1 Church lists one plan");
+  }, 60_000);
+
+  describe("Watch this one on an untyped plan beside a typed one is remembered for its series (review of M1)", () => {
+    const plan = (id: string, day: string, kind?: string) => ({ id, day, name: `${new Date(`${day}T12:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" })}`,
+      shared: true, ministry: "MINworship", ...(kind ? { kind } : {}) });
+    const stored = () => (JSON.parse(storage.getItem("ozzie.church-system.v1")!) as { connection: Record<string, unknown> | null }).connection;
+    const buttons = (label: string) => all(dom.root as unknown as { childNodes: unknown[] }).filter(n => (n as { tagName?: string }).tagName === "BUTTON"
+      && (n as { textContent: string }).textContent === label) as Parameters<typeof dom.press>[0][];
+    /** Week 1: asked; the person presses Watch this one beside the untyped plan in Settings. */
+    const chooseUntyped = async () => {
+      kept.set("ozzie.church-system.v1", JSON.stringify({ main: "b1", genesis: null, connection: { system: "b1", church_id: "CHU0000cedar", church_name: "Cedar Hollow Fellowship",
+        address: "cedarhollow", service_id: "PLA0000nov22", service_day: "2026-11-22", service_name: "Nov 22, 2026", zone: "America/Chicago", result_seen: true } }));
+      vi.setSystemTime(new Date("2026-11-24T15:05:00Z"));
+      native.choices = { outcome: "ok", watched_ministry: "MINworship", choices: [plan("PLA0000kid29", "2026-11-29", "TYPkids"), plan("PLA0000sun29", "2026-11-29")] };
+      const app = await launch();
+      await app.waitFor("Choose which plan Ozzie watches");
+      expect(dom.seen()).toContain("B1 Church lists more than one plan on Sunday, November 29");
+      await app.press("Open Settings");
+      await app.press("Choose a different one");
+      await app.waitFor("Watch this one");
+      const { act } = await import("react");
+      await act(async () => { dom.press(buttons("Watch this one")[1]!); await tick(); });
+      await app.settle();
+      expect(stored()).toMatchObject({ service_id: "PLA0000sun29", untyped_series: true });
+      await app.go("Today");
+      expect(dom.seen()).not.toContain("Choose which plan Ozzie watches");
+      return app;
+    };
+    /** A week on: the schedule checks again by itself. */
+    const nextWeek = async (app: Awaited<ReturnType<typeof launch>>, choices: unknown[]) => {
+      native.choices = { outcome: "ok", watched_ministry: "MINworship", choices };
+      vi.setSystemTime(new Date("2026-11-30T15:05:00Z"));
+      const { act } = await import("react");
+      for (let i = 0; i < 9; i++) await act(async () => { await vi.advanceTimersByTimeAsync(8 * 60_000); });
+      await app.settle();
+    };
+
+    it("the next week, with the same shape, moves on to its untyped plan with nothing asked", async () => {
+      const app = await chooseUntyped();
+      await nextWeek(app, [plan("PLA0000kid06", "2026-12-06", "TYPkids"), plan("PLA0000sun06", "2026-12-06")]);
+      await app.waitFor("Moved on to");
+      expect(dom.seen()).toContain("Moved on to Sunday, December 6 · Dec 6, 2026 because Sunday, November 29 has passed.");
+      expect(dom.seen()).not.toContain("Choose which plan Ozzie watches");
+      expect(stored()).toMatchObject({ service_id: "PLA0000sun06", untyped_series: true });
+    }, 90_000);
+
+    it("the next week with another untyped plan of B1's date name on that day (a one-off nobody renamed) is asked about", async () => {
+      const app = await chooseUntyped();
+      await nextWeek(app, [plan("PLA0000kid06", "2026-12-06", "TYPkids"), plan("PLA0000sun06", "2026-12-06"), plan("PLA0000fun06", "2026-12-06")]);
+      await app.waitFor("Choose which plan Ozzie watches");
+      expect(stored()).toMatchObject({ service_id: "PLA0000sun29", untyped_series: true });
+    }, 90_000);
+
+    it("choosing a plan with a plan type, Disconnect, and switching church each forget it", async () => {
+      const app = await chooseUntyped();
+      await app.go("Settings");
+      await app.press("Choose a different one");
+      await app.waitFor("Watch this one");
+      const { act } = await import("react");
+      await act(async () => { dom.press(buttons("Watch this one")[0]!); await tick(); });
+      await app.settle();
+      expect(stored()).toMatchObject({ service_id: "PLA0000kid29" });
+      expect(stored()).not.toHaveProperty("untyped_series");
+      // Chosen again, then the church is disconnected: it goes with the connection, and connecting again doesn't bring it back.
+      await app.press("Choose a different one");
+      await app.waitFor("Watch this one");
+      await act(async () => { dom.press(buttons("Watch this one")[1]!); await tick(); });
+      await app.settle();
+      expect(stored()).toMatchObject({ untyped_series: true });
+      await app.press("Disconnect B1 Church");
+      await app.press("Disconnect and forget the key");
+      expect(stored()).toBeNull();
+      await app.go("Today");
+      await app.press("Connect B1 Church");
+      native.choices = { outcome: "ok", watched_ministry: "MINworship", choices: [plan("PLA0000sun29", "2026-11-29")] };
+      await app.waitFor("Connect B1 Church");
+      await app.type("fr-system-address", "cedarhollow.b1.church");
+      await app.press("Paste my key");
+      await app.settle();
+      expect(stored()).not.toBeNull();
+      expect(stored()).not.toHaveProperty("untyped_series");
+    }, 90_000);
+
+    it("switching to another system forgets it", async () => {
+      const app = await chooseUntyped();
+      await app.go("Settings");
+      await app.press("Switch to Breeze");
+      await app.press("Switch to Breeze");
+      expect(stored()).toBeNull();
+    }, 90_000);
+  });
+
+  describe("what ends the unclear day's card (issue 58, item 6)", () => {
+    /** A Mac whose watched B1 plan has passed, with next Sunday's two plans of its ministry not told apart: Today asks. */
+    const unclear = async () => {
+      kept.set("ozzie.church-system.v1", JSON.stringify({ main: "b1", genesis: null, connection: { system: "b1", church_id: "CHU0000cedar", church_name: "Cedar Hollow Fellowship",
+        address: "cedarhollow", service_id: "PLA0000nov22", service_day: "2026-11-22", service_name: "Nov 22, 2026", zone: "America/Chicago", result_seen: true } }));
+      vi.setSystemTime(new Date("2026-11-24T15:05:00Z"));
+      native.choices = { outcome: "ok", watched_ministry: "MINworship", choices: [
+        { id: "PLA0000kid29", day: "2026-11-29", name: "Nov 29, 2026", shared: true, kind: "TYPkids", ministry: "MINworship" },
+        { id: "PLA0000sun29", day: "2026-11-29", name: "Nov 29, 2026", shared: true, kind: "TYPsunday", ministry: "MINworship" }] };
+      const app = await launch();
+      await app.waitFor("Choose which plan Ozzie watches");
+      return app;
+    };
+    /** Nothing of the unclear day, nor of waiting, is said. */
+    const noneSaid = () => {
+      expect(dom.seen()).not.toContain("Choose which plan Ozzie watches");
+      expect(dom.seen()).not.toContain("Ozzie can't tell which one is this service");
+      expect(dom.seen()).not.toContain("Ozzie is waiting for the next plan");
+    };
+    /** Connected again on `system`'s first run, with its list not read (so no check runs that could clear anything itself), then Not now. */
+    const connectAgain = async (app: Awaited<ReturnType<typeof launch>>, system: "B1 Church" | "Breeze", address: string) => {
+      native.choices = { outcome: "unavailable", choices: [] };
+      await app.waitFor(`Connect ${system}`);
+      await app.type("fr-system-address", address);
+      await app.press("Paste my key");
+      await app.waitFor("Try again");
+      await app.press("Not now");
+      await app.waitFor("What needs you today");
+    };
+
+    it("\"Watch this one\" in Settings: the plan chosen is watched, and Today no longer asks", async () => {
+      const app = await unclear();
+      await app.press("Open Settings");
+      await app.press("Choose a different one");
+      await app.waitFor("Watch this one");
+      // The two plans read alike (issue 58, item 1); the second is the Sunday plan.
+      const watch = all(dom.root as unknown as { childNodes: unknown[] }).filter(n => (n as { tagName?: string }).tagName === "BUTTON"
+        && (n as { textContent: string }).textContent === "Watch this one") as Parameters<typeof dom.press>[0][];
+      expect(watch).toHaveLength(2);
+      const { act } = await import("react");
+      await act(async () => { dom.press(watch[1]!); await tick(); });
+      await app.settle();
+      const saved = JSON.parse(storage.getItem("ozzie.church-system.v1")!) as { connection: { service_id: string; service_day: string } };
+      expect(saved.connection).toMatchObject({ service_id: "PLA0000sun29", service_day: "2026-11-29" });
+      expect(native.calls.filter(([c]) => c === "church_system_check").map(([, a]) => a.serviceId).at(-1)).toBe("PLA0000sun29");
+      await app.go("Today");
+      noneSaid();
+    }, 60_000);
+
+    it("Disconnect: once connected again, nothing of the old church's unclear day is said", async () => {
+      const app = await unclear();
+      await app.go("Settings");
+      await app.press("Disconnect B1 Church");
+      await app.press("Disconnect and forget the key");
+      await app.go("Today");
+      await app.press("Connect B1 Church");
+      await connectAgain(app, "B1 Church", "cedarhollow.b1.church");
+      noneSaid();
+    }, 60_000);
+
+    it("a list still being read across a Disconnect never brings the old church's unclear day back", async () => {
+      kept.set("ozzie.church-system.v1", JSON.stringify({ main: "b1", genesis: null, connection: { system: "b1", church_id: "CHU0000cedar", church_name: "Cedar Hollow Fellowship",
+        address: "cedarhollow", service_id: "PLA0000nov22", service_day: "2026-11-22", service_name: "Nov 22, 2026", zone: "America/Chicago", result_seen: true } }));
+      vi.setSystemTime(new Date("2026-11-24T15:05:00Z"));
+      // B1 Church answers the list only after the person has disconnected.
+      let answer: (list: unknown) => void = () => {};
+      native.choices = new Promise(resolve => { answer = resolve; });
+      const app = await launch();
+      await app.waitFor("What needs you today");
+      expect(native.calls.some(([c]) => c === "church_system_choices")).toBe(true);
+      await app.go("Settings");
+      await app.press("Disconnect B1 Church");
+      await app.press("Disconnect and forget the key");
+      const { act } = await import("react");
+      await act(async () => { answer({ outcome: "ok", watched_ministry: "MINworship", choices: [
+        { id: "PLA0000kid29", day: "2026-11-29", name: "Nov 29, 2026", shared: true, kind: "TYPkids", ministry: "MINworship" },
+        { id: "PLA0000sun29", day: "2026-11-29", name: "Nov 29, 2026", shared: true, kind: "TYPsunday", ministry: "MINworship" }] }); await tick(); });
+      await app.settle();
+      await app.go("Today");
+      await app.press("Connect B1 Church");
+      await connectAgain(app, "B1 Church", "cedarhollow.b1.church");
+      noneSaid();
+    }, 60_000);
+
+    it("switching to another system: once it is connected, nothing of the old church's unclear day is said", async () => {
+      const app = await unclear();
+      await app.go("Settings");
+      await app.press("Switch to Breeze");
+      await app.press("Switch to Breeze");
+      await connectAgain(app, "Breeze", "juniperstreet.breezechms.com");
+      noneSaid();
+    }, 60_000);
+  });
 
   it("waiting for B1 Church's next plan, Ozzie never calls it by last week's name or says nothing is listed", async () => {
     seed("b1");

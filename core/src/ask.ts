@@ -84,7 +84,7 @@ export const ASK_SYSTEM = [
   "K: a person is scheduled this many Sundays in a row; the church rules suggest a check-in, which is about care, not performance.",
   "G: part of the check couldn't be verified; then how many reads didn't complete, and s if the check is too old to treat as current.",
   "U: a Sunday lead is scheduled for the role, but their answer or serving time couldn't be confirmed.",
-  "A: a kids team has fewer confirmed people at a service time than the church rules ask; then the role, the time, how many are confirmed, how many the rules ask for, how many more are asked with no answer yet, how many more have a request not sent yet, and u if some confirmed people aren't placed at a time. Pending isn't counted, and ages aren't checked.",
+  "A: a kids team has fewer confirmed people at a service time than the church rules ask; then the role, the time, how many are confirmed, how many the rules ask for, how many more are asked with no answer yet, how many more have a request not sent yet (? where it isn't known), and u if some confirmed people aren't placed at a time or an answer couldn't be read. Pending isn't counted, and ages aren't checked.",
   "Lines under an N finding list people on that role's team; none means no one else on the team was found.",
   "Each person line has s no overlap found, c possible conflict, v availability needs confirmation or x left out; then reasons:",
   "t on the team with no overlap found, u an unanswered request elsewhere at this time, p penciled in elsewhere with the request not sent, q pending elsewhere at this time, o confirmed elsewhere at this time, b a blockout covers this time, r a blockout that can't be checked, a other schedules couldn't be read, e records say not on the team, not eligible or not available, n a detail couldn't be verified.",
@@ -421,10 +421,15 @@ export function buildAskContext(session: AskSession, sources: AskSources, option
         break;
       case "streak": add(0, id, "K", person(f.person_id), f.sundays ?? "?"); break;
       case "worth-a-look": add(0, id, "G", brief.sources.failed.length, f.stale ? "s" : "-"); break;
-      // Kids rules: counts only for the team (background checks never reach here).
-      case "too-few-confirmed":
-        add(0, id, "A", r, where, f.confirmed?.length ?? 0, f.needed ?? "?", f.asked?.length ?? 0, f.not_sent?.length ?? 0, ...(f.tone === "look" ? ["u"] : []));
+      // Kids rules: counts only for the team (background checks never reach here). Where a church system doesn't say
+      // whether a request was sent (`waiting`) or an answer couldn't be read (`unreadable`), asked and not sent aren't
+      // known: "?", never 0 (third review of issue 50).
+      case "too-few-confirmed": {
+        const unknown = Boolean(f.waiting?.length || f.unreadable?.length);
+        add(0, id, "A", r, where, f.confirmed?.length ?? 0, f.needed ?? "?", unknown ? "?" : f.asked?.length ?? 0, unknown ? "?" : f.not_sent?.length ?? 0,
+          ...(f.tone === "look" ? ["u"] : []));
         break;
+      }
       default: add(0, id, "U", r, where);
     }
     // Team leaders: oversight, not a Sunday assignment. Absent from the brief means the read didn't complete.

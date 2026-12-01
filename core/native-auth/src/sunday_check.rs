@@ -828,8 +828,12 @@ fn operations(
     Ok(())
 }
 
-/// People confirmed or pending on one of `kids_teams`, from a `team_members` read, in row order.
-fn scheduled_on<'a>(read: &'a SundayRead, kids_teams: &[String]) -> Vec<&'a str> {
+/// People on one of `kids_teams` whose background checks are read, from a `team_members` read,
+/// in row order: confirmed or pending (`settled`), or anyone else there who didn't decline
+/// (`!settled`): a status Ozzie can't read may be someone serving (issue 59, as the webview's
+/// rule 2). The Services read refuses a page with any other status today (`Fact::Status`), so
+/// only confirmed and pending people reach here until that changes.
+fn kids_people_on<'a>(read: &'a SundayRead, kids_teams: &[String], settled: bool) -> Vec<&'a str> {
     let Some(body) = &read.body else {
         return Vec::new();
     };
@@ -838,19 +842,42 @@ fn scheduled_on<'a>(read: &'a SundayRead, kids_teams: &[String]) -> Vec<&'a str>
         .into_iter()
         .flatten()
         .filter(|row| {
-            matches!(
-                row["attributes"]["status"].as_str(),
-                Some("C" | "U" | "Confirmed" | "Unconfirmed")
-            ) && row["relationships"]["team"]["data"]["id"]
-                .as_str()
-                .is_some_and(|team| kids_teams.iter().any(|kids| kids == team))
+            let status = row["attributes"]["status"].as_str();
+            let wanted = if settled {
+                matches!(status, Some("C" | "U" | "Confirmed" | "Unconfirmed"))
+            } else {
+                !matches!(
+                    status,
+                    Some("C" | "U" | "Confirmed" | "Unconfirmed" | "D" | "Declined")
+                )
+            };
+            wanted
+                && row["relationships"]["team"]["data"]["id"]
+                    .as_str()
+                    .is_some_and(|team| kids_teams.iter().any(|kids| kids == team))
         })
         .filter_map(|row| row["relationships"]["person"]["data"]["id"].as_str())
         .collect()
 }
-/// People background checks, last: for each person confirmed or pending on this plan on a team
-/// the church marked as a kids team, in plan order and bounded, their cleared checks only.
-/// Nobody else's checks are read, and nothing is read without a kids team.
+/// Whose background checks a check reads, bounded: everyone confirmed or pending on the kids
+/// teams first, in plan order, then anyone else there who didn't decline. Past the bound, a
+/// person's checks are simply not read: the webview names them as not checked. So at the bound
+/// someone confirmed or pending is never left unread for someone whose answer couldn't be read.
+fn background_people(members: &[&SundayRead], kids_teams: &[String]) -> Vec<String> {
+    let mut people = Bounded::new(MAX_BACKGROUND_PEOPLE);
+    for settled in [true, false] {
+        for read in members {
+            for person in kids_people_on(read, kids_teams, settled) {
+                people.add(person);
+            }
+        }
+    }
+    people.ids
+}
+/// People background checks, last: for each person on this plan on a team the church marked as a
+/// kids team who didn't decline (`background_people`), bounded, their cleared checks only.
+/// Nobody else's checks are read, and nothing is read without a kids team. The plan's own
+/// team_members read is never marked truncated for the bound.
 fn background_checks(
     check: &mut Check<'_>,
     members: &[usize],
@@ -859,15 +886,9 @@ fn background_checks(
     if kids_teams.is_empty() {
         return Ok(());
     }
-    let mut people = Bounded::new(MAX_BACKGROUND_PEOPLE);
-    for &index in members {
-        for person in scheduled_on(&check.reads[index], kids_teams) {
-            // Past the bound, a person's checks are simply not read: the webview names them
-            // as not checked. The plan's own team_members read is never marked truncated.
-            people.add(person);
-        }
-    }
-    for person in &people.ids {
+    let reads: Vec<&SundayRead> = members.iter().map(|&index| &check.reads[index]).collect();
+    let people = background_people(&reads, kids_teams);
+    for person in &people {
         check.pages(
             Collection::PeopleBackgroundChecks,
             &Target::people_person(person),
@@ -1244,7 +1265,11 @@ fn consistent(capture: &SundayCapture) -> bool {
         .flat_map(|r| related_ids(r, "group", "Group"))
         .collect();
     let kids_people: BTreeSet<&str> = of(Collection::TeamMembers)
-        .flat_map(|r| scheduled_on(r, &capture.kids_teams))
+        .flat_map(|r| {
+            let mut people = kids_people_on(r, &capture.kids_teams, true);
+            people.extend(kids_people_on(r, &capture.kids_teams, false));
+            people
+        })
         .collect();
     let on_plan: BTreeSet<&str> = of(Collection::TeamMembers)
         .flat_map(|r| related_ids(r, "person", "Person"))
@@ -1285,7 +1310,7 @@ fn consistent(capture: &SundayCapture) -> bool {
             "groups_group_events" => from(&read.group_id, &groups),
             "calendar_conflicts" => from(&read.event_id, &booked),
             "groups_person_memberships" => from(&read.groups_person_id, &on_plan),
-            // Only someone confirmed or pending on a kids team this check was given.
+            // Only someone on a kids team this check was given who didn't decline.
             "people_background_checks" => from(&read.people_person_id, &kids_people),
             // The form list only once the church turned forms on; submissions only for a form
             // the check was given that the list held.

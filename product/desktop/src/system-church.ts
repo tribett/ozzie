@@ -13,8 +13,9 @@ import type { FeedbackEntry } from "../../../core/src/finding-feedback.js";
 import type { SundayRules } from "../../../core/src/sunday-capture.js";
 import {
   churchSystem, churchSystems, isOtherSystem, readProblemText, type churchSystemStore, type ChurchSystemState, type OtherSystem, type SavedCheck,
-  type SystemConnection,
+  type ServiceChoice, type SystemConnection,
 } from "./church-system.js";
+import { watchedClock } from "./system-setup.js";
 
 type Bridge = Pick<typeof churchSystems, "check" | "savedChecks" | "loadCheck">;
 type Store = Pick<ReturnType<typeof churchSystemStore>, "get" | "set">;
@@ -47,6 +48,18 @@ export async function readSaved(connection: SystemConnection, saved: SavedCheck,
   if (r.outcome !== "ok" || !r.capture) return null;
   const parsed = parseSystemCaptureText(r.capture);
   return parsed.ok && ofConnection(parsed.capture, connection) ? parsed.capture : null;
+}
+/**
+ * When the watched service started on the church's clock, from its newest saved check (`watchedClock` in
+ * system-setup.ts, given that check): for moving on once the list no longer holds it (review L1); null when there is no
+ * saved check of it, or it can't be read.
+ */
+export async function savedClock(connection: SystemConnection, choices: readonly ServiceChoice[], bridge: Pick<Bridge, "savedChecks" | "loadCheck"> = churchSystems): Promise<string | null> {
+  if (!connection.service_id || !isOtherSystem(connection.system)) return null;
+  const mine = (await bridge.savedChecks(connection.system, connection.church_id)).filter(s => s.service_id === connection.service_id)
+    .sort((a, b) => Date.parse(b.completed_at) - Date.parse(a.completed_at));
+  const capture = mine[0] ? await readSaved(connection, mine[0], bridge) : null;
+  return capture ? watchedClock(choices, connection.service_id, capture, connection.zone) : null;
 }
 /** The error a check ended with, as native's closed outcome word (proactive.ts SystemReadFailure carries it). */
 export const outcomeOf = (error: unknown): string =>

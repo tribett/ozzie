@@ -10,7 +10,9 @@ import { buildSpokenBriefing } from "../src/spoken-briefing.js";
 import { wednesdayCapture } from "./fixtures/service-days/wednesday.js";
 import { envelopeProblems } from "../src/harness/fixed.js";
 import { HarnessSession } from "../src/harness/session.js";
-import { HarnessTools } from "../src/harness/tools.js";
+import { HarnessTools, type HarnessData } from "../src/harness/tools.js";
+import { backgroundSentence, kidsAnswer, kidsQuestion } from "../src/harness/compose.js";
+import { restoreLabels } from "../src/harness/session.js";
 import { allEnvelopes, harnessData } from "./harness/fixtures.js";
 import { ASK_SYSTEM, AskSession, buildAskContext, prepareAsk } from "../src/ask.js";
 import { verifyAnswer } from "../src/harness/verify.js";
@@ -182,6 +184,305 @@ describe("N confirmed people at each service time", () => {
   });
 });
 
+// Issue 59: a status Planning Center sends that isn't C, U or D (here "X") is an answer Ozzie couldn't read. That person may
+// have confirmed: the count is uncertain, never confirmed, and they are never listed as asked or not sent.
+describe("an answer Ozzie couldn't read on a kids team (issue 59)", () => {
+  const UNREAD = (n: string) => `Planning Center gave an answer Ozzie couldn't read for ${n} on this team, so Ozzie can't count them.`;
+  const NO_TIME = /doesn't show which service time/u;
+  /** The fictional Nursery row for Blake (502, confirmed at 9:30) with another status. */
+  const blakeAs = (capture: SundayCapture, status: string) => { rowsOf(capture, "team_members").find(r => r.id === "402")!.attributes.status = status; return capture; };
+  const counts = (capture: SundayCapture, min: number) => kinds(brief(capture, nursery(min)).findings, "too-few-confirmed");
+
+  it("the only person's answer is unreadable: still a finding, now Worth a look, and they are said once", () => {
+    // Before issue 59 this was already a finding (0 confirmed is short of 1), but a decision that never mentioned them.
+    const [f, ...rest] = counts(blakeAs(nov22Capture(), "X"), 1);
+    expect(rest).toEqual([]);
+    expect(f).toMatchObject({ tone: "look", needed: 1, confirmed: [], asked: [], not_sent: [] });
+    expect(f!.why).toContain(UNREAD("1 person"));
+    expect(f!.why.filter(l => l.includes("couldn't read"))).toHaveLength(1);
+    expect(f!.why.join(" ")).not.toMatch(NO_TIME);
+    expect(f!.id).toBe(`kids:${TEAMS.nursery}:9001`);
+    expect(f!.key).toBe(JSON.stringify(["too-few-confirmed", TEAMS.nursery, "2026-11-22T14:30:00Z"]));
+  });
+
+  it("confirmed plus unreadable reaching the number is Worth a look", () => {
+    const capture = nov22Capture();
+    addMember(capture, "451", "551", "X", ["9001"]);
+    const [f] = counts(capture, 2);
+    expect(f).toMatchObject({ tone: "look", confirmed: [PEOPLE.nurseryConfirmed], asked: [], not_sent: [] });
+    expect(f!.why).toContain(UNREAD("1 person"));
+    expect(f!.why).toContain("Planning Center shows 1 confirmed for this service time.");
+  });
+
+  it("confirmed plus unreadable still short is a decision, and the line is still said", () => {
+    const capture = nov22Capture();
+    addMember(capture, "451", "551", "X", ["9001"]);
+    addMember(capture, "452", "552", "", ["9001"]);
+    const [f] = counts(capture, 4);
+    expect(f).toMatchObject({ tone: "decision", confirmed: [PEOPLE.nurseryConfirmed], asked: [], not_sent: [] });
+    expect(f!.why).toContain(UNREAD("2 people"));
+    expect(f!.why.join(" ")).not.toMatch(NO_TIME);
+    expect(counts(capture, 3)[0]).toMatchObject({ tone: "look" });
+  });
+
+  it("min 3 with one confirmed and one unreadable: a decision that says the unreadable answer", () => {
+    const capture = nov22Capture();
+    addMember(capture, "451", "551", "X", ["9001"]);
+    const [f] = counts(capture, 3);
+    expect(f).toMatchObject({ tone: "decision", confirmed: [PEOPLE.nurseryConfirmed], asked: [], not_sent: [] });
+    expect(f!.why).toContain(UNREAD("1 person"));
+  });
+
+  it("confirmed people alone meeting the number: no finding, whatever else couldn't be read", () => {
+    const capture = nov22Capture();
+    addMember(capture, "451", "551", "X", ["9001"]);
+    expect(counts(capture, 1)).toEqual([]);
+  });
+
+  it("pending on one row and unreadable on another at the same time: uncertain, never listed as asked or not sent", () => {
+    for (const sent of ["2026-11-01T12:00:00Z", null]) {
+      const capture = nov22Capture();
+      addMember(capture, "451", "551", "U", ["9001"], sent);
+      addMember(capture, "452", "551", "X", ["9001"]);
+      const [f] = counts(capture, 2);
+      expect(f, String(sent)).toMatchObject({ tone: "look", confirmed: [PEOPLE.nurseryConfirmed], asked: [], not_sent: [] });
+      expect(f!.why).toContain(UNREAD("1 person"));
+      expect(f!.why.join(" ")).not.toMatch(/Pending isn't counted/u);
+    }
+  });
+
+  it("confirmed on one row and unreadable on another at the same time: confirmed, never said as unreadable", () => {
+    const capture = nov22Capture();
+    addMember(capture, "451", PEOPLE.nurseryConfirmed, "X", ["9001"]);
+    const [f] = counts(capture, 2);
+    expect(f).toMatchObject({ tone: "decision", confirmed: [PEOPLE.nurseryConfirmed] });
+    expect(f!.why.join(" ")).not.toMatch(/couldn't read/u);
+  });
+
+  it("an unreadable answer at another service time isn't counted at this one", () => {
+    const capture = nov22Capture();
+    addSecondService(capture);
+    addMember(capture, "451", "551", "X", ["9002"]);
+    const found = counts(capture, 2);
+    const nine = found.find(f => f.position!.interval!.starts_at === "2026-11-22T14:30:00Z")!;
+    const second = found.find(f => f.position!.interval!.starts_at === SECOND.starts_at)!;
+    expect(nine).toMatchObject({ tone: "decision", confirmed: [PEOPLE.nurseryConfirmed] });
+    expect(nine.why.join(" ")).not.toMatch(/couldn't read/u);
+    expect(second).toMatchObject({ tone: "decision", confirmed: [] });
+    expect(second.why).toContain(UNREAD("1 person"));
+    // At one, the unreadable answer alone could make it up: Worth a look there only.
+    const one = counts(capture, 1);
+    expect(one.map(f => [f.position!.interval!.starts_at, f.tone])).toEqual([[SECOND.starts_at, "look"]]);
+  });
+
+  it("an unreadable answer Planning Center doesn't place at a time is uncertain at each time, as a confirmed one is", () => {
+    const capture = nov22Capture();
+    addSecondService(capture);
+    addMember(capture, "454", "554", "C", ["9002"]);
+    addMember(capture, "451", "551", "X", []);
+    const found = counts(capture, 2);
+    expect(found.map(f => [f.position!.interval!.starts_at, f.tone])).toEqual([["2026-11-22T14:30:00Z", "look"], [SECOND.starts_at, "look"]]);
+    for (const f of found) expect(f.why).toContain(UNREAD("1 person"));
+  });
+
+  it("with no service time to count by, the day's unreadable answers make the count uncertain", () => {
+    const capture = nov22Capture();
+    for (const r of rowsOf(capture, "needed_positions")) if (r.id === "302") r.relationships = { team: rel("Team", TEAMS.nursery) };
+    rowsOf(capture, "team_members").find(r => r.id === "402")!.relationships.times = { data: [] };
+    addMember(capture, "451", "551", "X", []);
+    const [f, ...rest] = counts(capture, 2);
+    expect(rest).toEqual([]);
+    expect(f).toMatchObject({ tone: "look", confirmed: [PEOPLE.nurseryConfirmed], position: { interval: null } });
+    expect(f!.id).toBe(`kids:${TEAMS.nursery}:sunday`);
+    expect(f!.why).toContain(UNREAD("1 person"));
+  });
+
+  it("no-time confirmed people and unreadable answers together: each said once, Worth a look when together they reach it", () => {
+    const capture = nov22Capture();
+    addMember(capture, "451", "551", "C", []);
+    addMember(capture, "452", "552", "X", ["9001"]);
+    const [f] = counts(capture, 3);
+    expect(f).toMatchObject({ tone: "look", confirmed: [PEOPLE.nurseryConfirmed] });
+    expect(f!.why).toContain(UNREAD("1 person"));
+    expect(f!.why.join(" ")).toContain("doesn't show which service time 1 confirmed person serves");
+    // Someone confirmed with no time and unreadable at this one is counted once, as the no-time line says them.
+    addMember(capture, "453", "551", "X", ["9001"]);
+    const [again] = counts(capture, 3);
+    expect(again!.why).toContain(UNREAD("1 person"));
+    expect(again!.why.join(" ")).toContain("doesn't show which service time 1 confirmed person serves");
+    expect(counts(capture, 4)[0]).toMatchObject({ tone: "decision" });
+  });
+
+  it("the spoken briefing and Ask never say an unreadable answer is a confirmed person with no time", () => {
+    const capture = blakeAs(nov22Capture(), "X");
+    const b = brief(capture, nursery(1));
+    const spoken = buildSpokenBriefing({ attention: null, sunday: b }, { timeZone: "America/New_York" });
+    const looks = spoken.sections.find(s => s.id === "looks")!.sentences.join(" ");
+    expect(looks).toContain("No confirmed people in Nursery at the 9:30 AM service. Your Church rules ask for at least 1.");
+    expect(spoken.text).not.toMatch(NO_TIME);
+    const context = buildAskContext(new AskSession(), { brief: b, names: capture.names, organization: capture.organization }, { timeZone: "America/New_York" })!;
+    expect(context.facts).toMatch(/\| A \| [^\n]*\| 0 \| 1 \| \? \| \? \| u(\n|$)/u);
+    expect(ASK_SYSTEM).toContain("u if some confirmed people aren't placed at a time or an answer couldn't be read");
+    // A count Worth a look because confirmed people aren't placed at a time still says so.
+    const unplaced = nov22Capture();
+    addMember(unplaced, "451", "551", "C", []);
+    const said = buildSpokenBriefing({ attention: null, sunday: brief(unplaced, nursery()) }, { timeZone: "America/New_York" });
+    expect(said.text).toContain("Planning Center doesn't show which service time some confirmed people serve, so it's worth a look.");
+  });
+});
+
+// After issue 50: Planning Center's kids count says who couldn't be read as B1 Church's does: the `unreadable` field, the
+// card's and the briefing's "1 more gave an answer Ozzie couldn't read", "not known" / "?" to a model, and the feedback facts.
+describe("an answer Ozzie couldn't read, said as B1 Church says it (issue 59)", () => {
+  /** Nursery at 9:30: Blake (502) confirmed; 551's answer couldn't be read. */
+  const oneOfEach = () => { const capture = nov22Capture(); addMember(capture, "451", "551", "X", ["9001"]); return capture; };
+  const nurseryCount = (capture: SundayCapture, min: number) => kinds(brief(capture, nursery(min)).findings, "too-few-confirmed")[0]!;
+  const dataOf = (capture: SundayCapture, min: number): HarnessData => harnessData({ mode: "live", rules: nursery(min), capture });
+  async function overviewRow(data: HarnessData) {
+    const env = await new HarnessTools(data, new HarnessSession(), { now: () => NOW }).run("sunday.overview", {}, new AbortController().signal);
+    expect(envelopeProblems(env)).toEqual([]);
+    return (env.payload as { findings: Record<string, unknown>[] }).findings.find(f => f["kind"] === "fewer confirmed than the church rules ask")!;
+  }
+  const askLine = (data: HarnessData) => buildAskContext(new AskSession(), { brief: data.brief!, names: data.capture!.names, organization: data.capture!.organization },
+    { timeZone: "America/New_York" })!.facts.split("\n").find(l => / \| A \| /u.test(l))!;
+  async function localAsk(data: HarnessData) {
+    const tools = new HarnessTools(data, new HarnessSession(), { now: () => NOW });
+    const out = await kidsAnswer(tools, kidsQuestion("Are the kids teams covered?", data)!, new AbortController().signal);
+    return out.paragraphs.map(t => out.fill(restoreLabels(t, tools.session, { names: data.capture!.names, organization: data.capture!.organization, timeZone: "America/New_York" })))
+      .filter(t => t.includes("your Church rules ask for at least"));
+  }
+  const spoken = (capture: SundayCapture, min: number) => buildSpokenBriefing({ attention: null, sunday: brief(capture, nursery(min)) }, { timeZone: "America/New_York" });
+
+  it("the finding carries who couldn't be read; a count without them has no such field", () => {
+    expect(nurseryCount(oneOfEach(), 2)).toMatchObject({ tone: "look", confirmed: [PEOPLE.nurseryConfirmed], asked: [], not_sent: [], unreadable: ["551"] });
+    const pending = nov22Capture();
+    addMember(pending, "451", "551", "U", ["9001"]);
+    addMember(pending, "452", "551", "X", ["9001"]);
+    expect(nurseryCount(pending, 2)).toMatchObject({ asked: [], not_sent: [], unreadable: ["551"] });
+    expect(Object.hasOwn(nurseryCount(nov22Capture(), 2), "unreadable")).toBe(false);
+    // Someone confirmed with no time is said by the no-time line when it is said (Worth a look), never also as unreadable;
+    // in a decision it isn't said, so their unreadable answer here is (re-review M1).
+    const both = nov22Capture();
+    addMember(both, "451", "551", "C", []);
+    addMember(both, "452", "551", "X", ["9001"]);
+    expect(nurseryCount(both, 2)).toMatchObject({ tone: "look" });
+    expect(Object.hasOwn(nurseryCount(both, 2), "unreadable")).toBe(false);
+    expect(nurseryCount(both, 3)).toMatchObject({ tone: "decision", unreadable: ["551"] });
+    expect(nurseryCount(both, 3).why.join(" ")).not.toMatch(/doesn't show which service time/u);
+  });
+
+  it("the briefing says them: Worth a look at rule 2, a decision at rule 3", () => {
+    const look = spoken(oneOfEach(), 2), decide = spoken(oneOfEach(), 3);
+    expect(look.sections.find(s => s.id === "looks")!.sentences).toContain(
+      "Only one confirmed person in Nursery at the 9:30 AM service. Your Church rules ask for at least 2. One more gave an answer Ozzie couldn't read, so it's worth a look.");
+    expect(decide.sections.find(s => s.id === "decisions")!.sentences).toContain(
+      "Only one confirmed person in Nursery at the 9:30 AM service. Your Church rules ask for at least 3. One more gave an answer Ozzie couldn't read.");
+    expect(look.text + decide.text).not.toMatch(/doesn't show which service time/u);
+  });
+
+  it("what a model reads: asked and not sent are not known, never 0; rows without them are as before", async () => {
+    for (const min of [2, 3]) {
+      const data = dataOf(oneOfEach(), min);
+      expect(await overviewRow(data)).toMatchObject({ confirmed: 1, needed: min, asked_no_answer: "not known", request_not_sent: "not known" });
+      expect(askLine(data)).toMatch(new RegExp(` \\| 1 \\| ${min} \\| \\? \\| \\?${min === 2 ? " \\| u" : ""}$`, "u"));
+    }
+    const plain = nov22Capture();
+    addMember(plain, "451", "551", "U", ["9001"]);
+    const data = dataOf(plain, 2);
+    expect(await overviewRow(data)).toMatchObject({ confirmed: 1, needed: 2, asked_no_answer: 1, request_not_sent: 0 });
+    expect(askLine(data)).toMatch(/ \| 1 \| 2 \| 1 \| 0$/u);
+  });
+
+  it("Ask's kids answer on this Mac says the counts the finding holds, and who couldn't be read", async () => {
+    expect((await localAsk(dataOf(oneOfEach(), 2)))[0]).toBe(
+      "Worth a look: Nursery at 9:30 AM on November 22 has 1 confirmed person, and your Church rules ask for at least 2. Pending isn't counted, and Ozzie doesn't check ages. 1 more gave an answer Ozzie couldn't read.");
+    expect((await localAsk(dataOf(oneOfEach(), 3)))[0]).toBe(
+      "Needs a decision: Nursery at 9:30 AM on November 22 has 1 confirmed person, and your Church rules ask for at least 3. Pending isn't counted, and Ozzie doesn't check ages. 1 more gave an answer Ozzie couldn't read.");
+  });
+
+  it("uncertain for both reasons: the briefing says \"so it's worth a look\" once, at the end", () => {
+    const capture = nov22Capture();
+    addMember(capture, "451", "551", "C", []);
+    addMember(capture, "452", "552", "X", ["9001"]);
+    expect(spoken(capture, 3).sections.find(s => s.id === "looks")!.sentences).toContain(
+      "Only one confirmed person in Nursery at the 9:30 AM service. Your Church rules ask for at least 3. One more gave an answer Ozzie couldn't read. " +
+      "Planning Center doesn't show which service time some confirmed people serve, so it's worth a look.");
+  });
+
+  it("no one confirmed and no one said before it: \"one person\" couldn't be read, in the briefing and Ask", async () => {
+    const blake = () => { const c = nov22Capture(); rowsOf(c, "team_members").find(r => r.id === "402")!.attributes.status = "X"; return c; };
+    expect(spoken(blake(), 1).sections.find(s => s.id === "looks")!.sentences).toContain(
+      "No confirmed people in Nursery at the 9:30 AM service. Your Church rules ask for at least 1. One person gave an answer Ozzie couldn't read, so it's worth a look.");
+    expect((await localAsk(dataOf(blake(), 1)))[0]).toBe(
+      "Worth a look: Nursery at 9:30 AM on November 22 has no confirmed people, and your Church rules ask for at least 1. Pending isn't counted, and Ozzie doesn't check ages. 1 person gave an answer Ozzie couldn't read.");
+    // Someone asked is said first: then "one more".
+    const asked = blake();
+    addMember(asked, "451", "551", "U", ["9001"]);
+    expect(spoken(asked, 2).sections.find(s => s.id === "decisions")!.sentences).toContain(
+      "No confirmed people in Nursery at the 9:30 AM service. Your Church rules ask for at least 2. One more is asked but hasn't answered. One more gave an answer Ozzie couldn't read.");
+    expect((await localAsk(dataOf(asked, 2)))[0]).toBe(
+      "Needs a decision: Nursery at 9:30 AM on November 22 has no confirmed people, and your Church rules ask for at least 2. 1 more is asked with no answer yet. Pending isn't counted, and Ozzie doesn't check ages. 1 more gave an answer Ozzie couldn't read.");
+  });
+
+  it("someone confirmed here, or confirmed with no time, is never also asked or not sent (review L1)", async () => {
+    // Blake is confirmed at 9:30 on one row and pending (asked) on another for the same time.
+    const twice = nov22Capture();
+    addMember(twice, "451", PEOPLE.nurseryConfirmed, "U", ["9001"]);
+    expect(nurseryCount(twice, 2)).toMatchObject({ tone: "decision", confirmed: [PEOPLE.nurseryConfirmed], asked: [], not_sent: [] });
+    expect(nurseryCount(twice, 2).why.join(" ")).not.toMatch(/Pending isn't counted/u);
+    expect(spoken(twice, 2).sections.find(s => s.id === "decisions")!.sentences).toContain(
+      "Only one confirmed person in Nursery at the 9:30 AM service. Your Church rules ask for at least 2.");
+    expect(await overviewRow(dataOf(twice, 2))).toMatchObject({ confirmed: 1, needed: 2, asked_no_answer: 0, request_not_sent: 0 });
+    expect(askLine(dataOf(twice, 2))).toMatch(/ \| 1 \| 2 \| 0 \| 0$/u);
+    expect((await localAsk(dataOf(twice, 2)))[0]).toBe(
+      "Needs a decision: Nursery at 9:30 AM on November 22 has 1 confirmed person, and your Church rules ask for at least 2. Pending isn't counted, and Ozzie doesn't check ages.");
+    // Not sent on a row too: still neither.
+    const unsent = nov22Capture();
+    addMember(unsent, "451", PEOPLE.nurseryConfirmed, "U", ["9001"], null);
+    expect(nurseryCount(unsent, 2)).toMatchObject({ confirmed: [PEOPLE.nurseryConfirmed], asked: [], not_sent: [] });
+    // 551 is confirmed with no time and not sent at 9:30: counted once, by the no-time line; the tone is as before.
+    const untimed = nov22Capture();
+    addMember(untimed, "451", "551", "C", []);
+    addMember(untimed, "452", "551", "U", ["9001"], null);
+    expect(nurseryCount(untimed, 2)).toMatchObject({ tone: "look", confirmed: [PEOPLE.nurseryConfirmed], asked: [], not_sent: [] });
+    // In a decision the no-time line isn't said, so their pending row is still said (re-review M1).
+    expect(nurseryCount(untimed, 3)).toMatchObject({ tone: "decision", asked: [], not_sent: ["551"] });
+    expect(nurseryCount(untimed, 2).why.join(" ")).toContain("doesn't show which service time 1 confirmed person serves");
+    // Someone else pending is still listed as before.
+    addMember(untimed, "453", "553", "U", ["9001"]);
+    expect(nurseryCount(untimed, 3)).toMatchObject({ tone: "decision", asked: ["553"], not_sent: ["551"] });
+  });
+
+  it("someone confirmed with no time and asked at this time: said by the no-time line when it is said, else as asked (re-review M1)", async () => {
+    // Blake confirmed at 9:30; 551 confirmed with no time, and asked at 9:30.
+    const probe = () => { const c = nov22Capture(); addMember(c, "451", "551", "C", []); addMember(c, "452", "551", "U", ["9001"]); return c; };
+    // Rule 3: a decision, no no-time line: 551 is the one asked.
+    expect(nurseryCount(probe(), 3)).toMatchObject({ tone: "decision", confirmed: [PEOPLE.nurseryConfirmed], asked: ["551"], not_sent: [] });
+    expect(nurseryCount(probe(), 3).why.join(" ")).not.toMatch(/doesn't show which service time/u);
+    expect(spoken(probe(), 3).sections.find(s => s.id === "decisions")!.sentences).toContain(
+      "Only one confirmed person in Nursery at the 9:30 AM service. Your Church rules ask for at least 3. One more is asked but hasn't answered.");
+    expect(await overviewRow(dataOf(probe(), 3))).toMatchObject({ tone: "needs a decision", confirmed: 1, needed: 3, asked_no_answer: 1, request_not_sent: 0 });
+    // Rule 2: Worth a look, said once by the no-time line, never also as asked.
+    expect(nurseryCount(probe(), 2)).toMatchObject({ tone: "look", confirmed: [PEOPLE.nurseryConfirmed], asked: [], not_sent: [] });
+    expect(nurseryCount(probe(), 2).why.join(" ")).toContain("doesn't show which service time 1 confirmed person serves");
+    expect(spoken(probe(), 2).sections.find(s => s.id === "looks")!.sentences).toContain(
+      "Only one confirmed person in Nursery at the 9:30 AM service. Your Church rules ask for at least 2. Planning Center doesn't show which service time some confirmed people serve, so it's worth a look.");
+    expect(await overviewRow(dataOf(probe(), 2))).toMatchObject({ tone: "worth a look", confirmed: 1, needed: 2, asked_no_answer: 0, request_not_sent: 0 });
+  });
+
+  it("\"This isn't right\" holds only while the same people couldn't be read", () => {
+    const f = nurseryCount(oneOfEach(), 2);
+    const capture = oneOfEach();
+    const entry = correctionEntry(briefTarget(f, capture.plan_id), "", "2026-11-20T15:10:00Z");
+    const set = (c: SundayCapture) => brief(c, nursery(2, { feedback: [entry] }));
+    expect(set(capture).hidden?.map(h => h.finding.key)).toEqual([f.key]);
+    // Another person's answer couldn't be read: another fact, so the count shows again.
+    const other = nov22Capture();
+    addMember(other, "452", "552", "X", ["9001"]);
+    expect(kinds(set(other).findings, "too-few-confirmed").map(x => x.key)).toEqual([f.key]);
+  });
+});
+
 describe("Background check before serving with kids", () => {
   it("a current, cleared check that runs past Sunday is no finding", () => {
     const capture = withChecks(nov22Capture(), checks(PEOPLE.nurseryConfirmed, [check("901", { expires_on: "2027-01-01" }, PEOPLE.nurseryConfirmed)]));
@@ -338,6 +639,120 @@ describe("Background check before serving with kids", () => {
     expect(text).not.toContain("complete_clear");
     expect(text).not.toContain("2026-11-21");
     expect(CHECKED).toBe("2026-11-20T15:00:00Z");
+  });
+});
+
+// Owner decision 2026-12-01 (issue 59): someone on a kids team whose answer Ozzie couldn't read may be serving, so their
+// background check is looked at too, and its finding says why they are included.
+describe("background checks for someone whose answer Ozzie couldn't read", () => {
+  const RULE = "Your Church rules ask for a current background check before anyone serves on a kids team.";
+  const MAY_SERVE = "Planning Center gave an answer Ozzie couldn't read for this person on this team, so they may be serving.";
+  const NONE_ON_FILE = "Planning Center People shows no current background check on file for this person.";
+  const ONE_NOT_PART = "Background checks for 1 person weren't part of this check.";
+  const unread = () => { const capture = nov22Capture(); addMember(capture, "451", "551", "X", ["9001"]); return capture; };
+  const onFile = (person: string) => checks(person, [check(`9${person}`, { expires_on: "2027-06-01" }, person)]);
+  const background = (b: ReturnType<typeof brief>) => ({ findings: kinds(b.findings, "background-check"), lines: b.not_checked.filter(l => l.startsWith("Background")) });
+
+  it("an unreadable answer and no current check: a finding that says why they are included", () => {
+    const capture = unread();
+    withChecks(capture, otherOnFile(capture), onFile(PEOPLE.nurseryConfirmed), checks("551", []));
+    const { findings, lines } = background(brief(capture, nursery(1)));
+    expect(lines).toEqual([]);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toMatchObject({ id: "background-check:551", key: JSON.stringify(["background-check", "551"]), tone: "decision", person_id: "551", check: "none-current",
+      source: "Planning Center People", position: { team_id: TEAMS.nursery, name: "Nursery", interval: { starts_at: "2026-11-22T14:30:00Z" } } });
+    expect(findings[0]!.why).toEqual([RULE, MAY_SERVE, NONE_ON_FILE, "Ozzie never shows a background check's details, and it only sees checks your Planning Center login can see."]);
+  });
+
+  it("an unreadable answer and a current check on file: no finding", () => {
+    const capture = unread();
+    withChecks(capture, otherOnFile(capture), onFile(PEOPLE.nurseryConfirmed), onFile("551"));
+    expect(background(brief(capture, nursery(1)))).toEqual({ findings: [], lines: [] });
+  });
+
+  it("an unreadable answer with no read for them (native reads only confirmed and pending people): named as not part of this check", () => {
+    const capture = unread();
+    withChecks(capture, otherOnFile(capture), onFile(PEOPLE.nurseryConfirmed));
+    expect(background(brief(capture, nursery(1)))).toEqual({ findings: [], lines: [ONE_NOT_PART] });
+    // The only person on the kids teams is unreadable, so no background check was read at all: still them, by number.
+    const only = nov22Capture();
+    rowsOf(only, "team_members").find(r => r.id === "402")!.attributes.status = "X";
+    expect(background(brief(only, nursery(1)))).toEqual({ findings: [], lines: [ONE_NOT_PART] });
+  });
+
+  it("confirmed and pending people are handled exactly as before, whoever else couldn't be read", () => {
+    for (const capture of [() => withFictionalBackgroundChecks(nov22Capture()), () => { const c = nov22Capture(); withChecks(c, checks(PEOPLE.nurseryConfirmed, [])); return c; }]) {
+      const KIDS: SundayRules = { ...base, kidsTeams: [{ team_id: TEAMS.nursery, min_confirmed: 2 }, { team_id: TEAMS.lyrics, min_confirmed: 1 }] };
+      const before = background(brief(capture(), KIDS));
+      const with551 = capture();
+      addMember(with551, "451", "551", "X", ["9001"]);
+      withChecks(with551, onFile("551"));
+      expect(JSON.stringify(background(brief(with551, KIDS)))).toBe(JSON.stringify(before));
+    }
+  });
+
+  it("someone also confirmed or pending on a kids row is checked as before, with no new line, from that row", () => {
+    const plain = nov22Capture();
+    addSecondService(plain);
+    withChecks(plain, otherOnFile(plain), checks(PEOPLE.nurseryConfirmed, []));
+    const capture = nov22Capture();
+    addSecondService(capture);
+    // Blake's unreadable row comes first, at the second service; his confirmed row is at 9:30.
+    rowsOf(capture, "team_members").unshift({ type: "PlanPerson", id: "450", attributes: { status: "X", team_position_name: "Nursery", notification_sent_at: null },
+      relationships: { person: rel("Person", PEOPLE.nurseryConfirmed), team: rel("Team", TEAMS.nursery), times: { data: [{ type: "PlanTime", id: "9002" }] } } });
+    withChecks(capture, otherOnFile(capture), checks(PEOPLE.nurseryConfirmed, []));
+    const [f, ...rest] = kinds(brief(capture, nursery(1)).findings, "background-check");
+    expect(rest).toEqual([]);
+    expect(f).toEqual(kinds(brief(plain, nursery(1)).findings, "background-check")[0]);
+    expect(f!.why).not.toContain(MAY_SERVE);
+    expect(f!.position!.interval!.starts_at).toBe("2026-11-22T14:30:00Z");
+  });
+
+  it("the briefing says an unreadable-only person may be serving there; confirmed and pending people are said as before (re-review L1)", () => {
+    const capture = unread();
+    addMember(capture, "453", "553", "C", ["9001"]);
+    withChecks(capture, otherOnFile(capture), onFile(PEOPLE.nurseryConfirmed), checks("551", []), checks("553", []));
+    // The background checks alone: four items per section are read aloud.
+    const b = brief(capture, nursery(1));
+    const said = buildSpokenBriefing({ attention: null, sunday: { ...b, findings: kinds(b.findings, "background-check") } }, { timeZone: "America/New_York" }).text;
+    // 553 (confirmed) first, as before; then 551, whose answer couldn't be read.
+    expect(said).toContain("For Sunday, one person on Nursery has no current background check on file. " +
+      "One person on Nursery, who may be serving there, has no current background check on file.");
+  });
+
+  it("Ask's background answer says an unreadable-only person may be serving, in place of \"Scheduled for\" (re-review L1)", async () => {
+    const capture = unread();
+    addMember(capture, "453", "553", "C", ["9001"]);
+    withChecks(capture, otherOnFile(capture), onFile(PEOPLE.nurseryConfirmed), checks("551", []), checks("553", []));
+    const b = brief(capture, nursery(1));
+    const of = (person: string) => kinds(b.findings, "background-check").find(f => f.person_id === person)!;
+    expect(backgroundSentence(of("551"), "[Kept person 1]", "[Kept role 1]", "America/New_York", "Needs a decision")).toContain(
+      "Needs a decision: [Kept person 1] has no current background check on file. Planning Center gave an answer Ozzie couldn't read for this person on [Kept role 1] at 2026-11-22T09:30-05:00, so they may be serving. " +
+      "Your Church rules ask for a current background check before serving with kids.");
+    expect(backgroundSentence(of("553"), "[Kept person 2]", "[Kept role 1]", "America/New_York", "Needs a decision")).toContain(
+      "Needs a decision: [Kept person 2] has no current background check on file. Scheduled for [Kept role 1] at 2026-11-22T09:30-05:00. Your Church rules ask for a current background check before serving with kids.");
+    // End to end, names restored on this Mac.
+    const data = harnessData({ mode: "live", rules: nursery(1), capture });
+    const tools = new HarnessTools(data, new HarnessSession(), { now: () => NOW });
+    const out = await kidsAnswer(tools, kidsQuestion("Any background check problems?", data)!, new AbortController().signal);
+    const said = out.paragraphs.map(t => out.fill(restoreLabels(t, tools.session, { names: capture.names, organization: capture.organization, timeZone: "America/New_York" }))).join("\n");
+    // The check time is shown on this Mac's own clock, so it is left out of what is pinned here.
+    expect(said.split("\n").map(l => l.replace(/checked [^.]+ on November \d+\./u, "checked {time}."))).toEqual([
+      "Needs a decision: Fictional Person 553 has no current background check on file. Scheduled for Nursery at 9:30 AM on November 22. " +
+        "Your Church rules ask for a current background check before serving with kids. From Planning Center People, checked {time}. Kept on this Mac; never sent to an AI.",
+      "Needs a decision: Fictional Person 551 has no current background check on file. Planning Center gave an answer Ozzie couldn't read for this person on Nursery at 9:30 AM on November 22, " +
+        "so they may be serving. Your Church rules ask for a current background check before serving with kids. From Planning Center People, checked {time}. Kept on this Mac; never sent to an AI.",
+    ]);
+  });
+
+  it("Ask's background answer never says no one is scheduled when someone's answer couldn't be read", async () => {
+    const only = nov22Capture();
+    rowsOf(only, "team_members").find(r => r.id === "402")!.attributes.status = "X";
+    const data = harnessData({ mode: "live", rules: nursery(1), capture: only });
+    const out = await kidsAnswer(new HarnessTools(data, new HarnessSession(), { now: () => NOW }), kidsQuestion("Any background check problems?", data)!, new AbortController().signal);
+    expect(out.paragraphs).toContain("This check couldn't confirm background checks for everyone scheduled on your kids teams.");
+    expect(out.paragraphs.join(" ")).not.toMatch(/No one is confirmed or pending/u);
+    expect(out.gaps).toContain(ONE_NOT_PART);
   });
 });
 

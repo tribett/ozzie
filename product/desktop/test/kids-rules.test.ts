@@ -93,6 +93,95 @@ describe("Sunday cards for kids rules", () => {
     expect(fewConfirmedBody(asked)).toContain("2 more are asked but haven't answered.");
   });
 
+  it("an answer Ozzie couldn't read is said under why, never as a confirmed person with no time (issue 59)", () => {
+    const unread = nov22Capture();
+    const rows = unread.reads.find(r => r.collection === "team_members")!.body!.data as { id: string; attributes: Record<string, unknown> }[];
+    rows.find(r => r.id === "402")!.attributes.status = "X";
+    const b = buildSundayBrief(unread, { ...base, kidsTeams: [{ team_id: TEAMS.nursery, min_confirmed: 1 }] }, "2026-11-20T15:05:00Z");
+    const f = b.findings.find(x => x.kind === "too-few-confirmed")!;
+    expect(f.tone).toBe("look");
+    expect(fewConfirmedTitle(f)).toMatch(/^No confirmed people in Nursery at /);
+    // No one confirmed and no one said before it: "1 person", never "1 more".
+    expect(fewConfirmedBody(f)).toBe("1 person gave an answer Ozzie couldn't read, so this count may be low. Your Church rules ask for at least 1. Ozzie counts confirmed people; it doesn't check ages.");
+    // Said under "Why I flagged this" (closed until opened); the card itself never claims a confirmed person with no time.
+    expect(f.why).toContain("Planning Center gave an answer Ozzie couldn't read for 1 person on this team, so Ozzie can't count them.");
+    const t = text(page(b));
+    expect(t).toContain("No confirmed people in Nursery at 9:30 AM. Worth a look. 1 person gave an answer Ozzie couldn't read, so this count may be low.");
+    expect(t).not.toContain("No one else is asked yet.");
+    expect(t).not.toMatch(/doesn't show which service time/u);
+    // A count Worth a look because a confirmed person isn't placed at a time still says so on the card.
+    const unplaced: Finding = { ...f, why: [...f.why, "Planning Center doesn't show which service time 1 confirmed person serves, so Ozzie can't count them for this time."] };
+    expect(fewConfirmedBody(unplaced)).toContain("Planning Center doesn't show which service time some confirmed people serve, so this count may be low.");
+  });
+
+  it("says how many gave an answer Ozzie couldn't read, as B1 Church's card does (issue 59)", () => {
+    const capture = nov22Capture();
+    const rows = capture.reads.find(r => r.collection === "team_members")!.body!.data as unknown[];
+    rows.push({ type: "PlanPerson", id: "451", attributes: { status: "X", team_position_name: "Nursery", notification_sent_at: null },
+      relationships: { person: { data: { type: "Person", id: "551" } }, team: { data: { type: "Team", id: TEAMS.nursery } }, times: { data: [{ type: "PlanTime", id: "9001" }] } } });
+    const count = (min: number) => buildSundayBrief(capture, { ...base, kidsTeams: [{ team_id: TEAMS.nursery, min_confirmed: min }] }, "2026-11-20T15:05:00Z")
+      .findings.find(x => x.kind === "too-few-confirmed")!;
+    expect(count(2).tone).toBe("look");
+    expect(fewConfirmedBody(count(2))).toBe("1 more gave an answer Ozzie couldn't read, so this count may be low. Your Church rules ask for at least 2. Ozzie counts confirmed people; it doesn't check ages.");
+    expect(count(3).tone).toBe("decision");
+    expect(fewConfirmedBody(count(3))).toBe("1 more gave an answer Ozzie couldn't read. Your Church rules ask for at least 3. Ozzie counts confirmed people; it doesn't check ages.");
+    // Beside someone asked, and with a confirmed person with no time: each said, in that order.
+    const both: Finding = { ...count(2), asked: ["552"], why: [...count(2).why, "Planning Center doesn't show which service time 1 confirmed person serves, so Ozzie can't count them for this time."] };
+    // Uncertain for both reasons: "so this count may be low" once, on the last of them.
+    expect(fewConfirmedBody(both)).toBe("1 more is asked but hasn't answered. 1 more gave an answer Ozzie couldn't read. Your Church rules ask for at least 2. " +
+      "Ozzie counts confirmed people; it doesn't check ages. Planning Center doesn't show which service time some confirmed people serve, so this count may be low.");
+    // No one confirmed, but someone said before it: "1 more".
+    const none: Finding = { ...count(2), confirmed: [], asked: ["552"] };
+    expect(fewConfirmedBody(none)).toBe("1 more is asked but hasn't answered. 1 more gave an answer Ozzie couldn't read, so this count may be low. Your Church rules ask for at least 2. " +
+      "Ozzie counts confirmed people; it doesn't check ages.");
+    // Two, no one confirmed and no one said before: "2 people".
+    expect(fewConfirmedBody({ ...count(3), confirmed: [], unreadable: ["551", "553"] }))
+      .toBe("2 people gave an answer Ozzie couldn't read. Your Church rules ask for at least 3. Ozzie counts confirmed people; it doesn't check ages.");
+  });
+
+  it("someone confirmed and pending at the same time is never \"1 more is asked\" (review L1)", () => {
+    const capture = nov22Capture();
+    (capture.reads.find(r => r.collection === "team_members")!.body!.data as unknown[]).push({ type: "PlanPerson", id: "451",
+      attributes: { status: "U", team_position_name: "Nursery", notification_sent_at: "2026-11-01T12:00:00Z" },
+      relationships: { person: { data: { type: "Person", id: PEOPLE.nurseryConfirmed } }, team: { data: { type: "Team", id: TEAMS.nursery } }, times: { data: [{ type: "PlanTime", id: "9001" }] } } });
+    const f = buildSundayBrief(capture, { ...base, kidsTeams: [{ team_id: TEAMS.nursery, min_confirmed: 2 }] }, "2026-11-20T15:05:00Z").findings.find(x => x.kind === "too-few-confirmed")!;
+    expect(fewConfirmedTitle(f)).toMatch(/^Only 1 confirmed person in Nursery at /u);
+    expect(fewConfirmedBody(f)).toBe("No one else is asked yet. Your Church rules ask for at least 2. Ozzie counts confirmed people; it doesn't check ages.");
+  });
+
+  it("a confirmed person with no time who is asked at this time: said as asked in a decision, once by the no-time line when Worth a look (re-review M1)", () => {
+    const capture = nov22Capture();
+    const rows = capture.reads.find(r => r.collection === "team_members")!.body!.data as unknown[];
+    const row = (id: string, status: string, times: string[]) => ({ type: "PlanPerson", id, attributes: { status, team_position_name: "Nursery", notification_sent_at: "2026-11-01T12:00:00Z" },
+      relationships: { person: { data: { type: "Person", id: "551" } }, team: { data: { type: "Team", id: TEAMS.nursery } }, times: { data: times.map(t => ({ type: "PlanTime", id: t })) } } });
+    rows.push(row("451", "C", []), row("452", "U", ["9001"]));
+    const count = (min: number) => buildSundayBrief(capture, { ...base, kidsTeams: [{ team_id: TEAMS.nursery, min_confirmed: min }] }, "2026-11-20T15:05:00Z")
+      .findings.find(x => x.kind === "too-few-confirmed")!;
+    expect(fewConfirmedTitle(count(3))).toMatch(/^Only 1 confirmed person in Nursery at /u);
+    expect(fewConfirmedBody(count(3))).toBe("1 more is asked but hasn't answered. Your Church rules ask for at least 3. Ozzie counts confirmed people; it doesn't check ages.");
+    expect(fewConfirmedBody(count(2))).toBe("Your Church rules ask for at least 2. Ozzie counts confirmed people; it doesn't check ages. " +
+      "Planning Center doesn't show which service time some confirmed people serve, so this count may be low.");
+  });
+
+  it("a background check for someone whose answer couldn't be read says why they are included, in place of \"Scheduled for\" (re-review L1)", () => {
+    const capture = nov22Capture();
+    const rows = capture.reads.find(r => r.collection === "team_members")!.body!.data as unknown[];
+    rows.push({ type: "PlanPerson", id: "451", attributes: { status: "X", team_position_name: "Nursery", notification_sent_at: null },
+      relationships: { person: { data: { type: "Person", id: "551" } }, team: { data: { type: "Team", id: TEAMS.nursery } }, times: { data: [{ type: "PlanTime", id: "9001" }] } } });
+    const read = (person: string, data: unknown[]) => ({ collection: "people_background_checks", people_person_id: person, offset: 0, checked_at: "2026-11-20T15:00:05Z",
+      outcome: "ok", body: { data, meta: { count: data.length, total_count: data.length } } });
+    const onFile = { type: "BackgroundCheck", id: "901", attributes: { status: "complete_clear", current: true, expires_on: "2027-06-01" },
+      relationships: { person: { data: { type: "Person", id: PEOPLE.nurseryConfirmed } } } };
+    capture.reads.push(read(PEOPLE.nurseryConfirmed, [onFile]), read("551", []));
+    const t = text(page(buildSundayBrief(capture, { ...base, kidsTeams: [{ team_id: TEAMS.nursery, min_confirmed: 1 }] }, "2026-11-20T15:05:00Z")));
+    expect(t).toContain("Planning Center gave an answer Ozzie couldn't read for this person on Nursery at 9:30 AM, so they may be serving. " +
+      "Your Church rules ask for a current background check before serving with kids.");
+    expect(t).not.toContain("Scheduled for Nursery");
+    // Someone confirmed or pending: as before.
+    const before = text(page(brief));
+    expect(before).toMatch(/Scheduled for Nursery at \d{1,2}:30 AM\. Your Church rules ask for a current background check before serving with kids\./u);
+  });
+
   it("names a background check only as on file or not, or as expiring before Sunday", () => {
     expect(backgroundTitle("Blake Ashgrove", "none-current")).toBe("Blake Ashgrove has no current background check on file.");
     expect(backgroundTitle("Cameron Larkspur", "expires-before-sunday")).toBe("Cameron Larkspur's background check on file expires before Sunday.");

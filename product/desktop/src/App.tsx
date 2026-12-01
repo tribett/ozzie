@@ -102,12 +102,13 @@ import {
   churchSystem, churchSystems, deleteChecksOrLater, isOtherSystem, keychainAsking, letGoAgain, NOT_CHOSEN, SystemWordsContext, systemWords, useKeychainAsking, type ChurchSystemState,
   type MainSystem,
 } from "./church-system.js";
-import { ofConnection, readSystem, useSystemChurch } from "./system-church.js";
+import { ofConnection, readSystem, savedClock, useSystemChurch } from "./system-church.js";
 import { buildSystemBrief } from "../../../core/src/church-systems/brief.js";
 import { kidsChoices, kidsMarked } from "../../../core/src/church-systems/kids.js";
 import { placeholderScope } from "../../../core/src/church-systems/placeholders.js";
 import { GenesisFirstRun, GenesisPage, GenesisSettings, GenesisToday, GenesisWatch, genesisAnswer, genesisExample, genesisQuestions, useGenesisChurch } from "./genesis-church.js";
-import { choiceLine, ChooseSystem, listedToday, nextOf, sameService, unclearDay, unclearLine, waitingForNext, SystemFirstRun, systemFirstRunAt, type SystemResultView } from "./system-setup.js";
+import { WATCHED_SERVICE_PLACE } from "./settings-places.js";
+import { choiceLine, ChooseSystem, listedToday, nextOf, sameService, unclearAt, unclearLine, watchingPlan, waitingForNext, watchedClock, SystemFirstRun, systemFirstRunAt, type SystemResultView } from "./system-setup.js";
 import { GenesisAlsoRead, OtherSystems, SystemFactsList, SystemSettings } from "./system-settings.js";
 import { ListsSystemName, ListsTeamServices } from "./church-notes.js";
 import { refusalLine, SystemNotices } from "./system-pages.js";
@@ -1048,7 +1049,7 @@ export function App() {
   // can't hold it yet: its ledger takes only asks, jobs and checks (native ledger_admit), so this is said here (review L12).
   // A church on another system whose service has passed with no next one of it listed yet (Today says so).
   const [systemWaiting, setSystemWaiting] = useState<string | null>(null);
-  /** The day Ozzie can't tell which B1 plan is this service's (system-setup.ts `unclearDay`); null while it simply waits. */
+  /** What Today says of the day Ozzie can't tell which B1 plan is this service's (system-setup.ts `unclearAt`, `unclearLine`); null while it simply waits. */
   const [systemUnclear, setSystemUnclear] = useState<string | null>(null);
   const forgetMovedLine = () => { setMovedLine(null); try { localStorage.removeItem(MOVED_ON); } catch { /* per-device convenience only */ } };
   const [movedLine, setMovedLine] = useState<{ line: string; at: number } | null>(() => {
@@ -1198,7 +1199,7 @@ export function App() {
   // waits for its system's next service as Planning Center's waits for the next plan.
   const finishFacts = offPc ? { ...pcFinishFacts, service: { deferred: false, watching: true }, kids: { looking: false, answered: false },
     plan: { waiting: Boolean(onSystem && systemWaiting), found: false, service: onSystem && sys.connection?.system !== "b1" ? sys.connection?.service_name ?? null : null,
-      unclear: onSystem && systemWaiting && systemUnclear ? unclearLine(systemUnclear) : null }, more: { offered: false, done: false } } : pcFinishFacts;
+      unclear: Boolean(onSystem && systemWaiting && systemUnclear) }, more: { offered: false, done: false } } : pcFinishFacts;
 
   // What Check my setup knows from the page (native's setup_check adds its own when it is built). The report never holds
   // the church, plan titles or people: their words are passed as `never`.
@@ -1463,9 +1464,15 @@ export function App() {
       // the system gives it, as Planning Center keeps the service type), never another kind of plan or event (final
       // review M2). With none listed yet, Ozzie waits and says so.
       // B1 Church lists a plan a day early far ahead of UTC: the list is compared as listedToday says (system-setup.ts).
-      const watched = { name: c.service_name, day: c.service_day, kind: r.watched_kind ?? null, ministry: r.watched_ministry ?? null }, today = listedToday(c.system);
+      const watched = { name: c.service_name, day: c.service_day, kind: r.watched_kind ?? null, ministry: r.watched_ministry ?? null,
+        besideTyped: c.untyped_series === true }, today = listedToday(c.system);
       const same = sameService(r.choices, watched, c.system, today);
-      const first = r.outcome === "ok" ? nextOf(same, c.service_name, today) : null;
+      // Two of the watched name on one day are told apart by its start time, where it is known (issue 55): the list's own,
+      // else the check on screen, else its newest saved check, read now so the choice never depends on whether that was
+      // shown yet (review L1). B1 Church lists no plan's time, so nothing is read for it.
+      let at = watchedClock(r.choices, c.service_id, sys.capture, c.zone);
+      if (!at && c.system === "breeze" && r.outcome === "ok") at = await savedClock(c, r.choices);
+      const first = r.outcome === "ok" ? nextOf(same, c.service_name, today, at) : null;
       if (r.outcome === "ok" && !first) {
         // Waiting that would never end by itself (several plans that day, none known to be this service) says so and
         // asks the person to choose, never "yet" (review of 47ec6528).
@@ -1473,16 +1480,17 @@ export function App() {
         // church's line back (review of 2f40ed45).
         const now = churchSystem.get().connection;
         if (now && now.church_id === c.church_id && now.system === c.system && now.service_id === c.service_id) {
-          const unclear = unclearDay(r.choices, watched, today);
-          setSystemWaiting(waitingForNext(c.system, c.service_name, systemWords(c.system).name, unclear));
-          setSystemUnclear(unclear);
+          const unclear = unclearAt(r.choices, watched, today);
+          setSystemWaiting(waitingForNext(c.system, c.service_name, systemWords(c.system).name, unclear?.day ?? null, unclear?.plans));
+          setSystemUnclear(unclear ? unclearLine(unclear.day, unclear.plans) : null);
         }
       } else { setSystemWaiting(null); setSystemUnclear(null); }
       // Moved on only while the same church and service are still watched (a switch may have come meanwhile).
       const still = churchSystem.get().connection;
       // Built from what is kept now, so a zone or name confirmed while the list was read stays (review L1).
       if (first && first.id !== c.service_id && still && still.church_id === c.church_id && still.system === c.system && still.service_id === c.service_id) {
-        sysNow.current.setState({ ...churchSystem.get(), connection: { ...still, service_id: first.id, service_day: first.day, service_name: first.name } });
+        // The person's choice of an untyped series beside typed plans goes on with it, to an untyped plan only.
+        sysNow.current.setState({ ...churchSystem.get(), connection: watchingPlan(still, first, still.untyped_series === true && !first.kind) });
         const moved = { line: `Moved on to ${choiceLine(first)} because ${longDate(c.service_day)} has passed.`, at: Date.now() };
         try { localStorage.setItem(MOVED_ON, JSON.stringify(moved)); } catch { /* per-device convenience only */ }
         setMovedLine(moved);
@@ -2025,7 +2033,7 @@ export function App() {
           watch={fictional || (offPc && !onSystem) ? null : { view: watch, now, onAutomatic: () => setPage("automatic"), onOpen: setPage, runner }} feedback={feedback} example={fictional} now={now}
           // Genesis: its own connection decides, never Planning Center's (review of e9cbd97d, H1).
           choosePlan={onSystem && systemConnected && systemWaiting && systemUnclear && !fictional
-            ? { line: unclearLine(systemUnclear), onSettings: () => { goTo("connection"); setSettingsAt("pco-title"); } } : null}
+            ? { line: systemUnclear, onSettings: () => { goTo("connection"); setSettingsAt(WATCHED_SERVICE_PLACE); } } : null}
           notConnected={onGenesis ? (!sys.state.genesis && !fictional ? { onConnect: () => openSetup("first"), onExample: showExample } : null)
             : onSystem ? (!systemConnected && !fictional ? { onConnect: () => openSetup("first"), onExample: showExample } : null)
             : !stillConnected && !fictional && !checkingSaved && !checkStuck ? { onConnect: () => openSetup(nothingChosen ? "first" : "browser"), onExample: showExample } : null}

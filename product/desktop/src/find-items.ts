@@ -12,6 +12,7 @@ import type { SystemCapture } from "../../../core/src/church-systems/types.js";
 import type { SundayOperations } from "../../../core/src/operations-capture.js";
 import { genesisLabel, newSubmissionLine, type GenesisView } from "../../../core/src/church-systems/genesis-view.js";
 import { labelsOf } from "../../../core/src/church-systems/placeholders.js";
+import { onChurchClock } from "../../../core/src/service-day.js";
 import { eventWhen, type SystemWords } from "./church-system.js";
 import { fold, matchesOf, prepare, typedWords, type Prepared } from "./find-match.js";
 import { PROCEDURES_TITLE } from "./rules-page.js";
@@ -143,8 +144,13 @@ const RULE_WORDS: Readonly<Record<string, readonly string[]>> = {
  * One finding as a row: Ozzie's own short words for what its card says, a person named as the card names them (this
  * Mac only), and the role. Never a score or a label about anyone.
  */
-function findingRow(i: DecidedItem, names: Readonly<Record<string, string>>): { title: string; other: string[] } {
+function findingRow(i: DecidedItem, names: Readonly<Record<string, string>>, zone: string | null): { title: string; other: string[] } {
   const f = i.finding, role = f.position?.name ?? "A role", who = nameOf(names, f.person_id);
+  // A kids rule's count at one service time names it, as Today's line does ("Sun 9:00 AM"): one team's counts at two
+  // times are otherwise the same row (review of issue 50). On the clock the card says it on: the church's, or this Mac's
+  // when the church's zone isn't known (second review of issue 50).
+  const at = f.position?.interval ? `, ${new Date(f.position.interval.starts_at).toLocaleString("en-US",
+    { weekday: "short", hour: "numeric", minute: "2-digit", ...onChurchClock(zone) })}` : "";
   switch (f.kind) {
     case "needs-people": return { title: `${role} still needs ${f.remaining === 1 || f.remaining === undefined ? "one more person" : `${f.remaining} more people`}`,
       other: ["open role", "needs people", "unfilled", "cover", "who could help"] };
@@ -152,7 +158,7 @@ function findingRow(i: DecidedItem, names: Readonly<Record<string, string>>): { 
     case "streak": return { title: `${who} is scheduled ${f.sundays ?? 0} weeks in a row`, other: [role, "streak", "weeks in a row", "check in", "care"] };
     case "lead-missing": return { title: `No one is scheduled to lead ${role}`, other: ["lead", "leader", "scheduled lead"] };
     case "lead-unverified": return { title: `The scheduled lead for ${role} couldn't be confirmed`, other: ["lead", "leader", "scheduled lead"] };
-    case "too-few-confirmed": return { title: `${role} has fewer confirmed people than your rule asks`, other: ["kids", "confirmed", "rule", "kids team"] };
+    case "too-few-confirmed": return { title: `${role} has fewer confirmed people than your rule asks${at}`, other: ["kids", "confirmed", "rule", "kids team"] };
     case "background-check": return { title: `A background check for someone on ${role}`, other: ["background check", "kids", "kids team"] };
     case "blockout": return { title: `${who} has a blockout while scheduled for ${role}`, other: ["blockout", "away", "conflict", "unavailable"] };
     default: return {
@@ -176,7 +182,7 @@ function decideItems(services: readonly FindService[]): FindItem[] {
   services.forEach((s, at) => {
     const service = several && s.name ? ` · ${s.name}` : "";
     for (const i of openItems(s)) {
-      const row = findingRow(i, s.names);
+      const row = findingRow(i, s.names, s.brief.time_zone);
       const tag = i.state === "reopened" ? "Needs attention again" : i.finding.tone === "decision" ? "Needs a decision" : "Worth a look";
       out.push({ id: `decide:${at}:${i.finding.key}`, group: "decide", title: row.title, detail: `${tag}${service}`,
         other: [...row.other, ...(i.finding.position ? [i.finding.position.name] : []), ...(s.name ? [s.name] : [])], target: { to: "card", key: s.key(i.finding.key) } });

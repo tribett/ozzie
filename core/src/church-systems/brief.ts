@@ -207,8 +207,10 @@ export function buildSystemBrief(capture: SystemCapture, rules: SystemBriefRules
   }
   // Church rules for kids teams (B1 Church) or kids roles (Breeze): the confirmed people each needs at the service, from
   // the roles and answers already read (kids.ts). Held back with everything else while the zone waits to be confirmed.
-  // B1 Church counts across the service (kids.ts B1_ACROSS_THE_SERVICE), and its service starts at the plan's earliest
-  // time (b1.rs service_of), so its kids findings are said by the day, never as one service time.
+  // B1 Church's service starts at the plan's earliest time (b1.rs service_of), so no service time is passed for it: a
+  // team counted across the service (kids.ts B1_ACROSS_THE_SERVICE, B1_SOME_TIMED) is said by the day, never as one
+  // service time. A team whose every role has a time of its own is counted, and said, at each of those times, which
+  // kids.ts takes from the roles themselves (issue 50).
   const serviceInterval = timed && capture.system !== "b1" ? mapped.input.positions.find(p => p.interval)?.interval ?? null : null;
   const kids = held ? { findings: [], not_checked: [] } : systemKidsFindings(capture, rules, { interval: serviceInterval ? { ...serviceInterval } : null, day });
   findings.push(...kids.findings);

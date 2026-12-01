@@ -10,7 +10,8 @@
 // What counts as confirmed: the answer each system calls accepted (B1 Church's "Accepted"; Breeze's accepted code). Not
 // answered yet (B1's "Unconfirmed", Breeze's "no response") is never confirmed; an answer Ozzie couldn't read makes the
 // count uncertain (Worth a look), never confirmed. Neither system says which of a plan's service times a person serves:
-// the service is counted as the one time each check reads it as.
+// the service is counted as the one time each check reads it as, except where B1 Church places every role of a team at
+// one service time of its own (issue 50, below).
 // Background checks: neither system shares them (facts.ts cannotSee), so this rule never checks them and says so.
 // Findings carry person ids only; names resolve on this Mac at render time.
 import type { ServingInterval } from "../coverage.js";
@@ -19,7 +20,7 @@ import type { DayWords } from "../service-day.js";
 import type { Finding } from "../sunday-brief.js";
 import type { SundayRules, SystemKidsSetting } from "../sunday-capture.js";
 import { labelsOf, placeholderScope } from "./placeholders.js";
-import { readsFor, SYSTEMS, type SystemCapture, type SystemId } from "./types.js";
+import { instant, readsFor, rolesShareOneTime, SYSTEMS, type SystemAssignment, type SystemCapture, type SystemId } from "./types.js";
 
 /** What a church marks on each system: B1 Church's teams, Breeze's roles. Genesis shares no schedules, so nothing. */
 export type KidsUnit = "team" | "role";
@@ -32,10 +33,19 @@ const unique = (ids: readonly string[]) => [...new Set(ids)].sort((a, b) => a.lo
 const clean = (text: string) => text.normalize("NFKC").replace(/\s+/gu, " ").trim();
 
 /**
- * B1 Church gives a plan's people per role, not per service time: said on a kids team's finding and on Church rules
- * (system-kids-rules.tsx), so "at each service time" is never read as a count per time there (privacy review L4).
+ * B1 Church gives a plan's people per role, not per service time: said on a kids team's finding when it is counted across
+ * the service, so "at each service" is never read as a count per time there (privacy review L4). Church rules says both
+ * ways B1 Church's people are counted (system-kids-rules.tsx).
  */
 export const B1_ACROSS_THE_SERVICE = "B1 Church doesn't say which of a plan's service times each person serves, so Ozzie counts everyone who accepted across the service.";
+/**
+ * Issue 50 (owner's words, 2026-12-01): a B1 Church team on a plan with several service times whose every role has a
+ * time of its own (issue 46: the role's category is on exactly one of the plan's times) is counted at each of those
+ * times, as Planning Center's kids rule counts a team at each service time it serves; one whose roles are only partly
+ * placed is still counted across the service, and says why.
+ */
+export const B1_AT_EACH_TIME = "B1 Church lists each of this team's roles on only one service time, so Ozzie counts who accepted at each time.";
+export const B1_SOME_TIMED = "Some of this team's roles are on only one service time in B1 Church and some aren't, so Ozzie counts everyone who accepted across the service.";
 
 /** A Breeze role's mark, from its name: the same for "Nursery", " nursery " and "NURSERY". Empty for no name. */
 export const roleKey = (name: string): string => clean(name).toLowerCase().slice(0, MAX_ROLE);
@@ -152,8 +162,10 @@ export const kidsUncounted = (unit: KidsUnit) => `Kids ${unit} counts weren't ch
 /**
  * The kids rule for one check of a church on B1 Church or Breeze, from the marks its Church rules keep for that church
  * (`rules.systemKids`): one finding for each mark with fewer people who accepted than the rule asks, and what wasn't
- * counted. The service is one time. Only from roles and answers read whole: from a read cut short, "no one accepted"
- * could be untrue. Nothing when nothing is marked.
+ * counted. The service is one time (`ctx.interval`), except for a B1 Church team whose every role has a time of its own
+ * on a plan with several service times: then one finding for each of those times with fewer than the rule asks, at that
+ * time (issue 50). Only from roles and answers read whole: from a read cut short, "no one accepted" could be untrue.
+ * Nothing when nothing is marked.
  */
 export function systemKidsFindings(capture: SystemCapture, rules: Pick<SundayRules, "systemKids"> | null | undefined, ctx: SystemKidsContext): SystemKidsResult {
   const unit = KIDS_UNIT[capture.system];
@@ -173,42 +185,80 @@ export function systemKidsFindings(capture: SystemCapture, rules: Pick<SundayRul
   const findings: Finding[] = [];
   const inRole = new Set(capture.assignments.map(a => a.person_id));
   const noRole = new Set(capture.on_service.filter(p => !inRole.has(p))).size;
-  for (const mark of onPlan) {
-    const roles = new Set(covered(capture, mark.id));
-    const here = capture.assignments.filter(a => roles.has(a.position_id));
+  /**
+   * One count of a mark against its rule, from `here` (the answers on its roles at `interval`, or across the service):
+   * its finding, or null when enough accepted. `slot`: what tells this count from the mark's others in the finding's id
+   * and key (a time's start and end; null for the service). `how`: B1 Church's line on how its people were counted.
+   */
+  const count = (min: number, here: readonly SystemAssignment[], label: string, team_id: string, interval: ServingInterval | null,
+    slot: string | null, how: string | null): Finding | null => {
     // Each person once: someone who accepted on one of the team's roles is confirmed, whatever they answered on another.
     const confirmed = unique(here.filter(a => a.status === "accepted").map(a => a.person_id));
-    if (confirmed.length >= mark.min_confirmed) continue;
+    if (confirmed.length >= min) return null;
     const yet = (status: "unconfirmed" | "unknown") => here.filter(a => a.status === status && !confirmed.includes(a.person_id));
-    const waiting = yet("unconfirmed");
+    // Someone whose answer Ozzie couldn't read on any of these roles may have accepted there: then the count is uncertain,
+    // not a fact, even when they haven't answered on another of them (review of issue 50). Said once, as unreadable.
+    const maybe = unique(yet("unknown").map(a => a.person_id));
+    const waiting = yet("unconfirmed").filter(a => !maybe.includes(a.person_id));
     const asked = unique(waiting.filter(a => a.asked === true).map(a => a.person_id));
     const not_sent = unique(waiting.filter(a => a.asked === false).map(a => a.person_id)).filter(p => !asked.includes(p));
     const unknownSent = unique(waiting.filter(a => a.asked === null).map(a => a.person_id)).filter(p => !asked.includes(p) && !not_sent.includes(p));
-    // Someone whose answer Ozzie couldn't read may have accepted: then the count is uncertain, not a fact.
-    const maybe = unique(yet("unknown").map(a => a.person_id)).filter(p => !asked.includes(p) && !not_sent.includes(p) && !unknownSent.includes(p));
-    const uncertain = maybe.length > 0 && confirmed.length + maybe.length >= mark.min_confirmed;
-    const label = choices.get(mark.id) ?? mark.name ?? (unit === "team" ? "A kids team" : "A kids role");
-    const team_id = kidsTeamId(capture.system, mark.id);
+    const uncertain = maybe.length > 0 && confirmed.length + maybe.length >= min;
     const pending = [
       ...(asked.length ? [`${asked.length} asked with no answer yet`] : []), ...(not_sent.length ? [`${not_sent.length} not sent yet`] : []),
       ...(unknownSent.length ? [`${unknownSent.length} ${unknownSent.length === 1 ? "hasn't" : "haven't"} answered, and ${name} doesn't say whether the request was sent`] : []),
     ];
-    findings.push({
-      id: `kids:${team_id}:${ctx.interval?.starts_at ?? "service"}`, key: JSON.stringify(["too-few-confirmed", team_id, ctx.interval?.starts_at ?? null]),
+    // "At each service" where B1 Church counts across the service (one start time, or no role placed at one of several);
+    // "at each service time" where the count is per time: Breeze's one time, or a B1 team counted at each of its times.
+    const each = capture.system === "b1" && how !== B1_AT_EACH_TIME ? "service" : "service time";
+    return {
+      id: `kids:${team_id}:${slot ?? "service"}`, key: JSON.stringify(["too-few-confirmed", team_id, slot]),
       kind: "too-few-confirmed", tone: uncertain ? "look" : "decision",
-      position: { id: `kids:${team_id}`, team_id, name: label, interval: ctx.interval },
-      needed: mark.min_confirmed, confirmed, asked, not_sent, ...(unknownSent.length ? { waiting: unknownSent } : {}),
+      position: { id: `kids:${team_id}`, team_id, name: label, interval },
+      needed: min, confirmed, asked, not_sent, ...(unknownSent.length ? { waiting: unknownSent } : {}), ...(maybe.length ? { unreadable: maybe } : {}),
       why: [
-        `Your Church rules ask for at least ${mark.min_confirmed} confirmed people on this kids ${unit} at each ${capture.system === "b1" ? "service" : "service time"}.`,
-        ...(capture.system === "b1" ? [B1_ACROSS_THE_SERVICE] : []),
-        `${name} shows ${confirmed.length === 0 ? "no one" : plural(confirmed.length, "person", "people")} who accepted for ${ctx.interval ? "this service time" : d.thisOne}, and Ozzie counts accepted as confirmed.`,
+        `Your Church rules ask for at least ${min} confirmed people on this kids ${unit} at each ${each}.`,
+        ...(how ? [how] : []),
+        `${name} shows ${confirmed.length === 0 ? "no one" : plural(confirmed.length, "person", "people")} who accepted for ${interval ? "this service time" : d.thisOne}, and Ozzie counts accepted as confirmed.`,
         ...(pending.length ? [`Not answered yet isn't counted as confirmed: ${pending.join(", ")}.`] : []),
         ...(maybe.length ? [`${name} gave an answer Ozzie couldn't read for ${plural(maybe.length, "person", "people")} on this ${unit}, so Ozzie can't count them.`] : []),
         // Someone on the service in no role (Breeze) may be helping here, but nothing says so: said, never counted.
         ...(noRole ? [`${name} lists ${plural(noRole, "person", "people")} on the service with no role; Ozzie doesn't count them on this ${unit}.`] : []),
         `Ozzie counts confirmed people on the ${unit}; it doesn't check ages.`,
       ],
-    });
+    };
+  };
+  const several = capture.system === "b1" && capture.service !== null && !rolesShareOneTime(capture.service);
+  const timeOf = new Map(capture.positions.flatMap(p => p.time ? [[p.id, p.time] as const] : []));
+  for (const mark of onPlan) {
+    const roles = covered(capture, mark.id), onRoles = new Set(roles);
+    const timed = several ? roles.filter(id => timeOf.has(id)).length : 0;
+    const label = choices.get(mark.id) ?? mark.name ?? (unit === "team" ? "A kids team" : "A kids role");
+    const team_id = kidsTeamId(capture.system, mark.id);
+    const all = capture.assignments.filter(a => onRoles.has(a.position_id));
+    // B1 Church places every role of this team at one service time of its own: each time the roles have is counted on
+    // its own, in time order, from the answers on the roles at it (issue 50). Each is named by its start and end, so two
+    // times sharing a start are told apart and a time's id never changes with another time (review L1). Otherwise the
+    // whole service, as one count.
+    if (timed > 0 && timed === roles.length) {
+      const times = new Map<string, { at: ServingInterval; here: SystemAssignment[] }>();
+      for (const id of roles) {
+        const t = timeOf.get(id)!;
+        const key = `${instant(t.starts_at)}/${instant(t.ends_at)}`;
+        const known = times.get(key) ?? { at: { starts_at: t.starts_at, ends_at: t.ends_at }, here: [] };
+        known.here.push(...all.filter(a => a.position_id === id));
+        times.set(key, known);
+      }
+      const ordered = [...times.values()].sort((a, b) => instant(a.at.starts_at) - instant(b.at.starts_at) || instant(a.at.ends_at) - instant(b.at.ends_at));
+      for (const { at, here } of ordered) {
+        const f = count(mark.min_confirmed, here, label, team_id, at, `${at.starts_at}/${at.ends_at}`, B1_AT_EACH_TIME);
+        if (f) findings.push(f);
+      }
+      continue;
+    }
+    const f = count(mark.min_confirmed, all, label, team_id, ctx.interval, ctx.interval?.starts_at ?? null,
+      capture.system !== "b1" ? null : timed > 0 ? B1_SOME_TIMED : B1_ACROSS_THE_SERVICE);
+    if (f) findings.push(f);
   }
   return { findings, not_checked };
 }

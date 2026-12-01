@@ -378,8 +378,9 @@ export function TodayPage({ brief, onSunday, names = NO_NAMES, sundayDecisions =
           <button type="button" className="btn btn-secondary btn-sm" onClick={notConnected.onExample}>See an example church first</button>
         </div>
       </article>;
+      // A setup card, badged as the others are: what Ozzie is waiting for, never the findings' "Needs a decision" (issue 58).
       case "choose-plan": return <article key={item.id} className="find" aria-labelledby={titleId}>
-        <div className="find-top"><span className="badge b-attn"><Icon name="flag" small />Needs a decision</span><span className="find-where">{w.name}</span></div>
+        <div className="find-top"><span className="badge b-muted"><Icon name="clock" small />Waiting for your choice</span><span className="find-where">{w.name}</span></div>
         <h3 id={titleId} className="find-title">{CHOOSE_PLAN}</h3>
         <p className="find-body">{s.line}</p>
         {choosePlan && <div className="find-next"><button type="button" className="btn btn-secondary btn-sm" aria-describedby={titleId} onClick={choosePlan.onSettings}>Open Settings</button></div>}

@@ -229,25 +229,44 @@ export function soonest(choices: readonly ServiceChoice[], today: string): Servi
  * week's own (often its date), so the plan waited for is never called by it; and B1 may list plans of other services,
  * so the line says what Ozzie found, never that nothing is listed.
  */
-export const waitingForNext = (system: OtherSystem, serviceName: string | null, systemName: string, unclear: string | null = null): string => system === "b1"
-  ? unclear ? unclearLine(unclear)
+export const waitingForNext = (system: OtherSystem, serviceName: string | null, systemName: string, unclear: string | null = null, plans = 2): string => system === "b1"
+  ? unclear ? unclearLine(unclear, plans)
     : "Ozzie hasn't found the next plan for this service in B1 Church yet. It looks again each time it checks."
   : `No upcoming ${serviceName ? `${serviceName} ` : ""}event is listed in ${systemName} yet. Ozzie looks again each time it checks.`;
 /**
- * Said where waiting would never end by itself (`unclearDay`): B1 Church lists several plans that day and none can be
- * told to be this service, so the person chooses. Settings' own words: "Which service Ozzie watches", "Choose a
- * different one" (system-settings.tsx). The list there names each plan by its day and B1's own name for it, and B1
- * names a new plan by its date, so two plans of one day read alike until one is renamed in B1: the line says so.
+ * Said where waiting would never end by itself (`unclearAt`): B1 Church lists plans that day and none can be told to
+ * be this service, so the person chooses. Settings' own words: "Which service Ozzie watches", "Choose a different
+ * one" (system-settings.tsx). The list there names each plan by its day and B1's own name for it, and B1 names a new
+ * plan by its date, so two plans of one day read alike until one is renamed in B1: the line says so. With one plan
+ * (`plans`), whether it is this service; one that isn't stops being waited on once its day has passed.
  */
-export const unclearLine = (day: string): string =>
-  `B1 Church lists more than one plan on ${longDate(day)}, and Ozzie can't tell which one is this service. In Settings, under Which service Ozzie watches, press Choose a different one, then Watch this one beside your service's plan. If the plans look the same there, give your service's plan its own name in B1 Church first.`;
+export const unclearLine = (day: string, plans = 2): string => plans === 1
+  ? `B1 Church lists one plan on ${longDate(day)}, and Ozzie can't tell whether it is this service. If it is, in Settings, under Which service Ozzie watches, press Choose a different one, then Watch this one beside it. If it isn't, Ozzie looks past it once that day has passed.`
+  : `B1 Church lists more than one plan on ${longDate(day)}, and Ozzie can't tell which one is this service. In Settings, under Which service Ozzie watches, press Choose a different one, then Watch this one beside your service's plan. If the plans look the same there, give your service's plan its own name in B1 Church first.`;
 /** The weekday of a `YYYY-MM-DD` day, 0 for Sunday; null for anything else. */
 const weekday = (day: string | null): number | null => {
   const at = day ? Date.parse(`${day}T00:00:00Z`) : NaN;
   return Number.isFinite(at) ? new Date(at).getUTCDay() : null;
 };
-/** What is known of the service watched now: its name and day as kept on this Mac, and B1 Church's plan type and ministry when the list said them. */
-export interface WatchedService { name: string | null; day: string | null; kind: string | null; ministry: string | null }
+/**
+ * What is known of the service watched now: its name and day as kept on this Mac, and B1 Church's plan type and ministry
+ * when the list said them. `besideTyped`: the person chose it, a plan with no plan type, beside typed plans of its
+ * ministry (`seriesBesideTyped`, kept as the connection's `untyped_series`).
+ */
+export interface WatchedService { name: string | null; day: string | null; kind: string | null; ministry: string | null; besideTyped?: boolean }
+/**
+ * Whether the person, choosing `chosen` from `choices` (Watch this one), chose a B1 plan with no plan type on a day its
+ * ministry also has typed plans: its series is then the untyped one beside them, remembered so that its later weeks
+ * are found without asking each week (`inMinistry`).
+ */
+export const seriesBesideTyped = (choices: readonly ServiceChoice[], chosen: ServiceChoice): boolean =>
+  !chosen.kind && Boolean(chosen.ministry) && choices.some(x => x.day === chosen.day && x.ministry === chosen.ministry && Boolean(x.kind));
+/** `connection` watching `chosen`: its plan type unknown here, so what was remembered of the plan before it goes, unless `besideTyped` says it again. */
+export const watchingPlan = <C extends SystemConnection>(connection: C, chosen: Pick<ServiceChoice, "id" | "day" | "name">, besideTyped = false): C => {
+  const next: C = { ...connection, service_id: chosen.id, service_day: chosen.day, service_name: chosen.name };
+  if (besideTyped) next.untyped_series = true; else delete next.untyped_series;
+  return next;
+};
 /**
  * The plans or events that are later weeks of the service watched now, so Ozzie moves on to that service's next one and
  * never to another kind of plan or event (final review M2). A B1 plan's name can't tell alone: B1 names a new plan by
@@ -270,44 +289,107 @@ export function sameService(choices: readonly ServiceChoice[], watched: WatchedS
   return later.filter(x => x.name === watched.name);
 }
 /**
- * The day Ozzie stops at for a watched B1 plan with no plan type (`sameService`, the ministry case): the first day,
- * on or after `today`, on which its ministry has plans of more than one plan type, none with the watched name and no
- * single plan without a type. Which of them is this service can't be told, so the person is asked to choose
- * (`unclearLine`); null when there is no such day, and for every other case.
+ * The day Ozzie stops at for a watched B1 plan with no plan type (`sameService`, the ministry case), and how many
+ * plans B1 Church lists on it in every ministry (as Settings lists them): the first day, on or after `today`, whose plans can't be told to be this service
+ * (`inMinistry`), so the person is asked to choose (`unclearLine`); null when there is no such day, and for every other
+ * case. Once the person chooses a plan with a plan type, its weeks are found by that type, so this is asked once.
  */
-export function unclearDay(choices: readonly ServiceChoice[], watched: WatchedService, today: string | null = null): string | null {
+export function unclearAt(choices: readonly ServiceChoice[], watched: WatchedService, today: string | null = null): { day: string; plans: number } | null {
   if (watched.kind || !watched.ministry) return null;
-  return inMinistry(choices.filter(x => !watched.day || x.day > watched.day), watched, today).unclear;
+  const day = inMinistry(choices.filter(x => !watched.day || x.day > watched.day), watched, today).unclear;
+  // Counted across every ministry, as Settings lists them that day, so "one plan" is never said beside a second row (re-review M2′).
+  return day ? { day, plans: choices.filter(x => x.day === day).length } : null;
+}
+/** The day of `unclearAt`. */
+export const unclearDay = (choices: readonly ServiceChoice[], watched: WatchedService, today: string | null = null): string | null =>
+  unclearAt(choices, watched, today)?.day ?? null;
+/** A month's name or its short form, as B1 Church writes a new plan's date ("Dec 6, 2026"). */
+const MONTH = /\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b/gu;
+/** A name's shape with its date left out: "Dec 6, 2026" and "Nov 29, 2026" are both "M #, #"; "12/6/2026" is "#/#/#". */
+const dateStyle = (name: string): string => name.trim().toLowerCase().replace(MONTH, "M").replace(/\d+/gu, "#").replace(/\s+/gu, " ");
+/**
+ * Whether two plan names are both a date written the same way, as B1 Church names each new plan by its date: "Dec 6,
+ * 2026" beside "Nov 29, 2026"; never for a name with no date, or no name. It can't tell a one-off from the series when
+ * the one-off keeps B1's own date name (a funeral nobody renamed is "Dec 6, 2026" too), so it never decides alone
+ * (review M1 of issue 58's follow-up).
+ */
+export function sameDateStyle(a: string | null, b: string | null): boolean {
+  if (!a || !b) return false;
+  const style = dateStyle(a);
+  return style === dateStyle(b) && style.includes("#") && (style.includes("M") || /#\s?[/.-]\s?#/u.test(style));
 }
 /**
  * The ministry case of `sameService`. A day already past (`today`; the list still holds yesterday's plans) is left
- * out, so it can't hold up the days after it. On a day with plans of several plan types and none with the watched
- * name, the one plan with no type, if there is exactly one, is the watched plan's own series (the watched plan has
- * none either); otherwise that day is unclear, and it and every later day are left out so Ozzie never skips past it.
+ * out, so it can't hold up the days after it. On each later day, the watched plan's series is:
+ * - the one plan with the watched plan's own name (a series the church named itself, "Sunday AM"), on any day, if it
+ *   has no plan type or is that day's only plan;
+ * - else, on a day with no plan types, the one plan named by its date in the watched plan's own style
+ *   (`sameDateStyle`; B1 names each new plan so: "Dec 6, 2026" after "Nov 29, 2026") (review M2); beside typed plans
+ *   too once the person chose this series there (`besideTyped`), the one untyped plan in that style.
+ * Anything else is unclear: two such plans, none (a lone "Funeral - Rowan Fictional"), or, unless the person chose
+ * the series there, any plan with a plan type beside them (review M1), since a one-off nobody renamed reads just like
+ * the series. An unclear day and every later day are left out, so Ozzie never skips past it; Today asks the person to
+ * choose (`unclearAt`).
  */
 function inMinistry(later: readonly ServiceChoice[], watched: WatchedService, today: string | null): { pool: ServiceChoice[]; unclear: string | null } {
   const on = weekday(watched.day);
+  // The watched plan is named by its date, as B1 names a new plan (else the church named it).
+  const dated = sameDateStyle(watched.name, watched.name);
   let pool = later.filter(x => (!today || x.day >= today) && x.ministry === watched.ministry
     && ((watched.name !== null && x.name === watched.name) || (on !== null && weekday(x.day) === on)));
   for (const day of [...new Set(pool.map(x => x.day))].sort()) {
     const that = pool.filter(x => x.day === day);
-    if (that.some(x => watched.name !== null && x.name === watched.name) || new Set(that.map(x => x.kind ?? "")).size <= 1) continue;
-    const untyped = that.filter(x => !x.kind);
-    if (untyped.length !== 1) return { pool: pool.filter(x => x.day < day), unclear: day };
-    pool = pool.filter(x => x.day !== day || x === untyped[0]);
+    // Beside typed plans, a typed plan with the watched name (a kids plan also called "Sunday AM") isn't the untyped
+    // series: only an untyped one, or the day's only plan, is taken by it (re-review L1′).
+    const named = that.filter(x => watched.name !== null && x.name === watched.name && (!x.kind || that.length === 1));
+    // Beside typed plans only when the person chose this series there before (`besideTyped`): then its one untyped plan.
+    const styled = named.length === 0 && dated && (!that.some(x => x.kind) || watched.besideTyped === true)
+      ? that.filter(x => !x.kind && sameDateStyle(x.name, watched.name)) : [];
+    const one = named.length === 1 ? named[0] : styled.length === 1 ? styled[0] : null;
+    if (!one) return { pool: pool.filter(x => x.day < day), unclear: day };
+    pool = pool.filter(x => x.day !== day || x === one);
   }
   return { pool, unclear: null };
 }
 /**
  * The next one of the watched service among `same` (`sameService`): on the soonest day on or after `today`. Two of
- * them on that day (one plan type's "9am" and "11am") stay apart by name: the one with the watched name, else the
- * first by id. The name decides only within one day, so a week renamed "Advent Sunday" is never skipped.
+ * them on that day (one plan type's "9am" and "11am") stay apart by name: the one with the watched name. Two with
+ * that name (Breeze's 9:00 and 11:00 "Sunday Worship") stay apart by the watched service's start time, `watchedTime`
+ * (`watchedClock`), when it and theirs are known (issue 55); else the first by id. B1 Church lists no plan's time, so
+ * there it is always by id. The name and time decide only within one day, so a week renamed "Advent Sunday" is never
+ * skipped.
  */
-export function nextOf(same: readonly ServiceChoice[], watchedName: string | null, today: string): ServiceChoice | null {
+export function nextOf(same: readonly ServiceChoice[], watchedName: string | null, today: string, watchedTime: string | null = null): ServiceChoice | null {
   const first = soonest(same, today);
   if (!first) return null;
   const thatDay = same.filter(x => x.day === first.day);
-  return (watchedName ? soonest(thatDay.filter(x => x.name === watchedName), today) : null) ?? first;
+  const named = watchedName ? thatDay.filter(x => x.name === watchedName) : [];
+  const left = named.length > 0 ? named : thatDay;
+  const atTime = watchedTime && left.length > 1 ? left.filter(x => x.time === watchedTime) : [];
+  return soonest(atTime.length > 0 ? atTime : left, today) ?? first;
+}
+/** "09:35": a start in `zone` on a 24-hour clock, as Breeze writes a time; null when the zone or time can't be read. */
+const clockIn = (startsAt: string, zone: string | null): string | null => {
+  if (!zone || !isKnownZone(zone)) return null;
+  try {
+    const at = new Date(startsAt);
+    if (!Number.isFinite(at.getTime())) return null;
+    const parts = new Intl.DateTimeFormat("en-US", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: zone }).formatToParts(at);
+    const part = (type: string) => parts.find(p => p.type === type)?.value ?? "";
+    const clock = `${part("hour")}:${part("minute")}`;
+    return /^(?:[01]\d|2[0-3]):[0-5]\d$/u.test(clock) ? clock : null;
+  } catch { return null; }
+};
+/**
+ * When the watched service starts on the church's clock (`nextOf`): the list's own time for it (Breeze lists from
+ * yesterday, so the day after it is still there), else the start of the last check of it in the church's zone (the
+ * zone the person confirmed, else the system's own); null when neither says.
+ */
+export function watchedClock(choices: readonly ServiceChoice[], serviceId: string,
+  held: { church: { time_zone: string | null }; service: { id: string; starts_at: string } | null } | null, zone: string | null): string | null {
+  const listed = choices.find(x => x.id === serviceId)?.time;
+  if (listed) return listed;
+  return held?.service?.id === serviceId ? clockIn(held.service.starts_at, zone ?? held.church.time_zone) : null;
 }
 /** A name that reads like a service: "Sunday Service", "Worship", "Mass", "Gathering". */
 const SERVICE_NAME = /\b(?:service|services|worship|mass|gathering|celebration|sunday)\b/iu;
@@ -416,7 +498,7 @@ export function SystemService({ connection, onConnection, list, read, result, da
       if (!pick) { setPhase({ at: "none" }); return; }
       const first = pick.choice;
       if (pick.sameDay > 1) setPicked({ id: first.id, sameDay: pick.sameDay, because: pick.because });
-      const next = { ...c, service_id: first.id, service_day: first.day, service_name: first.name };
+      const next = watchingPlan(c, first);
       onConnection(next); readNow(next);
     });
     return () => { alive = false; };
@@ -480,7 +562,7 @@ export function SystemService({ connection, onConnection, list, read, result, da
             {typeof c.people === "number" ? <span className="fr-small"> · {c.people === 0 ? "nobody listed on it" : c.people === 1 ? "1 person listed on it" : `${c.people} people listed on it`}</span> : null}</span>
           <button type="button" className="btn btn-secondary" disabled={c.id === connection.service_id} onClick={() => {
             setSheet(false);
-            const next = { ...conn.current, service_id: c.id, service_day: c.day, service_name: c.name };
+            const next = watchingPlan(conn.current, c, seriesBesideTyped(choices, c));
             setPicked(null); onConnection(next); readNow(next);
           }}>Watch this one</button></li>)}</ul>}
       <div className="fr-actions"><button type="button" className="fr-link" onClick={() => setSheet(false)}>{FIRST_RUN.back}</button></div>
@@ -567,7 +649,7 @@ export function SystemFirstRun({ state, onState, start, read, result, day, aiOff
         if (connection && !same) void (bridge.letGo ?? letChurchGo)({ system: connection.system, church_id: connection.church_id });
         onState({ ...state, connection: { system, church_id: church.id, church_name: church.name, address,
           service_id: same?.service_id ?? null, service_day: same?.service_day ?? null, service_name: same?.service_name ?? null, zone: same?.zone ?? null,
-          result_seen: same?.result_seen ?? false } });
+          result_seen: same?.result_seen ?? false, ...(same?.untyped_series ? { untyped_series: true as const } : {}) } });
         setJustConnected(true); setAt("service");
       }}
       onBack={connection ? () => setAt("service") : onChooseAgain} backLabel={connection ? FIRST_RUN.back : "Use a different system"}
