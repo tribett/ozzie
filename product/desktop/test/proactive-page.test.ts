@@ -58,7 +58,7 @@ describe("Keeping watch", () => {
     // Its interval, under Schedule and quiet hours, is named for it (Keep Sunday covered keeps its own times), and is the
     // longest it waits: with its window on screen Ozzie reads again sooner (App's stale refresh).
     expect(page).toContain("Look at your services at least every");
-    expect(page).toContain("Reads only. It never sends messages.");
+    expect(page).toContain("Reads only. It never sends a message for you.");
     // Where Ozzie reads, with the church by its name when known; never its organization number (spec §6).
     expect(page).toContain("Planning Center Services Ozzie keeps an eye on your services");
     expect(page).not.toContain("1001");

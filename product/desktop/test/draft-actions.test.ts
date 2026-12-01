@@ -162,7 +162,7 @@ describe("every draft has Open in Mail and Open in Messages, with exactly the wo
   });
 
   it("Sunday: the shared draft frame (the note asking someone to help) keeps Copy draft first, beside Change the wording, and the two opens on their own row", async () => {
-    const html = render(React.createElement(DraftBox, { label: "Draft note", to: "Riley", body: NOTE, onBody: () => undefined, onClose: () => undefined, footer: "Ozzie never sends messages." }));
+    const html = render(React.createElement(DraftBox, { label: "Draft note", to: "Riley", body: NOTE, onBody: () => undefined, onClose: () => undefined, footer: "Ozzie never sends a message for you." }));
     expect(text(html)).toMatch(/Copy draft Change the wording Open in Mail Open in Messages Opens a new message in this Mac's email app/u);
     expect(html).toMatch(/<div class="find-next"><button type="button" class="btn btn-primary">Copy draft<\/button><button type="button" class="btn btn-secondary">Change the wording<\/button><\/div>/u);
     expect(html).toMatch(/<div class="find-next draft-open"><button [^>]*>Open in Mail<\/button><button [^>]*>Open in Messages<\/button><\/div>/u);

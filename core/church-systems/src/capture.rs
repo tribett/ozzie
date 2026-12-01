@@ -626,6 +626,29 @@ pub struct Position {
     pub team_id: Option<Id>,
     #[serde(deserialize_with = "Option::deserialize")]
     pub needed: Option<u32>,
+    /// The role's own time within the service, when the system says it (B1 Church: the one service time of the plan
+    /// whose team list names the role's category, b1.rs `role_times`). Absent when every role serves at the service's
+    /// one time, when the role's own time isn't known (it is then checked against the whole service), and in a check
+    /// kept before this was recorded.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    pub time: Option<RoleTime>,
+}
+/// A field that is either left out or holds a value: a null there is refused, as the page's parser refuses it.
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+/// One role's own time: a whole time, inside its service.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoleTime {
+    pub starts_at: Time,
+    pub ends_at: Time,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -819,6 +842,24 @@ impl SystemCapture {
             .is_some_and(|n| n == 0 || n as usize > MAX_SERVICE_TIMES)
         {
             return Err(Invalid::Count);
+        }
+        // A role's own time: only in a service with several start times and an end, and inside it.
+        if self
+            .positions
+            .iter()
+            .filter_map(|p| p.time.as_ref())
+            .any(|t| {
+                !in_order(&t.starts_at, Some(&t.ends_at), false)
+                    || !self.service.as_ref().is_some_and(|s| {
+                        s.times.is_some_and(|n| n > 1)
+                            && s.starts_at.unix_millis() <= t.starts_at.unix_millis()
+                            && s.ends_at
+                                .as_ref()
+                                .is_some_and(|end| t.ends_at.unix_millis() <= end.unix_millis())
+                    })
+            })
+        {
+            return Err(Invalid::Times);
         }
         if self
             .blockouts

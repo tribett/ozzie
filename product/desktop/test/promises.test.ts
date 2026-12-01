@@ -38,13 +38,16 @@ describe("promises", () => {
     // A job, and the scheduled check's "What it can do": they never make a change.
     expect(src("responsibility-words.ts")).toContain("`${promise(\"reads\", \"A\")} It won't contact anyone; you decide what happens next.`");
     expect(src("responsibility-words.ts")).toContain("${promise(\"readsShort\", \"A\")}");
-    expect(src("proactive-page.tsx")).toContain("{promise(\"readsShort\", \"A\")} It never sends messages.");
+    expect(src("proactive-page.tsx")).toContain("{promise(\"readsShort\", \"A\")} It never sends a message for you.");
     // The sidebar and Keeping watch: form A off Planning Center (B1 Church, Breeze, Genesis).
     expect(src("App.tsx")).toContain("promise(\"readsShort\", offPc ? \"A\" : BUILD_FORM)");
     expect(src("proactive-page.tsx")).toContain("promise(\"connectAnd\", w.system === \"planning-center\" ? BUILD_FORM : \"A\")");
     // What happened on another system: that system's own promise, and form A's never-sends line.
     expect(src("activity-page.tsx")).toContain("system ? systemPromise(\"reads\", system.name)");
     expect(src("activity-page.tsx")).toContain("system ? promise(\"sends\", \"A\") : promise(\"sends\")");
+    // Owner decision 2026-12-01: "never sends anything" was stronger than true, so both forms say the first screen's line.
+    expect(promise("sends", "A")).toBe("It never sends a message for you. You send every note yourself.");
+    expect(promise("sends", "B")).toBe(promise("sends", "A"));
   });
 
   it("a write-back build says form B, with no reads-only promise left anywhere", () => {

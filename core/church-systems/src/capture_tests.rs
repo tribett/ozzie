@@ -70,6 +70,49 @@ fn a_services_start_time_count_is_optional_and_at_least_one() {
     }
 }
 
+/// A role's own time (issue 46): optional, a whole time in order, and only inside a service that has several start
+/// times and an end. Left out, the capture is what it was before the field existed.
+#[test]
+fn a_roles_own_time_is_optional_and_sits_inside_a_service_with_several_times() {
+    let mut value = base();
+    assert!(value["positions"][0].get("time").is_none());
+    let time = json!({"starts_at": "2026-11-22T15:00:00Z", "ends_at": "2026-11-22T16:00:00Z"});
+    // The base service has one start time: no role has a time of its own there.
+    value["positions"][0]["time"] = time.clone();
+    assert_eq!(parse(&value), Err(Invalid::Times));
+    value["service"]["times"] = json!(2);
+    let kept = parse(&value).unwrap();
+    let own = kept.positions()[0].time.as_ref().unwrap();
+    assert_eq!(own.starts_at, Time::parse("2026-11-22T15:00:00Z").unwrap());
+    let again: Value = serde_json::from_str(&kept.to_json().unwrap()).unwrap();
+    assert_eq!(again["positions"][0]["time"], time);
+    assert!(again["positions"][1].get("time").is_none());
+    // The base service runs 15:00 to 16:30.
+    for (starts_at, ends_at) in [
+        ("2026-11-22T14:59:59Z", "2026-11-22T16:00:00Z"),
+        ("2026-11-22T15:00:00Z", "2026-11-22T16:30:01Z"),
+        ("2026-11-22T16:00:00Z", "2026-11-22T16:00:00Z"),
+        ("2026-11-22T16:00:00Z", "2026-11-22T15:30:00Z"),
+    ] {
+        value["positions"][0]["time"] = json!({"starts_at": starts_at, "ends_at": ends_at});
+        assert_eq!(parse(&value), Err(Invalid::Times), "{starts_at} {ends_at}");
+    }
+    for bad in [
+        json!(null),
+        json!("2026-11-22T15:00:00Z"),
+        json!({"starts_at": "2026-11-22T15:00:00Z"}),
+        json!({"starts_at": "2026-11-22T15:00:00Z", "ends_at": null}),
+        json!({"starts_at": "2026-11-22T15:00:00Z", "ends_at": "2026-11-22T16:00:00Z", "name": "x"}),
+    ] {
+        value["positions"][0]["time"] = bad.clone();
+        assert_eq!(parse(&value), Err(Invalid::Shape), "{bad}");
+    }
+    // A service with no end has no role times.
+    value["positions"][0]["time"] = time;
+    value["service"]["ends_at"] = json!(null);
+    assert_eq!(parse(&value), Err(Invalid::Times));
+}
+
 /// Only the three systems Ozzie reads: a capture naming any other system is refused, the system on hold included (its
 /// name is assembled here only so a search of the library for that name finds nothing; no check enforces that).
 #[test]

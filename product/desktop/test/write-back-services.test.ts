@@ -264,7 +264,7 @@ describe("B1 Church, Breeze and Genesis: no switch, no button, no change line, a
     for (const system of ["b1", "breeze", "genesis"] as const) {
       const w = systemWords(system);
       const help = helpFor(w);
-      expect(help.never, system).toBe(`Ozzie never sends messages, never changes anything in ${w.name}, and never writes prayers, sermons or scripture. People decide and people go.`);
+      expect(help.never, system).toBe(`Ozzie never sends a message for you, never changes anything in ${w.name}, and never writes prayers, sermons or scripture. People decide and people go.`);
       expect(help.never, system).not.toContain("unless you confirm");
     }
     // Planning Center keeps its own line, true with adding people off as well as on.

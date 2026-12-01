@@ -104,7 +104,7 @@ describe("a mark is the leader's, by ids, and lasts only while the plan stays as
 
 describe("the note card: signed before it goes, and the mark is a separate click", () => {
   const box = (over: Partial<React.ComponentProps<typeof DraftBox>> = {}) => renderToStaticMarkup(React.createElement(DraftBox, {
-    label: "Draft note", to: "Riley", body: "Hi Riley,\n\nCould you help?\n\nThank you,\n[Your name]", onBody: () => {}, onClose: () => {}, footer: "Ozzie never sends messages.", ...over,
+    label: "Draft note", to: "Riley", body: "Hi Riley,\n\nCould you help?\n\nThank you,\n[Your name]", onBody: () => {}, onClose: () => {}, footer: "Ozzie never sends a message for you.", ...over,
   }));
   it("asks for the name the note ends with before it's copied or opened, once, under the note (spec §4.2, audit item 18)", () => {
     const html = box({ signName: { set: () => {} } });

@@ -207,7 +207,7 @@ export function ProactivePage({ view, names, organization, planId, readiness, sh
         <div className="sp-row sp-2"><span className="sp-h">Last check</span><span>{lastLine}</span></div>
         <div className="sp-row sp-2"><span className="sp-h">Next check</span><span>{nextLine}</span></div>
         <div className="sp-row sp-2"><span className="sp-h">What it does</span><span>Reads open roles, who is scheduled and service times for {several ? "each service" : "the service"} Ozzie watches, then compares them with the last check.</span></div>
-        <div className="sp-row sp-2"><span className="sp-h">What it can do</span><span>{promise("readsShort", "A")} It never sends messages.</span></div>
+        <div className="sp-row sp-2"><span className="sp-h">What it can do</span><span>{promise("readsShort", "A")} It never sends a message for you.</span></div>
         <div className="sp-row sp-2"><span className="sp-h">How often</span><span>{howOften}</span></div>
         <div className="sp-row sp-2"><span className="sp-h">Telling you</span><span>When something gets worse, a private notice on this Mac{several ? ", such as" : ":"} “{noticeLine(noticeDayOf(d))}” It never includes names or details. Quiet hours {clock(prefs.quietStart)} to {clock(prefs.quietEnd)}: notices wait until they end{prefs.urgentDuringQuiet ? ", except urgent ones" : ""}.</span></div>
       </div>

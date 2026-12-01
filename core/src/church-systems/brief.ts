@@ -8,7 +8,7 @@ import { plainIssues, roleFacts } from "../coverage-words.js";
 import { applyFeedback, briefTarget, feedbackOf, type FeedbackEntry } from "../finding-feedback.js";
 import { needKey, type Finding, type PositionStatus, type Roster, type SundayBrief } from "../sunday-brief.js";
 import { LIVE_CHECK_VALID_MS, type SundayRules } from "../sunday-capture.js";
-import { longDate } from "../service-day.js";
+import { clockAt, longDate } from "../service-day.js";
 import { systemCaptureToCoverage, type CoverageRefusal, type SystemCoverage } from "./coverage.js";
 import { cannotSee, noOneToList, notSharedNotice, numbersNotShared, onServiceWithoutRole, waitingForZone } from "./facts.js";
 import { systemKidsFindings } from "./kids.js";
@@ -86,7 +86,21 @@ export function buildSystemBrief(capture: SystemCapture, rules: SystemBriefRules
   // A plan with several start times (B1 Church): the service is their whole span and B1 doesn't say which time a role
   // serves, so a role's card names the day, never the plan's earliest time (issue 45). The check still runs over the span.
   const rolesTimed = timed && rolesShareOneTime(capture.service!);
-  const interval = (id: string): ServingInterval | null => rolesTimed ? mapped.input.positions.find(p => p.position_id === id)?.interval ?? null : null;
+  // A role the system gave a time of its own (issue 46: its category serves at exactly one of the plan's times) is said
+  // at that time, which is also the time it is checked at (coverage.ts). Any other role of such a plan still names the day.
+  const ownTimed = new Set(capture.positions.filter(p => p.time).map(p => p.id));
+  const saysTime = (id: string) => rolesTimed || ownTimed.has(id);
+  const interval = (id: string): ServingInterval | null => saysTime(id) ? mapped.input.positions.find(p => p.position_id === id)?.interval ?? null : null;
+  // Where a role's own time came from, on its card's Why I flagged this (review of 2026-11-30, L3): what B1 ticks on a
+  // service time ("Needed Serving Teams") is the role's category, so the line says "category", never "team" (which on
+  // the same card is the role's volunteer group). Never the category's name or any other text from the system. The time
+  // is on the church's clock, as the card's own time is. Only on this Mac's page: Ask's tools don't carry these lines
+  // (harness/tools.ts reads Why I flagged this only for a part of the check that couldn't be verified).
+  const ownTimeLine = (id: string): string[] => {
+    const at = ownTimed.has(id) ? interval(id) : null;
+    const clock = at ? clockAt(at.starts_at, mapped.time_zone).replace(/[\u00a0\u202f]/gu, " ") : null;
+    return clock ? [`The ${clock} service time is the only one in ${name} that lists this role's category as needed.`] : [];
+  };
   const assignmentOf = new Map(capture.assignments.map(a => [a.id, a]));
   const people = (position: string, status: AssignmentStatus) =>
     [...new Set(capture.assignments.filter(a => a.position_id === position && a.status === status).map(a => a.person_id))].sort();
@@ -134,6 +148,7 @@ export function buildSystemBrief(capture: SystemCapture, rules: SystemBriefRules
           listed
             ? `People are listed from this role's team in ${name}, checked against their blockouts and other plans. They are not ranked.`
             : noOneToList(capture.system),
+          ...ownTimeLine(p.position_id),
         ],
       });
     }
@@ -148,11 +163,14 @@ export function buildSystemBrief(capture: SystemCapture, rules: SystemBriefRules
           a.asked === true ? `${name} records that the request was sent.`
             : a.asked === false ? `${name} shows the request hasn't been sent yet. Not answered isn't the same as asked.`
             : `${name} doesn't say whether the request was sent.`,
+          ...ownTimeLine(p.position_id),
         ],
       });
     }
   }
   // Someone who said yes (or hasn't answered) whose own blockout overlaps the service: once per person, naming every role.
+  // Each answer carries its own role's time (coverage.ts, a lead's answer counted on another role included), so the time
+  // a blockout is found at is the time of the role it is said with.
   const blocked = new Map<string, { serving: (NonNullable<Finding["serving"]>[number] & { position_id: string })[] }>();
   const told = new Set<string>();
   for (const p of held ? [] : result.positions) for (const b of p.scheduled_blockouts) {
@@ -162,7 +180,7 @@ export function buildSystemBrief(capture: SystemCapture, rules: SystemBriefRules
     const role = roleName(a?.position_id ?? p.position_id);
     const seen = blocked.get(b.person_id) ?? { serving: [] };
     seen.serving.push({ position_id: a?.position_id ?? p.position_id, name: role, team_id: positionOf.get(a?.position_id ?? p.position_id)?.team_id ?? p.team_id,
-      status: a?.status === "unconfirmed" ? "pending" : "confirmed", interval: rolesTimed ? b.interval : null });
+      status: a?.status === "unconfirmed" ? "pending" : "confirmed", interval: saysTime(a?.position_id ?? p.position_id) ? b.interval : null });
     blocked.set(b.person_id, seen);
   }
   // Each person's roles in one fixed order (by role name, then answer), the first named as the finding's role: what is
@@ -171,12 +189,17 @@ export function buildSystemBrief(capture: SystemCapture, rules: SystemBriefRules
     const sorted = [...seen.serving].sort((x, y) => x.name.localeCompare(y.name, "en") || x.status.localeCompare(y.status) || x.position_id.localeCompare(y.position_id));
     const first = sorted[0]!;
     const serving = sorted.map(s => ({ name: s.name, team_id: s.team_id, status: s.status, interval: s.interval }));
+    // Where each role's own time came from: said of the one role, or once for every role of several that has one.
+    const roles = [...new Set(sorted.map(s => s.position_id))];
+    const source = roles.length === 1 ? ownTimeLine(roles[0]!)
+      : roles.some(id => ownTimeLine(id).length) ? [`For each role here with a time of its own, that service time is the only one in ${name} that lists the role's category as needed.`] : [];
     findings.push({
       id: `blockout:${person}`, key: JSON.stringify(["blockout", person]), kind: "blockout", tone: "look",
       position: { id: first.position_id, team_id: first.team_id, name: first.name, interval: first.interval }, person_id: person, serving,
       why: [
         ...new Set(serving.map(s => `${name} has them ${s.status === "pending" ? "waiting to answer" : "saying yes"} for ${s.name}.`)),
         `${name} has a blockout for them over the service. A blockout is when someone has told ${name} they'll be away.`,
+        ...source,
         `${name} still counts them as scheduled, so the number still needed doesn't change, and Ozzie doesn't change it either.`,
         "This is a schedule fact, not a judgment about anyone.",
       ],

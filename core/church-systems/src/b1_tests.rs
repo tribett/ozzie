@@ -727,6 +727,652 @@ fn the_service_says_how_many_start_times_the_plan_has() {
     }
 }
 
+/// Issue 46 helpers: the plan's two Sunday service times (9:00 and 11:00 CST) with the teams each lists, and each
+/// role's own time in the capture, as (start, end) text.
+fn two_times(first: Value, second: Value) -> Value {
+    json!([
+        {"id": "TIMfirst", "planId": PLAN_ID, "startTime": "2026-11-22T15:00:00.000Z", "endTime": "2026-11-22T16:15:00.000Z",
+         "teams": first, "serviceTimeType": "service"},
+        {"id": "TIMsecond", "planId": PLAN_ID, "startTime": "2026-11-22T17:00:00.000Z", "endTime": "2026-11-22T18:15:00.000Z",
+         "teams": second, "serviceTimeType": "service"},
+    ])
+}
+const FIRST: (&str, &str) = ("2026-11-22T15:00:00Z", "2026-11-22T16:15:00Z");
+const SECOND: (&str, &str) = ("2026-11-22T17:00:00Z", "2026-11-22T18:15:00Z");
+fn role_times(capture: &SystemCapture) -> Vec<(String, Option<(i64, i64)>)> {
+    capture
+        .positions()
+        .iter()
+        .map(|p| {
+            (
+                p.id.as_str().to_owned(),
+                p.time
+                    .as_ref()
+                    .map(|t| (t.starts_at.unix_millis(), t.ends_at.unix_millis())),
+            )
+        })
+        .collect()
+}
+fn span(times: (&str, &str)) -> Option<(i64, i64)> {
+    Some((
+        Time::parse(times.0).unwrap().unix_millis(),
+        Time::parse(times.1).unwrap().unix_millis(),
+    ))
+}
+fn expected(
+    sound: Option<(i64, i64)>,
+    vocal: Option<(i64, i64)>,
+    greet: Option<(i64, i64)>,
+) -> Vec<(String, Option<(i64, i64)>)> {
+    // The capture keeps positions in B1's order: Vocals, Sound, Greeter.
+    vec![
+        ("POSvocal".to_owned(), vocal),
+        ("POSsound".to_owned(), sound),
+        ("POSgreet".to_owned(), greet),
+    ]
+}
+
+/// Issue 46: B1 ties teams to times (each plan time's `teams`, the comma-joined position `categoryName`s B1's admin page
+/// calls "Needed Serving Teams"). A role whose category is on exactly one of the plan's service times serves at that
+/// time; on several, or on none, its own time isn't known.
+#[test]
+fn a_role_serves_at_the_one_service_time_that_lists_its_category() {
+    let (fake, clock) = setup();
+    fake.set(
+        &format!("/doing/times/plan/{PLAN_ID}"),
+        ok(two_times(json!("Worship,Technical"), json!("Worship"))),
+    );
+    let capture = run_check(&fake, &clock);
+    assert_eq!(outcome(&capture, TIMES), Outcome::Ok);
+    assert_eq!(capture.service().unwrap().times, Some(2));
+    // Sound (Technical) is on the first time only; Vocals (Worship) is on both; Greeter (Hospitality) is on neither.
+    assert_eq!(role_times(&capture), expected(span(FIRST), None, None));
+    assert!(capture.valid().is_ok());
+
+    // Each on its own time.
+    fake.set(
+        &format!("/doing/times/plan/{PLAN_ID}"),
+        ok(two_times(json!("Technical,Hospitality"), json!("Worship"))),
+    );
+    let capture = run_check(&fake, &clock);
+    assert_eq!(
+        role_times(&capture),
+        expected(span(FIRST), span(SECOND), span(FIRST))
+    );
+}
+
+/// With one start time every role serves at it, as before: no role carries a time of its own, so a capture of such a
+/// plan is what it was before issue 46.
+#[test]
+fn a_plan_with_one_start_time_gives_no_role_a_time_of_its_own() {
+    let (fake, clock) = setup();
+    let capture = run_check(&fake, &clock);
+    assert_eq!(capture.service().unwrap().times, Some(1));
+    assert_eq!(role_times(&capture), expected(None, None, None));
+    let json = capture.to_json().unwrap();
+    assert!(!json.contains("\"time\""), "{json}");
+}
+
+/// A category is matched whole and exactly, as B1's admin page writes the list (joined by commas, nothing trimmed):
+/// never by a part of a name, by letter case, or by spaces around it. ("Worship Technical" on the first time also
+/// holds "Worship", which takes Vocals' time away: the next test.)
+#[test]
+fn a_category_is_matched_whole_and_exactly() {
+    for teams in ["Tech", "technical", "Technical Team"] {
+        let (fake, clock) = setup();
+        fake.set(
+            &format!("/doing/times/plan/{PLAN_ID}"),
+            ok(two_times(json!(teams), json!("Worship"))),
+        );
+        let capture = run_check(&fake, &clock);
+        assert_eq!(
+            role_times(&capture),
+            expected(None, span(SECOND), None),
+            "{teams:?}"
+        );
+    }
+    // An entry with a space at either end is a name with a comma in it, split apart ("Kids, Nursery" left from a
+    // category since renamed): its parts could pass for another category, so no role of the plan gets a time.
+    for teams in [" Technical", "Technical ", "Hospitality, Technical"] {
+        let (fake, clock) = setup();
+        fake.set(
+            &format!("/doing/times/plan/{PLAN_ID}"),
+            ok(two_times(json!(teams), json!("Worship"))),
+        );
+        assert_eq!(
+            role_times(&run_check(&fake, &clock)),
+            expected(None, None, None),
+            "{teams:?}"
+        );
+    }
+    // Empty entries (a leading, doubled or trailing comma) are nothing, as B1 drops them.
+    let (fake, clock) = setup();
+    fake.set(
+        &format!("/doing/times/plan/{PLAN_ID}"),
+        ok(two_times(json!(",Technical,,"), json!("Worship"))),
+    );
+    assert_eq!(
+        role_times(&run_check(&fake, &clock)),
+        expected(span(FIRST), span(SECOND), None)
+    );
+}
+
+/// Review L2: B1's server and volunteer calendar match a category by part of the list's text ("Tech" inside
+/// "Technical"), letter case as written. A category whose name is inside an entry of another service time may be placed
+/// there by B1 too, so its role gets no time of its own. Ozzie also does so in any letter case ("worship team", "WORSHIP
+/// NIGHT"), stricter than B1 on purpose. An entry on the role's own time, or on a rehearsal, changes nothing.
+#[test]
+fn a_category_inside_an_entry_of_another_service_time_has_no_time_of_its_own() {
+    let times_of = |first: Value, second: Value| {
+        let (fake, clock) = setup();
+        fake.set(
+            &format!("/doing/times/plan/{PLAN_ID}"),
+            ok(two_times(first, second)),
+        );
+        role_times(&run_check(&fake, &clock))
+    };
+    // "Worship" is inside "Worship Technical" and "Worship Leaders" on the other time, and, in lower case, inside "worship
+    // team" and "WORSHIP NIGHT": Vocals has no time. Sound (Technical) keeps the one time that names it, whose name is in
+    // no entry of the other.
+    for (first, second, sound) in [
+        ("Worship Technical", "Worship", None),
+        ("Worship", "Technical,Worship Leaders", span(SECOND)),
+        ("Worship", "Technical,worship team", span(SECOND)),
+        ("WORSHIP NIGHT", "Worship,Technical", span(SECOND)),
+    ] {
+        assert_eq!(
+            times_of(json!(first), json!(second)),
+            expected(sound, None, None),
+            "{first:?} / {second:?}"
+        );
+    }
+    // An entry holding the name on the role's own time is still that time.
+    assert_eq!(
+        times_of(json!("Worship,Worship Leaders"), json!("Technical")),
+        expected(span(SECOND), span(FIRST), None)
+    );
+    // Every entry counts, whether or not a role of the plan has it: "Hospitality Desk" is no role's category here.
+    assert_eq!(
+        times_of(json!("Hospitality"), json!("Worship,Hospitality Desk")),
+        expected(None, span(SECOND), None)
+    );
+
+    // Sound's category "Tech" against "Technical" on the other time: no time. The other way round, "Technical" on one
+    // time with "Tech" on the other: B1 never reads "Technical" inside "Tech", so Sound keeps its time.
+    let tech = |category: &str, first: &str, second: &str| {
+        let (fake, clock) = setup();
+        fake.set(
+            &format!("/doing/positions/plan/{PLAN_ID}"),
+            ok(json!([
+                {"id": "POSvocal", "planId": PLAN_ID, "categoryName": "Worship", "name": "Vocals", "count": 2, "groupId": "GRPworship"},
+                {"id": "POSsound", "planId": PLAN_ID, "categoryName": category, "name": "Sound", "count": 1, "groupId": "GRPworship"},
+                {"id": "POSgreet", "planId": PLAN_ID, "categoryName": "Hospitality", "name": "Greeter", "count": 2, "groupId": "GRPwelcome"},
+            ])),
+        );
+        fake.set(
+            &format!("/doing/times/plan/{PLAN_ID}"),
+            ok(two_times(json!(first), json!(second))),
+        );
+        role_times(&run_check(&fake, &clock))
+    };
+    assert_eq!(
+        tech("Tech", "Tech", "Technical,Worship"),
+        expected(None, span(SECOND), None)
+    );
+    assert_eq!(
+        tech("Technical", "Technical", "Tech,Worship"),
+        expected(span(FIRST), span(SECOND), None)
+    );
+    // Stricter than B1 on purpose: B1 minds case, so it wouldn't read "Media" inside "Multimedia"; Ozzie still gives
+    // Sound no time.
+    assert_eq!(
+        tech("Media", "Media", "Multimedia,Worship"),
+        expected(None, span(SECOND), None)
+    );
+
+    // A service time of another day counts (a Saturday "Worship Night" in the same plan); a rehearsal doesn't.
+    let with = |extra: Value| {
+        let (fake, clock) = setup();
+        let mut times = two_times(json!("Technical"), json!("Worship"));
+        times.as_array_mut().unwrap().push(extra);
+        fake.set(&format!("/doing/times/plan/{PLAN_ID}"), ok(times));
+        role_times(&run_check(&fake, &clock))
+    };
+    assert_eq!(
+        with(
+            json!({"id": "TIMsat", "startTime": "2026-11-21T23:00:00.000Z", "endTime": "2026-11-22T00:15:00.000Z",
+                   "teams": "Worship Night", "serviceTimeType": "service"})
+        ),
+        expected(span(FIRST), None, None)
+    );
+    assert_eq!(
+        with(
+            json!({"id": "TIMrehearse", "startTime": "2026-11-22T13:00:00.000Z", "endTime": "2026-11-22T14:00:00.000Z",
+                   "teams": "Worship Team,Technical Crew", "serviceTimeType": "rehearsal"})
+        ),
+        expected(span(FIRST), span(SECOND), None)
+    );
+}
+
+/// Three service times, each naming one category: each role at its own. A category on two of the three has none.
+#[test]
+fn three_service_times_give_each_role_the_one_that_names_it() {
+    const THIRD: (&str, &str) = ("2026-11-22T19:00:00Z", "2026-11-22T20:15:00Z");
+    let three = |third: &str, second: &str| {
+        let mut times = two_times(json!("Technical"), json!(second));
+        times.as_array_mut().unwrap().push(
+            json!({"id": "TIMthird", "planId": PLAN_ID, "startTime": "2026-11-22T19:00:00.000Z",
+                   "endTime": "2026-11-22T20:15:00.000Z", "teams": third, "serviceTimeType": "service"}),
+        );
+        let (fake, clock) = setup();
+        fake.set(&format!("/doing/times/plan/{PLAN_ID}"), ok(times));
+        run_check(&fake, &clock)
+    };
+    let capture = three("Hospitality", "Worship");
+    assert_eq!(outcome(&capture, TIMES), Outcome::Ok);
+    assert_eq!(capture.service().unwrap().times, Some(3));
+    assert_eq!(
+        capture
+            .service()
+            .unwrap()
+            .ends_at
+            .as_ref()
+            .map(Time::unix_millis),
+        Some(Time::parse(THIRD.1).unwrap().unix_millis())
+    );
+    assert_eq!(
+        role_times(&capture),
+        expected(span(FIRST), span(SECOND), span(THIRD))
+    );
+    assert!(capture.valid().is_ok());
+    // Worship on the second and third times: Vocals has none; the others keep theirs.
+    assert_eq!(
+        role_times(&three("Hospitality,Worship", "Worship")),
+        expected(span(FIRST), None, span(THIRD))
+    );
+}
+
+/// Times that overlap (a 9:00 to 12:15 time beside 9:00 to 10:15 and 11:00 to 12:15): each category named on one of
+/// them serves at that one, the long one included. Two start times, so the service is the whole span.
+#[test]
+fn overlapping_service_times_give_each_role_the_one_that_names_it() {
+    const LONG: (&str, &str) = ("2026-11-22T15:00:00Z", "2026-11-22T18:15:00Z");
+    let (fake, clock) = setup();
+    let mut times = two_times(json!("Worship"), json!("Technical"));
+    times.as_array_mut().unwrap().push(
+        json!({"id": "TIMlong", "planId": PLAN_ID, "startTime": "2026-11-22T15:00:00.000Z",
+               "endTime": "2026-11-22T18:15:00.000Z", "teams": "Hospitality", "serviceTimeType": "service"}),
+    );
+    fake.set(&format!("/doing/times/plan/{PLAN_ID}"), ok(times));
+    let capture = run_check(&fake, &clock);
+    assert_eq!(outcome(&capture, TIMES), Outcome::Ok);
+    assert_eq!(capture.service().unwrap().times, Some(2));
+    assert_eq!(
+        role_times(&capture),
+        expected(span(SECOND), span(FIRST), span(LONG))
+    );
+    assert!(capture.valid().is_ok());
+    // The long time also names Worship: Vocals is on two times, so has none.
+    let (fake, clock) = setup();
+    let mut times = two_times(json!("Worship"), json!("Technical"));
+    times.as_array_mut().unwrap().push(
+        json!({"id": "TIMlong", "planId": PLAN_ID, "startTime": "2026-11-22T15:00:00.000Z",
+               "endTime": "2026-11-22T18:15:00.000Z", "teams": "Hospitality,Worship", "serviceTimeType": "service"}),
+    );
+    fake.set(&format!("/doing/times/plan/{PLAN_ID}"), ok(times));
+    assert_eq!(
+        role_times(&run_check(&fake, &clock)),
+        expected(span(SECOND), None, span(LONG))
+    );
+}
+
+/// Positions cut at the cap: which categories the plan has isn't whole, so no role gets a time of its own, even one
+/// whose category is named on exactly one time.
+#[test]
+fn no_role_gets_its_own_time_when_the_roles_are_cut_at_the_cap() {
+    let (fake, clock) = setup();
+    let mut many = vec![
+        json!({"id": "POSsound", "planId": PLAN_ID, "categoryName": "Technical", "name": "Sound", "count": 1, "groupId": "GRPworship"}),
+    ];
+    many.extend((0..MAX_POSITIONS).map(|n| {
+        json!({"id": format!("POS{n}"), "planId": PLAN_ID, "categoryName": "Worship", "name": "Vocals", "count": 1, "groupId": "GRPworship"})
+    }));
+    fake.set(
+        &format!("/doing/positions/plan/{PLAN_ID}"),
+        ok(Value::Array(many)),
+    );
+    fake.set(&format!("/doing/assignments/plan/{PLAN_ID}"), ok(json!([])));
+    fake.set(
+        &format!("/doing/times/plan/{PLAN_ID}"),
+        ok(two_times(json!("Technical"), json!("Worship"))),
+    );
+    let capture = run_check(&fake, &clock);
+    assert_eq!(outcome(&capture, POSITIONS), Outcome::Truncated);
+    assert_eq!(capture.positions().len(), MAX_POSITIONS);
+    assert_eq!(capture.positions()[0].id.as_str(), "POSsound");
+    assert_eq!(capture.service().unwrap().times, Some(2));
+    assert!(capture.positions().iter().all(|p| p.time.is_none()));
+    // One fewer role, read whole: Sound has its time.
+    let (fake, clock) = setup();
+    let mut whole = vec![
+        json!({"id": "POSsound", "planId": PLAN_ID, "categoryName": "Technical", "name": "Sound", "count": 1, "groupId": "GRPworship"}),
+    ];
+    whole.extend((1..MAX_POSITIONS).map(|n| {
+        json!({"id": format!("POS{n}"), "planId": PLAN_ID, "categoryName": "Worship", "name": "Vocals", "count": 1, "groupId": "GRPworship"})
+    }));
+    fake.set(
+        &format!("/doing/positions/plan/{PLAN_ID}"),
+        ok(Value::Array(whole)),
+    );
+    fake.set(&format!("/doing/assignments/plan/{PLAN_ID}"), ok(json!([])));
+    fake.set(
+        &format!("/doing/times/plan/{PLAN_ID}"),
+        ok(two_times(json!("Technical"), json!("Worship"))),
+    );
+    let capture = run_check(&fake, &clock);
+    assert_eq!(outcome(&capture, POSITIONS), Outcome::Ok);
+    let sound = capture.positions()[0].time.as_ref().unwrap();
+    assert_eq!(
+        Some((sound.starts_at.unix_millis(), sound.ends_at.unix_millis())),
+        span(FIRST)
+    );
+}
+
+/// A plan on New Zealand's clocks-change weekends: B1's stored day can't be told from the real one there (`real_day`),
+/// so which times are the service isn't certain and no role gets a time of its own. On a US clocks-back Sunday the day
+/// is known and B1's times are exact instants, so each role keeps its time.
+#[test]
+fn a_clocks_change_weekend_where_the_day_cant_be_told_gives_no_role_a_time() {
+    let zoned = |zone: &str, now: &str, stored: &str, first: (&str, &str), second: (&str, &str)| {
+        let clock = FakeClock::at(Time::parse(now).unwrap().unix_millis());
+        let fake = fake_b1(clock.clone());
+        fake.set(
+            &format!("/membership/churches/{CHURCH_ID}"),
+            ok(json!({"id": CHURCH_ID, "name": "Cedar Hollow Fellowship", "timeZone": zone})),
+        );
+        fake.set(
+            &format!("/doing/plans/{PLAN_ID}"),
+            ok(json!({"id": PLAN_ID, "name": "Sunday Gathering", "serviceDate": stored})),
+        );
+        fake.set(
+            &format!("/doing/times/plan/{PLAN_ID}"),
+            ok(json!([
+                {"id": "TIMfirst", "planId": PLAN_ID, "startTime": first.0, "endTime": first.1, "teams": "Technical", "serviceTimeType": "service"},
+                {"id": "TIMsecond", "planId": PLAN_ID, "startTime": second.0, "endTime": second.1, "teams": "Worship", "serviceTimeType": "service"},
+            ])),
+        );
+        let zone = crate::capture::ZoneName::new(zone).unwrap();
+        check(
+            &fake,
+            &*clock,
+            &crate::test_support::FakeZones::standard(),
+            &key(),
+            &id(CHURCH_ID),
+            &id(PLAN_ID),
+            Some(&zone),
+        )
+        .unwrap()
+    };
+    // Auckland, clocks forward on Sunday 2026-09-27 (B1 stores the 26th): 9:00 and 11:00 NZDT.
+    let forward = zoned(
+        "Pacific/Auckland",
+        "2026-09-24T00:00:00Z",
+        "2026-09-26T00:00:00.000Z",
+        ("2026-09-26T20:00:00.000Z", "2026-09-26T21:15:00.000Z"),
+        ("2026-09-26T22:00:00.000Z", "2026-09-26T23:15:00.000Z"),
+    );
+    assert_eq!(outcome(&forward, TIMES), Outcome::Truncated);
+    assert!(forward.positions().iter().all(|p| p.time.is_none()));
+    // Auckland, clocks back on Sunday 2026-04-05 (B1 stores the 4th): 9:00 and 11:00 NZST.
+    let back = zoned(
+        "Pacific/Auckland",
+        "2026-04-02T00:00:00Z",
+        "2026-04-04T00:00:00.000Z",
+        ("2026-04-04T21:00:00.000Z", "2026-04-04T22:15:00.000Z"),
+        ("2026-04-04T23:00:00.000Z", "2026-04-05T00:15:00.000Z"),
+    );
+    assert_eq!(outcome(&back, TIMES), Outcome::Truncated);
+    assert!(back.positions().iter().all(|p| p.time.is_none()));
+    // Chicago, clocks back on Sunday 2026-11-01: 9:00 and 11:00 CST, the day known.
+    let chicago = zoned(
+        "America/Chicago",
+        "2026-10-29T00:00:00Z",
+        "2026-11-01T00:00:00.000Z",
+        ("2026-11-01T15:00:00.000Z", "2026-11-01T16:15:00.000Z"),
+        ("2026-11-01T17:00:00.000Z", "2026-11-01T18:15:00.000Z"),
+    );
+    assert_eq!(outcome(&chicago, TIMES), Outcome::Ok);
+    assert_eq!(
+        role_times(&chicago),
+        expected(
+            span(("2026-11-01T15:00:00Z", "2026-11-01T16:15:00Z")),
+            span(("2026-11-01T17:00:00Z", "2026-11-01T18:15:00Z")),
+            None
+        )
+    );
+}
+
+/// A service time with no team ticked (no list, or an empty one) is a plan still being set up: the roles the other
+/// times name may serve at it too, so no role gets a time of its own (review M1). A rehearsal's list doesn't matter.
+#[test]
+fn a_service_time_that_names_no_team_leaves_every_role_without_its_own_time() {
+    for second in [json!(null), json!(""), json!(",")] {
+        let (fake, clock) = setup();
+        fake.set(
+            &format!("/doing/times/plan/{PLAN_ID}"),
+            ok(two_times(json!("Worship,Technical"), second.clone())),
+        );
+        let capture = run_check(&fake, &clock);
+        assert_eq!(outcome(&capture, TIMES), Outcome::Ok, "{second}");
+        assert_eq!(role_times(&capture), expected(None, None, None), "{second}");
+    }
+    let (fake, clock) = setup();
+    let mut times = two_times(json!("Technical"), json!("Worship"));
+    times.as_array_mut().unwrap().push(
+        json!({"id": "TIMrehearse", "startTime": "2026-11-22T13:00:00.000Z",
+        "endTime": "2026-11-22T14:00:00.000Z", "teams": "", "serviceTimeType": "rehearsal"}),
+    );
+    fake.set(&format!("/doing/times/plan/{PLAN_ID}"), ok(times));
+    assert_eq!(
+        role_times(&run_check(&fake, &clock)),
+        expected(span(FIRST), span(SECOND), None)
+    );
+}
+
+/// A category named only on a service time of another day (a Saturday service in a Sunday plan) has no time in this
+/// service; and two rows of one time (the same start and end) that both name a category are one time.
+#[test]
+fn a_category_on_another_days_time_only_has_no_time_and_a_repeated_row_is_one_time() {
+    let (fake, clock) = setup();
+    let mut times = two_times(json!("Hospitality"), json!("Worship"));
+    times.as_array_mut().unwrap().push(
+        json!({"id": "TIMsat", "startTime": "2026-11-21T23:00:00.000Z",
+        "endTime": "2026-11-22T00:15:00.000Z", "teams": "Technical", "serviceTimeType": "service"}),
+    );
+    fake.set(&format!("/doing/times/plan/{PLAN_ID}"), ok(times));
+    let capture = run_check(&fake, &clock);
+    assert_eq!(outcome(&capture, TIMES), Outcome::Ok);
+    assert_eq!(
+        role_times(&capture),
+        expected(None, span(SECOND), span(FIRST))
+    );
+
+    let (fake, clock) = setup();
+    let mut times = two_times(json!("Technical"), json!("Worship"));
+    times.as_array_mut().unwrap().push(
+        json!({"id": "TIMagain", "startTime": "2026-11-22T15:00:00.000Z",
+        "endTime": "2026-11-22T16:15:00.000Z", "teams": "Technical", "serviceTimeType": "service"}),
+    );
+    fake.set(&format!("/doing/times/plan/{PLAN_ID}"), ok(times));
+    assert_eq!(
+        role_times(&run_check(&fake, &clock)),
+        expected(span(FIRST), span(SECOND), None)
+    );
+}
+
+/// A category name with a comma in it can't be split out of the list, and its parts could pass for another category
+/// ("Kids" inside "Kids, Nursery"). So when any role of the plan has such a category, no role gets a time of its own.
+#[test]
+fn a_category_with_a_comma_leaves_every_role_without_its_own_time() {
+    let (fake, clock) = setup();
+    fake.set(
+        &format!("/doing/positions/plan/{PLAN_ID}"),
+        ok(json!([
+            {"id": "POSvocal", "planId": PLAN_ID, "categoryName": "Worship", "name": "Vocals", "count": 2, "groupId": "GRPworship"},
+            {"id": "POSsound", "planId": PLAN_ID, "categoryName": "Worship, Technical", "name": "Sound", "count": 1, "groupId": "GRPworship"},
+            {"id": "POSgreet", "planId": PLAN_ID, "categoryName": "Hospitality", "name": "Greeter", "count": 2, "groupId": "GRPwelcome"},
+        ])),
+    );
+    fake.set(
+        &format!("/doing/times/plan/{PLAN_ID}"),
+        ok(two_times(json!("Worship, Technical"), json!("Hospitality"))),
+    );
+    let capture = run_check(&fake, &clock);
+    assert_eq!(outcome(&capture, TIMES), Outcome::Ok);
+    assert_eq!(role_times(&capture), expected(None, None, None));
+}
+
+/// A role with no category, and a time with no `teams` (or one that isn't text), say nothing: the role's own time
+/// isn't known. Neither refuses the read, which was whole before these fields were looked at.
+#[test]
+fn a_missing_or_odd_category_or_team_list_says_nothing_and_refuses_nothing() {
+    for (first, second) in [
+        (json!(null), json!("Worship")),
+        (json!(["Technical"]), json!("Worship")),
+        (json!(7), json!("Worship")),
+    ] {
+        let (fake, clock) = setup();
+        fake.set(
+            &format!("/doing/times/plan/{PLAN_ID}"),
+            ok(two_times(first.clone(), second)),
+        );
+        let capture = run_check(&fake, &clock);
+        assert_eq!(outcome(&capture, TIMES), Outcome::Ok, "{first}");
+        // A list that is missing or isn't text leaves every role of the plan without a time of its own.
+        assert_eq!(role_times(&capture), expected(None, None, None), "{first}");
+    }
+    for category in [json!(null), json!(""), json!(7)] {
+        let (fake, clock) = setup();
+        fake.set(
+            &format!("/doing/positions/plan/{PLAN_ID}"),
+            ok(json!([
+                {"id": "POSvocal", "planId": PLAN_ID, "categoryName": "Worship", "name": "Vocals", "count": 2, "groupId": "GRPworship"},
+                {"id": "POSsound", "planId": PLAN_ID, "categoryName": category, "name": "Sound", "count": 1, "groupId": "GRPworship"},
+                {"id": "POSgreet", "planId": PLAN_ID, "categoryName": "Hospitality", "name": "Greeter", "count": 2, "groupId": "GRPwelcome"},
+            ])),
+        );
+        fake.set(
+            &format!("/doing/times/plan/{PLAN_ID}"),
+            ok(two_times(json!("Technical,Hospitality"), json!("Worship"))),
+        );
+        let capture = run_check(&fake, &clock);
+        assert_eq!(outcome(&capture, POSITIONS), Outcome::Ok, "{category}");
+        // A category that isn't text makes every category on the plan untrusted.
+        let (vocal, greet) = if category.is_number() {
+            (None, None)
+        } else {
+            (span(SECOND), span(FIRST))
+        };
+        assert_eq!(
+            role_times(&capture),
+            expected(None, vocal, greet),
+            "{category}"
+        );
+    }
+}
+
+/// Only the service's own times count. A category also listed on a service time of another day (a Saturday service in
+/// the same plan) serves at more than one time, so its role's time isn't known; a rehearsal's list is never read as a
+/// service time; and when any of the service's times has no end, no role gets a time (the service has no end then, and
+/// the check can't place anyone in it).
+#[test]
+fn only_whole_service_times_on_the_plans_day_give_a_role_its_time() {
+    let third = |extra: Value| {
+        let mut times = two_times(json!("Technical"), json!("Worship"));
+        times.as_array_mut().unwrap().push(extra);
+        times
+    };
+    // A Saturday 17:00 CST service in the same plan that also needs Technical.
+    let (fake, clock) = setup();
+    fake.set(
+        &format!("/doing/times/plan/{PLAN_ID}"),
+        ok(third(json!({"id": "TIMsat", "startTime": "2026-11-21T23:00:00.000Z", "endTime": "2026-11-22T00:15:00.000Z",
+                        "teams": "Technical", "serviceTimeType": "service"}))),
+    );
+    let capture = run_check(&fake, &clock);
+    assert_eq!(capture.service().unwrap().times, Some(2));
+    assert_eq!(role_times(&capture), expected(None, span(SECOND), None));
+
+    // A rehearsal that lists Technical changes nothing.
+    let (fake, clock) = setup();
+    fake.set(
+        &format!("/doing/times/plan/{PLAN_ID}"),
+        ok(third(json!({"id": "TIMrehearse", "startTime": "2026-11-22T13:00:00.000Z", "endTime": "2026-11-22T14:00:00.000Z",
+                        "teams": "Technical,Worship", "serviceTimeType": "rehearsal"}))),
+    );
+    assert_eq!(
+        role_times(&run_check(&fake, &clock)),
+        expected(span(FIRST), span(SECOND), None)
+    );
+
+    // The first time has no end, so the service has none and the check can't place anyone: no role gets a time.
+    let (fake, clock) = setup();
+    fake.set(
+        &format!("/doing/times/plan/{PLAN_ID}"),
+        ok(json!([
+            {"id": "TIMfirst", "startTime": "2026-11-22T15:00:00.000Z", "endTime": null, "teams": "Technical", "serviceTimeType": "service"},
+            {"id": "TIMsecond", "startTime": "2026-11-22T17:00:00.000Z", "endTime": "2026-11-22T18:15:00.000Z", "teams": "Worship", "serviceTimeType": "service"},
+        ])),
+    );
+    assert_eq!(
+        role_times(&run_check(&fake, &clock)),
+        expected(None, None, None)
+    );
+
+    // Two rows that start together but end apart, both listing Technical: more than one time, so not known.
+    let (fake, clock) = setup();
+    fake.set(
+        &format!("/doing/times/plan/{PLAN_ID}"),
+        ok(third(json!({"id": "TIMsame", "startTime": "2026-11-22T15:00:00.000Z", "endTime": "2026-11-22T16:45:00.000Z",
+                        "teams": "Technical", "serviceTimeType": "service"}))),
+    );
+    assert_eq!(
+        role_times(&run_check(&fake, &clock)),
+        expected(None, span(SECOND), None)
+    );
+}
+
+/// A role's time is given only from reads that were whole and placed in the church's own zone: with the times read cut
+/// short, or no zone this Mac knows, which times are the service isn't certain.
+#[test]
+fn no_role_gets_its_own_time_from_times_that_arent_certain() {
+    // A time of a type B1 doesn't name: the times read is cut short.
+    let (fake, clock) = setup();
+    let mut times = two_times(json!("Technical"), json!("Worship"));
+    times.as_array_mut().unwrap().push(
+        json!({"id": "TIModd", "startTime": "2026-11-22T19:00:00.000Z",
+        "endTime": "2026-11-22T20:00:00.000Z", "teams": "", "serviceTimeType": "potluck"}),
+    );
+    fake.set(&format!("/doing/times/plan/{PLAN_ID}"), ok(times));
+    let capture = run_check(&fake, &clock);
+    assert_eq!(outcome(&capture, TIMES), Outcome::Truncated);
+    assert_eq!(role_times(&capture), expected(None, None, None));
+
+    // No zone: the church has none, and none was supplied.
+    let (fake, clock) = setup();
+    fake.set(
+        &format!("/membership/churches/{CHURCH_ID}"),
+        ok(json!({"id": CHURCH_ID, "name": "Cedar Hollow Fellowship", "timeZone": null})),
+    );
+    fake.set(
+        &format!("/doing/times/plan/{PLAN_ID}"),
+        ok(two_times(json!("Technical"), json!("Worship"))),
+    );
+    let capture = run_check(&fake, &clock);
+    assert_eq!(capture.service().unwrap().times, Some(2));
+    assert_eq!(role_times(&capture), expected(None, None, None));
+}
+
 #[test]
 fn blockouts_follow_b1s_own_day_rule_against_the_service() {
     // Chicago, b1-church-times.md 2.1 and 2.3: Sunday 2026-11-22, 9:00 to 10:15 CST is 15:00Z to 16:15Z; an evening

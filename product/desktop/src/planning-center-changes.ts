@@ -368,9 +368,9 @@ export const switchProblem = (error: unknown): string => error === "not-connecte
 export const SIDEBAR_ON = "Reads Planning Center; changes it only when you confirm. Names Ozzie reads stay on this Mac.";
 export const SETTINGS_BANNER_ON = {
   strong: "Reads Planning Center; changes it only when you confirm.",
-  rest: "Planning Center may grant broad access at sign-in. Ozzie adds someone to an open role only after you confirm it, and takes them off again only when you ask. It has no way to send messages. The connection stays on this Mac, in its Keychain.",
+  rest: "Planning Center may grant broad access at sign-in. Ozzie adds someone to an open role only after you confirm it, and takes them off again only when you ask. It has no way to send a message through Planning Center. The connection stays on this Mac, in its Keychain.",
 } as const;
-export const ACTIVITY_LEDE_ON = "Ozzie reads from Planning Center and makes only the changes you confirm, one at a time; they're listed below. It has no way to send messages or mark anything.";
+export const ACTIVITY_LEDE_ON = "Ozzie reads from Planning Center and makes only the changes you confirm, one at a time; they're listed below. It has no way to send a message through Planning Center or mark anything there.";
 /** The quit question, while someone added this session can still be taken off (native code forgets that on quit). */
 export const quitUndo = (names: readonly string[]) => `After you quit, Ozzie can't take ${namesList(names)} off again; you can in Planning Center.`;
 

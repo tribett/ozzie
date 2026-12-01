@@ -1,6 +1,6 @@
 //! "Open in Mail" and "Open in Messages" on a drafted note: opens a new, unsent message in the
 //! Mac's mail app (a `mailto:` address) or in Messages (an `sms:` address) holding the draft, for
-//! the person to address, check and send themselves. Ozzie never sends anything. A `mailto:`
+//! the person to address, check and send themselves. Ozzie never sends a message for them. A `mailto:`
 //! address opens in whichever email app the person set on this Mac (Apple Mail or another one),
 //! and the reply names that app (`app_name_for`, from the bare scheme), or says "your email app" /
 //! "your messages app" when its name can't be read, so the page never says "Mail" when it was

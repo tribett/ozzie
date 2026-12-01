@@ -580,6 +580,7 @@ fn project_roles(value: &Value) -> Result<Projected<RolesRead>, ReadError> {
             id,
             team_id: None,
             needed: optional_number(row, "quantity")?,
+            time: None,
         };
         list.push((position, optional_text(row, "name")?.map(str::to_owned)));
     }

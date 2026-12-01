@@ -427,7 +427,7 @@ describe("Keeping watch reads top to bottom: what is running, then how it works 
       "Pause everything stops Ozzie keeping an eye on your services", "until you resume.",
       "Ozzie keeps an eye on your services", "Runs by itself whenever Ozzie is open.", "When something gets worse, a private notice on this Mac",
       "It never includes names or details.", "It checks more often as Sunday gets close, and sooner when the check above finds a change.",
-      "Reads only. It never sends messages.", "then compares them with the last check.",
+      "Reads only. It never sends a message for you.", "then compares them with the last check.",
       "Planning Center Services, Harbor Example Church", "Time zone: Central Time (Chicago), the church's time zone in Planning Center.",
       "Last check", "Next check", "Quiet hours 9:00 PM to 7:00 AM: notices wait until they end.",
     ];
@@ -447,7 +447,7 @@ describe("Keeping watch reads top to bottom: what is running, then how it works 
     for (const page of [on, off]) {
       expect(unfolded(page)).toContain(`tells you privately when something needs you. ${promise("connectAnd")}`);
       expect(unfolded(page)).toContain(QUIT_LINE);
-      expect(unfolded(page)).toContain("Reads only. It never sends messages.");
+      expect(unfolded(page)).toContain("Reads only. It never sends a message for you.");
       expect(unfolded(page)).not.toContain(WATCH_HOW[0]!);
     }
   });

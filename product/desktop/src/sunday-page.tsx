@@ -67,7 +67,7 @@ export const CHECK_CONNECTION = "Check the connection";
 export const rolesUnchecked = (roles: number) => coreRolesUnchecked(roles);
 /** That gap's facts on a brief, when that is its only gap; null otherwise. */
 export const roleFactsOf = (brief: Pick<SundayBrief, "findings"> | null | undefined) => brief?.findings.find(f => f.kind === "worth-a-look")?.role_facts ?? null;
-export const DRAFT_FOOTER = "Ozzie never sends messages. The AI sees stand-ins like [Volunteer A] instead of the names Ozzie reads from Planning Center.";
+export const DRAFT_FOOTER = "Ozzie never sends a message for you. The AI sees stand-ins like [Volunteer A] instead of the names Ozzie reads from Planning Center.";
 
 /** Opens a Planning Center page by id (planning-center-pages.ts): App passes it for a real check, never the example. */
 export type OpenPlanningCenter = (page: PlanningCenterPage, id: string) => Promise<boolean>;
@@ -650,7 +650,7 @@ export function LeaderNote({ finding, leader, names, sender, sunday = null, onCl
   const [body, setBody] = useState(() => restoreEscalation(escalationDraft(ctx), ctx, names, sender));
   return <DraftBox label="Draft note to the team's leader" to={Object.hasOwn(names, leader) && names[leader] ? `${names[leader]} (team leader in Planning Center)` : "the team's leader in Planning Center"}
     addressee={addresseeFor(leader, names, people)} body={body} onBody={setBody} onClose={onClose} mark={mark} show={show}
-    footer="Ozzie never sends messages. This note was written on this Mac; nothing in it went to an AI." />;
+    footer="Ozzie never sends a message for you. This note was written on this Mac; nothing in it went to an AI." />;
 }
 
 /** A reminder to someone whose request has no answer yet. Written on this Mac in placeholder form and never offered for AI rewording. */
@@ -664,7 +664,7 @@ export function ReminderNote({ finding, names, sender, sunday = null, onClose, p
   const zone = useContext(ChurchZone);
   const [body, setBody] = useState(() => restoreReminder(reminderDraft(finding, sunday, zone), finding, names, sender));
   return <DraftBox label="Draft reminder" to={nameOf(names, finding.person_id)} addressee={addresseeFor(finding.person_id, names, people)} body={body} onBody={setBody} onClose={onClose} mark={mark}
-    show={show} footer="Ozzie never sends messages. This note was written on this Mac; nothing in it went to an AI." />;
+    show={show} footer="Ozzie never sends a message for you. This note was written on this Mac; nothing in it went to an AI." />;
 }
 
 function LeaderButtons({ finding, names, label, open, opener, onPick }: {

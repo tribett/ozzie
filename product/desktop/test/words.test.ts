@@ -124,7 +124,7 @@ describe("the words a person reads (onboarding spec §6)", () => {
   });
 
   it("a note's footer says stand-ins, and claims only what is true: the names Ozzie read (NM4)", () => {
-    expect(DRAFT_FOOTER).toBe("Ozzie never sends messages. The AI sees stand-ins like [Volunteer A] instead of the names Ozzie reads from Planning Center.");
+    expect(DRAFT_FOOTER).toBe("Ozzie never sends a message for you. The AI sees stand-ins like [Volunteer A] instead of the names Ozzie reads from Planning Center.");
     expect(DRAFT_FOOTER).not.toMatch(/placeholder/iu);
   });
 });

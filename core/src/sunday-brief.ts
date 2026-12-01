@@ -232,11 +232,12 @@ export function withServices(f: Finding, services: TeamServices | undefined): Fi
 }
 /**
  * When a blockout finding's blockout falls, as its sentence ends: "at that time" for one serving time, "at those times"
- * for several, and "during the service" when no role's own time is known (a B1 Church plan with several start times,
- * church-systems/brief.ts: the blockout overlaps the plan's whole span, and which time the person serves isn't said).
+ * for several, and "during the service" when any of the person's roles has no time of its own (a B1 Church plan with
+ * several start times, church-systems/brief.ts: the blockout overlaps the plan's whole span, and which time the person
+ * serves there isn't said).
  */
 export const blockoutWhen = (f: Pick<Finding, "serving" | "position">): string =>
-  blockoutTime(f) ? "at that time" : (f.serving?.length ?? 0) > 0 && f.serving!.every(s => s.interval === null) ? "during the service"
+  blockoutTime(f) ? "at that time" : (f.serving ?? []).some(s => s.interval === null) ? "during the service"
     : (f.serving?.length ?? 0) > 1 ? "at those times" : "at that time";
 /** The one serving time a blockout finding is about, or null when it names more than one. */
 export const blockoutTime = (f: Pick<Finding, "serving" | "position">): ServingInterval | null => {

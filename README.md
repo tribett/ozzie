@@ -112,8 +112,9 @@ invented people). No church data is shown.
   On B1 Church (its teams) and Breeze (its roles, by name), the count of
   confirmed people works the same way, counting who accepted there; neither
   shares background checks, so Ozzie says it doesn't check them.
-- **Drafts, never sends.** A note is a draft you copy, or open unsent in your
-  own email app or Messages, and send yourself. When you choose Open in Mail
+- **Drafts, never sends a message for you.** A note is a draft you copy,
+  or open unsent in your own email app or Messages, and send yourself.
+  When you choose Open in Mail
   or Open in Messages on a note Ozzie prepared for one person, and Ozzie has
   People access, it reads that person's email addresses (for Mail) or phone
   numbers (for Messages) from Planning Center, and whether Planning Center
@@ -355,8 +356,8 @@ and Genesis, and has no way to change anything in them.
   team in Church rules, it shows the person's background check as Planning
   Center records it and advises against adding anyone without a current one;
   going ahead anyway takes a separate choice, which What happened records.
-- **What Ozzie never does.** It never sends a request or a message, never
-  accepts or declines for anyone, never edits a plan's notes, times or
+- **What Ozzie never does.** It never sends a request or a message for you,
+  never accepts or declines for anyone, never edits a plan's notes, times or
   positions, and never changes another church. The AI has no tool to make a
   change.
 

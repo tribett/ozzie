@@ -63,8 +63,9 @@ fn captures() -> Vec<(&'static str, SystemCapture)> {
             );
         }),
     ));
-    // The plan with a second service time (11:00 to 12:15 CST): the service is the whole span, and `times` is 2, so
-    // the page names no single time for a role (issue 45).
+    // The plan with a second service time (11:00 to 12:15 CST): the service is the whole span, and `times` is 2.
+    // Technical and Hospitality are named on the first time only, so Sound and Greeter carry it as their own time
+    // (issue 46); Worship is on both, so Vocals has none and the page says it by its day (issue 45).
     out.push((
         "b1-two-times",
         b1_at(NOW, |fake| {

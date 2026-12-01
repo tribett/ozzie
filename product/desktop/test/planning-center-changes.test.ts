@@ -252,11 +252,11 @@ describe("every sentence is true for its cause", () => {
   });
 
   it("lines shown whether or not changes are on are true either way: Ask's help, a job's promise, and Settings' read-only areas", () => {
-    expect(HELP.never).toBe("Ozzie never sends messages, never changes Planning Center unless you confirm that one change, and never writes prayers, sermons or scripture. People decide and people go.");
+    expect(HELP.never).toBe("Ozzie never sends a message for you, never changes Planning Center unless you confirm that one change, and never writes prayers, sermons or scripture. People decide and people go.");
     // A job only reads, whatever the switch says: form A is exact for it.
     expect(NEVER_TEXT).toBe("It only reads. It never changes anything in Planning Center. It won't contact anyone; you decide what happens next.");
     // A church on another system hears its own never-line: Ozzie only reads there (ask-panel.tsx helpFor).
-    expect(neverElsewhere("Breeze")).toBe("Ozzie never sends messages, never changes anything in Breeze, and never writes prayers, sermons or scripture. People decide and people go.");
+    expect(neverElsewhere("Breeze")).toBe("Ozzie never sends a message for you, never changes anything in Breeze, and never writes prayers, sermons or scripture. People decide and people go.");
     expect(source("product/desktop/src/connection-page.tsx")).toContain("Ozzie only reads Calendar, People and Groups, and has no way to change anything in them.");
   });
 });

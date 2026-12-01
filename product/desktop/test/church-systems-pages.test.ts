@@ -20,7 +20,7 @@ import { HELP } from "../src/harness-words.js";
 import { startIn } from "../src/system-setup.js";
 import { refusalLine } from "../src/system-pages.js";
 import { ofConnection, readSystem } from "../src/system-church.js";
-import { SundayPage } from "../src/sunday-page.js";
+import { SundayPage, Why } from "../src/sunday-page.js";
 import { canRemind, reminderDraft } from "../../../core/src/reminder-draft.js";
 import { buildSystemBrief } from "../../../core/src/church-systems/brief.js";
 import { cannotSee, howToConnect } from "../../../core/src/church-systems/facts.js";
@@ -371,6 +371,34 @@ describe("the service's page on another system", () => {
     const before = inZone("America/Chicago", () => page("b1", resultOf(single).brief, single.names));
     expect(before).toContain("Sunday, November 22 · 9:00 AM · Sunday Gathering");
     expect(before).toContain("Vocals · Sunday, November 22 at 9:00 AM");
+  });
+
+  it("a B1 Church role with a time of its own says it on its card; one without still says its day (issue 46)", () => {
+    const base = b1Capture(), service = base.service!;
+    const ELEVEN = { starts_at: "2026-11-22T11:00:00-06:00", ends_at: "2026-11-22T12:30:00-06:00" };
+    const NINE = { starts_at: "2026-11-22T09:00:00-06:00", ends_at: "2026-11-22T10:30:00-06:00" };
+    const timed = { ...base, service: { ...service, ends_at: ELEVEN.ends_at, times: 2 },
+      positions: base.positions.map(p => p.id === "POS-greeter" ? { ...p, time: ELEVEN } : p.id === "POS-vocals" ? { ...p, time: NINE } : p) };
+    // On the church's clock on any Mac (Tokyo's would be 2:00 AM Monday).
+    for (const zone of ["America/Chicago", "Asia/Tokyo"]) {
+      const drawn = inZone(zone, () => page("b1", resultOf(timed).brief, timed.names));
+      expect(drawn, zone).toContain("Greeter · Sunday, November 22 at 11:00 AM");
+      expect(drawn, zone).toContain("Vocals · Sunday, November 22 at 9:00 AM");
+      expect(drawn, zone).toContain("Guitar · this Sunday");
+      expect(drawn, zone).not.toMatch(/Monday|\b2:00 AM/u);
+      // The service's own line names no one time: it has two.
+      expect(drawn, zone).toContain("Sunday, November 22 · Sunday Gathering");
+      expect(drawn, zone).not.toMatch(/12:30 PM/u);
+    }
+    // Opened, the Greeter card's Why I flagged this says where its time came from (review of e0563cb6, L-a, L-e): the
+    // category B1 ticks as needed on that time, never "team" (the role's volunteer group, said on the line before).
+    const brief = resultOf(timed).brief;
+    const why = (id: string) => inZone("Asia/Tokyo", () => text(renderToStaticMarkup(React.createElement(SystemWordsContext.Provider, { value: systemWords("b1") },
+      React.createElement(Why, { finding: brief.findings.find(f => f.id === id)!, checkedAt: null, defaultOpen: true })))));
+    const greeter = why("need:POS-greeter");
+    expect(greeter).toMatch(/^ ?Why I flagged this B1 Church .*People are listed from this role's team in B1 Church/u);
+    expect(greeter).toContain("They are not ranked. The 11:00 AM service time is the only one in B1 Church that lists this role's category as needed.");
+    expect(why("need:POS-guitar")).not.toMatch(/category as needed/u);
   });
 
   it("on any Mac clock, the service's and its roles' times are the church's, and another clock is told which zone that is (0.5.4 used the Mac's on the cards)", () => {

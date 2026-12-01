@@ -94,12 +94,20 @@
     {
       "id": "POSsound",
       "team_id": "GRPworship",
-      "needed": 1
+      "needed": 1,
+      "time": {
+        "starts_at": "2026-11-22T15:00:00Z",
+        "ends_at": "2026-11-22T16:30:00Z"
+      }
     },
     {
       "id": "POSgreet",
       "team_id": "GRPwelcome",
-      "needed": 2
+      "needed": 2,
+      "time": {
+        "starts_at": "2026-11-22T15:00:00Z",
+        "ends_at": "2026-11-22T16:30:00Z"
+      }
     }
   ],
   "assignments": [

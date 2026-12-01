@@ -1,5 +1,5 @@
 // "Open in Mail" and "Open in Messages" beside "Copy draft" (owner decisions, 2026-11-15): the draft opens as a new,
-// unsent message in the person's own email app or Messages, for them to check and send. Ozzie never sends anything.
+// unsent message in the person's own email app or Messages, for them to check and send. Ozzie never sends a message for them.
 // Native code (src-tauri/src/draft_apps.rs) builds the mailto: or sms: address, so the page can't name an address or
 // another app. A mailto: address opens in the email app set on this Mac, which may not be Apple Mail: the Mac's reply
 // names the app, and that name is what's said. The words are the same ones "Copy draft" copies, with names already put

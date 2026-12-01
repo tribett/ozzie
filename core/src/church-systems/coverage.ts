@@ -174,12 +174,30 @@ export function systemCaptureToCoverage(capture: SystemCapture, rules: SystemLea
   const ends_at = service.ends_at ?? (wholeDay && Date.parse(wholeDay.starts_at) === instant(service.starts_at) ? wholeDay.ends_at : null);
   const interval: ServingInterval | null = !zonePending && ends_at !== null && Number.isFinite(instant(service.starts_at)) &&
     Number.isFinite(instant(ends_at)) ? { starts_at: service.starts_at, ends_at } : null;
-  const target = interval ? [instant(interval.starts_at), instant(interval.ends_at)] as const : null;
-  const serving = (a: SystemAssignment): ServingAssignment => ({
-    // Whether the request was sent, as sunday-capture.ts takes Planning Center's sent time; unknown where the system doesn't say.
-    assignment_id: a.id, status: STATUS[a.status], notification: a.asked === true ? "sent" : a.asked === false ? "unsent" : "unknown",
-    intervals: interval ? [{ ...interval }] : [], time_semantics: interval ? "verified" : "unverified",
-  });
+  // A role's own time (issue 46: B1 Church, the one service time whose team list names the role's category), used only
+  // when the service's own interval is known: the parser keeps it inside the service, so a check held back for its zone
+  // or a service with no end uses none. A role without one is checked against the whole service, as before.
+  const ownTime = new Map(capture.positions.flatMap(p => p.time ? [[p.id, p.time] as const] : []));
+  const intervalOf = (position: string): ServingInterval | null => {
+    const own = ownTime.get(position);
+    return interval === null ? null : own ? { starts_at: own.starts_at, ends_at: own.ends_at } : { ...interval };
+  };
+  // Each answer is placed at its own role's time, wherever it is counted: a team lead's answer counted toward another
+  // role of the team keeps the lead role's time, so it is checked, and a blockout on it said, at the time the lead
+  // serves (review of 2026-11-30, L1). Counted on `on`, another role, it is placed only when both roles' times are of
+  // one kind: both their own (a lead at 9:00 then doesn't cover a role at 11:00, as Planning Center's lead rule needs
+  // the lead's time to cover the role's), or both the whole service (as before role times). When only one of the two
+  // has a time of its own, whether the lead serves when that role does isn't known: the answer goes in with its time
+  // unverified there, so the engine says the lead couldn't be confirmed (Worth a look), never "missing" or "confirmed"
+  // (review of e0563cb6, L-c). Its own role still checks it at its time.
+  const serving = (on: string) => (a: SystemAssignment): ServingAssignment => {
+    const at = a.position_id === on || ownTime.has(a.position_id) === ownTime.has(on) ? intervalOf(a.position_id) : null;
+    return {
+      // Whether the request was sent, as sunday-capture.ts takes Planning Center's sent time; unknown where the system doesn't say.
+      assignment_id: a.id, status: STATUS[a.status], notification: a.asked === true ? "sent" : a.asked === false ? "unsent" : "unknown",
+      intervals: at ? [at] : [], time_semantics: at ? "verified" : "unverified",
+    };
+  };
 
   // Indexes, built once, so the mapping stays near-linear at the parser's caps.
   // Someone on the service with no role is treated like someone with an answer on it: never offered for a role. They
@@ -199,11 +217,13 @@ export function systemCaptureToCoverage(capture: SystemCapture, rules: SystemLea
     intervals: [{ starts_at: b.starts_at, ends_at: b.ends_at }], time_semantics: "verified",
   }));
 
-  // What is known about one person who could help, the same on every role they're offered for.
+  // What is known about one person who could help, the same on every role at the same time that they're offered for.
   const personFacts = new Map<string, Omit<CoverageCandidate, "person_id">>();
-  const factsOf = (person: string): Omit<CoverageCandidate, "person_id"> => {
-    const known = personFacts.get(person);
+  const factsOf = (person: string, at: ServingInterval | null): Omit<CoverageCandidate, "person_id"> => {
+    const key = JSON.stringify([person, at?.starts_at ?? null, at?.ends_at ?? null]);
+    const known = personFacts.get(key);
     if (known) return known;
+    const target = at ? [instant(at.starts_at), instant(at.ends_at)] as const : null;
     const theirs = blockoutsKnown ? blockoutsOf.get(person) ?? [] : null;
     const availability = theirs === null || target === null ? "unknown" as const
       : theirs.some(b => instant(b.starts_at) < target[1] && target[0] < instant(b.ends_at)) ? "unavailable" as const : "available" as const;
@@ -216,7 +236,7 @@ export function systemCaptureToCoverage(capture: SystemCapture, rules: SystemLea
       blockouts: { scope_id: blockoutScope, value: theirs },
       assignments: { scope_id: busyScope, value: busyKnown ? busyOf.get(person) ?? [] : [] },
     };
-    personFacts.set(person, facts);
+    personFacts.set(key, facts);
     return facts;
   };
 
@@ -250,14 +270,15 @@ export function systemCaptureToCoverage(capture: SystemCapture, rules: SystemLea
   const positions: CoveragePosition[] = capture.positions.map(p => {
     const own = byPosition.get(p.id) ?? [];
     const { lead, extra } = leadOf(p.team_id);
-    const assignments = [...own, ...extra.filter(a => a.position_id !== p.id)].map(serving);
+    const at = intervalOf(p.id);
+    const assignments = [...own, ...extra.filter(a => a.position_id !== p.id)].map(serving(p.id));
     // Needed minus the distinct people who said yes or haven't answered, floor 0: one person twice on a role fills one
     // place. Unknown when the number wanted, the answers read, or any one answer is unknown: no zero is inferred.
     const filling = new Set(own.filter(a => a.status === "accepted" || a.status === "unconfirmed").map(a => a.person_id)).size;
     const need = p.needed === null || !complete.has(assignmentsScope) || own.some(a => a.status === "unknown")
       ? null : Math.max(0, p.needed - filling);
     const people = p.team_id === null ? [] : [...new Set(byTeam.get(p.team_id) ?? [])].filter(person => !onService.has(person));
-    const candidates: CoverageCandidate[] = people.map(person => ({ person_id: person, ...factsOf(person) }));
+    const candidates: CoverageCandidate[] = people.map(person => ({ person_id: person, ...factsOf(person, at) }));
     // Who each of this role's assignments is, with their own blockouts, so someone who said yes (or hasn't answered) and
     // is blocked out over the service is pointed out, as on Planning Center (design §11). Only where the system has
     // blockouts (B1 Church): Breeze has none, so none is checked. Blockouts not known whole (a read cut short, the zone
@@ -269,7 +290,7 @@ export function systemCaptureToCoverage(capture: SystemCapture, rules: SystemLea
       }))
       : undefined;
     return {
-      position_id: p.id, team_id: p.team_id ?? "?", interval: interval ? { ...interval } : null,
+      position_id: p.id, team_id: p.team_id ?? "?", interval: at,
       remaining_need: { scope_id: positionsScope, value: need },
       lead, assignments: { scope_id: assignmentsScope, value: assignments }, candidates,
       ...(scheduled ? { scheduled } : {}),

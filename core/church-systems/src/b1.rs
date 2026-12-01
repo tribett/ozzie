@@ -62,8 +62,8 @@
 use crate::capture::{
     Assignment, Blockout, Busy, BusyAnswer, Date, Event, Form, Group, Id, Label, LabelKey,
     MAX_ASSIGNMENTS, MAX_BLOCKOUTS, MAX_BUSY, MAX_EVENTS, MAX_FORMS, MAX_GROUPS, MAX_NAMES,
-    MAX_POSITIONS, MAX_TEAM_MEMBERS, Name, Outcome, Position, ReadWord, Service, Status, System,
-    SystemCapture, TeamMember, Time, ZoneName,
+    MAX_POSITIONS, MAX_TEAM_MEMBERS, Name, Outcome, Position, ReadWord, RoleTime, Service, Status,
+    System, SystemCapture, TeamMember, Time, ZoneName,
 };
 use crate::http::{Auth, Endpoint, Get, Http, Origin, QueryValue, ReadError, Reply, Segment};
 use crate::keys::Key;
@@ -443,12 +443,26 @@ fn project_plan(value: &Value, plan: &Id) -> Result<Projected<PlanRecord>, ReadE
 struct PositionsRead {
     list: Vec<(Position, Option<String>)>,
     cut: bool,
+    /// Each role's category (`categoryName`), by role, for `role_times` only: it never leaves this file. A role with
+    /// none (missing, null or empty) isn't in it. `None` when the categories can't be matched against a time's team
+    /// list at all: one isn't text, one has a comma in it (see `role_times`), or the roles were cut at the cap.
+    categories: Option<BTreeMap<Id, String>>,
+}
+/// A role's `categoryName`: its text, nothing when it has none, or `Err` when it is anything but text.
+fn category(row: &Row) -> Result<Option<&str>, ()> {
+    match row.get("categoryName") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) if text.is_empty() => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text)),
+        Some(_) => Err(()),
+    }
 }
 /// `Position` (research 3.2): `id`, `planId`, `name`, `count` (the wanted number; null stays null), `groupId` (the
-/// team).
+/// team), and `categoryName` (for `role_times`: anything odd there says nothing and refuses nothing).
 fn project_positions(value: &Value, plan: &Id) -> Result<Projected<PositionsRead>, ReadError> {
     let mut list = Vec::new();
     let mut seen = BTreeSet::new();
+    let mut categories = Some(BTreeMap::new());
     for row in rows(value)? {
         let row = object(row)?;
         let id = id_field(row, "id")?;
@@ -456,15 +470,31 @@ fn project_positions(value: &Value, plan: &Id) -> Result<Projected<PositionsRead
         if !seen.insert(id.clone()) {
             return Err(BAD);
         }
+        match (category(row), categories.as_mut()) {
+            (Ok(Some(text)), Some(known)) if !text.contains(',') => {
+                known.insert(id.clone(), text.to_owned());
+            }
+            (Ok(None), _) | (_, None) => {}
+            _ => categories = None,
+        }
         let position = Position {
             id,
             team_id: optional_id(row, "groupId")?,
             needed: optional_count(row, "count")?,
+            time: None,
         };
         list.push((position, optional_text(row, "name")?.map(str::to_owned)));
     }
     let (list, cut) = capped(list, MAX_POSITIONS);
-    Ok((PositionsRead { list, cut }, cut))
+    let categories = categories.filter(|_| !cut);
+    Ok((
+        PositionsRead {
+            list,
+            cut,
+            categories,
+        },
+        cut,
+    ))
 }
 
 /// `Assignment` (research 3.2): `id`, `positionId`, `personId`, `status`, and `planId` from the join. A missing or
@@ -561,12 +591,29 @@ struct PlanTimes {
     service: Vec<Span>,
     other: Vec<Span>,
     cut: bool,
+    /// Each service-typed time's team list (`teams`), one entry for each of `service` in the same order: the position
+    /// categories it names, none for a time with no list. `None` when any time's list is something other than text.
+    teams: Option<Vec<Vec<String>>>,
+}
+/// A time's `teams` as B1's admin page writes it (`TimeEdit.tsx`): the position `categoryName`s it needs, joined by
+/// commas, nothing trimmed, empty entries dropped. `Err` when it is anything but text.
+fn team_list(row: &Row) -> Result<Vec<String>, ()> {
+    match row.get("teams") {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::String(text)) => Ok(text
+            .split(',')
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .collect()),
+        Some(_) => Err(()),
+    }
 }
 fn plan_times(value: &Value, plan: &Id) -> Result<PlanTimes, ReadError> {
     let mut times = PlanTimes {
         service: Vec::new(),
         other: Vec::new(),
         cut: false,
+        teams: Some(Vec::new()),
     };
     for row in rows(value)? {
         let row = object(row)?;
@@ -584,7 +631,13 @@ fn plan_times(value: &Value, plan: &Id) -> Result<PlanTimes, ReadError> {
             return Err(BAD);
         }
         match optional_text(row, "serviceTimeType")? {
-            None | Some("service") => times.service.push((start, end)),
+            None | Some("service") => {
+                times.service.push((start, end));
+                match (team_list(row), times.teams.as_mut()) {
+                    (Ok(list), Some(teams)) => teams.push(list),
+                    _ => times.teams = None,
+                }
+            }
             Some("rehearsal") | Some("other") => times.other.push((start, end)),
             Some(_) => {
                 times.cut = true;
@@ -594,6 +647,103 @@ fn plan_times(value: &Value, plan: &Id) -> Result<PlanTimes, ReadError> {
     }
     Ok(times)
 }
+/// The service as read from a plan's times, and the one time each position category serves at (`role_times`).
+struct TimesRead {
+    service: Option<Service>,
+    by_category: BTreeMap<String, RoleTime>,
+}
+/// Issue 46: the one service time each position category serves at, by category. B1 doesn't tie a role to a time, but
+/// each plan time lists the categories it needs (`teams`, "Needed Serving Teams" in B1's admin page), so a category
+/// named on exactly one of the plan's service-typed times serves at that time. Given only when nothing about it is in
+/// doubt:
+/// - the times were read whole and placed in the church's own zone (`whole`: not cut short, the service's day known),
+///   the service has an end, and it has more than one start time (with one, every role serves at it already);
+/// - every team list is text (`PlanTimes::teams`), and every service-typed time of the plan has one that names at
+///   least one category: a service time with nothing ticked is a plan still being set up, and the roles the other
+///   times name may serve at it too (review M1);
+/// - no entry of any list starts or ends with a space: B1's admin page writes none, so one is a category name with a
+///   comma in it, split apart (review L1);
+/// - the category is named on exactly one service-typed time of the whole plan, another day's included (a Saturday
+///   service in the same plan makes it two), and that time is on the service's day and has an end;
+/// - the category's name, in any letter case, is not part of any entry on another service-typed time of the plan (one
+///   with another start or end, another day's included): B1's own reading by part of a name could put it there too
+///   (below).
+///
+/// Names are matched whole and exactly, as B1's admin page does (`teamList.includes`). B1's server matches by part of
+/// the list's text, letter case as written (plain `indexOf` on the comma-joined `teams`: ChurchApps/Api
+/// `AssignmentWorkflowHelper.ts` ~142 `t.teams.indexOf(position.categoryName) > -1`, and `ServingFeedHelper.ts` ~40 for
+/// the volunteer calendar), which takes "Tech" for "Technical". So a category whose name appears inside an entry of
+/// another service time (an entry other than itself, such as "Technical" for "Tech", or "Worship Technical" for
+/// "Worship") is one B1 itself may place at that time too, and gets no time of its own. Ozzie compares in lower case,
+/// stricter than B1 on purpose: "Media" with "Multimedia" on another time gets no time, although B1 itself would not
+/// place it there. The other way round needs no rule of its own: "Technical" on one time with "Tech" on another leaves
+/// "Technical" its time (B1 never reads "Technical" inside "Tech"), and "Tech" none, by this rule. Every entry counts,
+/// whether or not a role of the plan has that category.
+///
+/// A category with a comma in its name can't be split out of the list and its parts could pass for another category,
+/// so the caller gives no role a time when any role's category has one (`PositionsRead::categories`); without commas,
+/// a name inside the list's text is always inside one of its entries.
+fn role_times(
+    times: &PlanTimes,
+    service: Option<&Service>,
+    whole: bool,
+    zone: Option<(&ZoneName, &dyn ZoneOffsets)>,
+) -> BTreeMap<String, RoleTime> {
+    let mut out = BTreeMap::new();
+    let (Some(service), Some((zone, zones)), Some(teams)) = (service, zone, times.teams.as_ref())
+    else {
+        return out;
+    };
+    let Some(day) = service.day else {
+        return out;
+    };
+    if !whole || service.ends_at.is_none() || service.times.is_none_or(|n| n < 2) {
+        return out;
+    }
+    if teams
+        .iter()
+        .any(|list| list.is_empty() || list.iter().any(|name| name.trim() != name))
+    {
+        return out;
+    }
+    // Each category's distinct service times, as (start, end in milliseconds or none).
+    let mut named: BTreeMap<&str, BTreeSet<(i64, Option<i64>)>> = BTreeMap::new();
+    for ((start, end), list) in times.service.iter().zip(teams) {
+        for name in list {
+            named
+                .entry(name.as_str())
+                .or_default()
+                .insert((start.unix_millis(), end.as_ref().map(Time::unix_millis)));
+        }
+    }
+    for (name, spans) in named {
+        let mut spans = spans.into_iter();
+        let (Some((start, Some(end))), None) = (spans.next(), spans.next()) else {
+            continue;
+        };
+        // B1's reading by part of a name: inside an entry of any other service time, this category may serve there
+        // too. In any letter case, stricter than B1 (which minds case) on purpose.
+        let part = name.to_lowercase();
+        let elsewhere = times.service.iter().zip(teams).any(|((s, e), list)| {
+            (s.unix_millis(), e.as_ref().map(Time::unix_millis)) != (start, Some(end))
+                && list
+                    .iter()
+                    .any(|entry| entry.to_lowercase().contains(&part))
+        });
+        if elsewhere {
+            continue;
+        }
+        let (Some(starts_at), Some(ends_at)) =
+            (Time::from_unix_millis(start), Time::from_unix_millis(end))
+        else {
+            continue;
+        };
+        if zones.local_day(zone, &starts_at) == Some(day) {
+            out.insert(name.to_owned(), RoleTime { starts_at, ends_at });
+        }
+    }
+    out
+}
 /// The service from a plan's times: its service-typed times (`plan_times`), zoned or not. A plan with no
 /// service-typed time falls back to every time, and the read is `truncated`.
 fn project_times(
@@ -601,7 +751,7 @@ fn project_times(
     plan: &Id,
     day: Date,
     zone: Option<(&ZoneName, &dyn ZoneOffsets)>,
-) -> Result<Projected<Option<Service>>, ReadError> {
+) -> Result<Projected<TimesRead>, ReadError> {
     let times = plan_times(value, plan)?;
     let (spans, fallback) = if times.service.is_empty() {
         let all: Vec<Span> = times.other.to_vec();
@@ -614,7 +764,15 @@ fn project_times(
         Some(zone) => project_service_zoned(&spans, plan, day, zone),
         None => project_service(&spans, plan, day),
     };
-    Ok((service, cut || fallback || times.cut))
+    let cut = cut || fallback || times.cut;
+    let by_category = role_times(&times, service.as_ref(), !cut, zone);
+    Ok((
+        TimesRead {
+            service,
+            by_category,
+        },
+        cut,
+    ))
 }
 fn service_of(plan: &Id, day: Option<Date>, spans: &[Span]) -> Option<Service> {
     let starts_at = spans
@@ -1345,20 +1503,23 @@ pub(crate) fn check_with(
         capture.church.time_zone = None;
     }
     let mut ambiguous = false;
-    let service = match &plan_record {
-        Some(record) => run
-            .read(TIMES, get(Read::Times(plan.clone())), &gated, |v| {
-                let read = project_times(v, plan, record.day, zone);
-                read.map(|(service, cut)| {
-                    ambiguous = cut;
-                    (service, cut || shifted)
-                })
+    let times_read = match &plan_record {
+        Some(record) => run.read(TIMES, get(Read::Times(plan.clone())), &gated, |v| {
+            let read = project_times(v, plan, record.day, zone);
+            read.map(|(times, cut)| {
+                ambiguous = cut;
+                (times, cut || shifted)
             })
-            .flatten(),
+        }),
         None => {
             run.skip(TIMES);
             None
         }
+    };
+    // Each position category's own service time (`role_times`); empty unless everything about it is certain.
+    let (service, by_category) = match times_read {
+        Some(read) => (read.service, read.by_category),
+        None => (None, BTreeMap::new()),
     };
     let people: BTreeSet<Id> = assignments
         .iter()
@@ -1414,10 +1575,16 @@ pub(crate) fn check_with(
 
     // What was read, into the capture.
     if let Some(positions) = positions {
-        for (position, name) in positions.list {
+        let categories = positions.categories.unwrap_or_default();
+        for (mut position, name) in positions.list {
             if let Some(name) = name {
                 capture.label(LabelKey::Position(position.id.clone()), &name);
             }
+            // The role's own time, when its category serves at exactly one of the plan's service times (issue 46).
+            position.time = categories
+                .get(&position.id)
+                .and_then(|category| by_category.get(category))
+                .cloned();
             capture.positions.push(position);
         }
     }

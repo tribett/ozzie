@@ -106,7 +106,14 @@ export interface SystemService { id: string; day: string | null; starts_at: stri
 export const rolesShareOneTime = (service: SystemService): boolean => (service.times ?? 1) <= 1;
 /** Something else a person is scheduled for around the service, such as another plan the same day, and their answer. */
 export interface SystemBusy { person_id: string; starts_at: string; ends_at: string; answer: BusyAnswer }
-export interface SystemPosition { id: string; team_id: string | null; needed: number | null }
+/**
+ * `time`: the role's own time within the service, when the system says it (B1 Church: the one service time of the plan
+ * whose team list names the role's category, b1.rs `role_times`; issue 46). Absent when every role serves at the
+ * service's one time, when the role's own time isn't known (it is then checked against the whole service and said by
+ * its day), and in a check kept before this was recorded. Only in a service with several start times and an end, and
+ * inside it.
+ */
+export interface SystemPosition { id: string; team_id: string | null; needed: number | null; time?: { starts_at: string; ends_at: string } }
 /** `asked`: whether the person was sent the request; null when the system doesn't say. */
 export interface SystemAssignment { id: string; position_id: string; person_id: string; status: AssignmentStatus; asked: boolean | null }
 export interface SystemTeamMember { team_id: string; person_id: string }
@@ -303,8 +310,18 @@ function parse(value: unknown): SystemCapture {
   const on_service = list(v["on_service"], MAX.on_service, id);
   unique(on_service);
   const positions = list(v["positions"], MAX.positions, x => {
-    const p = object(x, ["id", "team_id", "needed"]);
-    return { id: id(p["id"]), team_id: optionalId(p["team_id"]), needed: count(p["needed"]) };
+    // `time` is left out for a role with no time of its own, and in a check kept before it was recorded.
+    const timed = plain(x) && Object.hasOwn(x, "time");
+    const p = object(x, ["id", "team_id", "needed", ...(timed ? ["time"] : [])]);
+    const position: SystemPosition = { id: id(p["id"]), team_id: optionalId(p["team_id"]), needed: count(p["needed"]) };
+    if (!timed) return position;
+    const t = object(p["time"], ["starts_at", "ends_at"]);
+    const own = { starts_at: time(t["starts_at"]), ends_at: time(t["ends_at"]) };
+    ordered(own.starts_at, own.ends_at);
+    // Only a service with several start times and an end has roles with a time of their own, and only inside it.
+    if (!service || service.ends_at === null || (service.times ?? 1) <= 1 ||
+      instant(own.starts_at) < instant(service.starts_at) || instant(own.ends_at) > instant(service.ends_at)) return refuse("time");
+    return { ...position, time: own };
   });
   unique(positions.map(p => p.id));
   const positionIds = new Set(positions.map(p => p.id));

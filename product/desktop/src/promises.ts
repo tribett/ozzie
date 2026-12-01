@@ -21,7 +21,7 @@ const BOTH = {
   },
   readsShort: { A: "Reads only.", B: "Changes only what you confirm." },
   sends: {
-    A: "It never sends anything for you. You send every note yourself.",
+    A: "It never sends a message for you. You send every note yourself.",
     B: "It never sends a message for you. You send every note yourself.",
   },
   // Exactly true: Ozzie replaces the names it reads; a name a person types into a question itself isn't caught (NM4).
