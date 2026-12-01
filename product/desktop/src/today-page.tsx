@@ -28,7 +28,7 @@ import type { CalendarRead } from "../../../core/src/calendar/events.js";
 import { CalendarGroup } from "./calendar-today.js";
 import { AskedNote, CHECK_CONNECTION, CHECKING_LINE, HeadStatus, STUCK_LINE, type AskedLine } from "./sunday-page.js";
 import { useDay, type DayWords } from "./day-words.js";
-import { DayName, dayName, eyeLine, OPEN_SERVICES, pageRef, SERVICES } from "./day-phrases.js";
+import { CHOOSE_PLAN, DayName, dayName, eyeLine, OPEN_SERVICES, pageRef, SERVICES } from "./day-phrases.js";
 import { SERVICES_PAGE } from "../../../core/src/service-day.js";
 import { promise } from "./promises.js";
 import { systemWords, useSystemWords, type SystemWords } from "./church-system.js";
@@ -132,6 +132,7 @@ function itemTitle(item: TodayItem, now: string, d: DayWords, w: SystemWords = s
     case "sunday": return many ? `Your services have ${sundayCountText(s.decisions)}.` : `${DayName(d)} has ${sundayCountText(s.decisions)}.`;
     case "sunday-unchecked": return d.question;
     case "connect": return w.unchosen ? `Choose what your church uses to see ${yourService(d)}` : w.system === "genesis" ? "Connect Genesis to see what it shares" : connectTitle(d, w.name);
+    case "choose-plan": return CHOOSE_PLAN;
     case "noticed": return noticedTitle(s.item, now, d);
     case "watching": return jobTitle(s.responsibility);
     // Genesis has no service to keep an eye on: its own reads are what runs (review of e9cbd97d, H1).
@@ -152,7 +153,9 @@ export const START_BODY = "Ozzie can only check Planning Center while it is runn
 
 export function TodayPage({ brief, onSunday, names = NO_NAMES, sundayDecisions = NO_DECISIONS, operations = null, watch = null, now: nowProp, zone: zoneProp, store = browserStore,
   feedback = null, example = false, church = null, calendar = null, regular = null, notConnected = null, asked = NO_ASKED, onSundayCard,
-  startQuestion = null, finish = null, moment = null, waiting = null, checking = false, stuck = null, services = 1, serviceLess = null }: {
+  startQuestion = null, finish = null, moment = null, waiting = null, checking = false, stuck = null, services = 1, serviceLess = null, choosePlan = null }: {
+  /** Ozzie can't tell which of a day's B1 plans is the watched service: its sentence, and the way to Settings where the person chooses. */
+  choosePlan?: { line: string; onSettings: () => void } | null;
   /**
    * A church whose system shares no volunteer schedules (Genesis, round 5): no service card, no unchecked service and no
    * spoken briefing of one; this shows what the system does share in their place.
@@ -271,9 +274,9 @@ export function TodayPage({ brief, onSunday, names = NO_NAMES, sundayDecisions =
   }, [decided, operations, brief?.time_zone, zone, words, teamServices, also]);
   const toCard = onSundayCard ?? (() => onSunday());
   const items = useMemo(() => todayItems({
-    now, sunday, watch: watch?.view ?? null, firstSeen, regular, notConnected: Boolean(notConnected) && !example, noService: Boolean(serviceLess) && !notConnected,
+    now, sunday, watch: watch?.view ?? null, firstSeen, regular, notConnected: Boolean(notConnected) && !example, noService: Boolean(serviceLess) && !notConnected, choosePlan: example ? null : choosePlan?.line ?? null,
     attention: example && report.ok ? { findings: report.findings, messages: report.sources.filter(isMessage), evaluated_at: report.evaluated_at, zone: tz } : null,
-  }), [now, sunday, watch?.view, firstSeen, report, example, regular, notConnected, Boolean(serviceLess)]);
+  }), [now, sunday, watch?.view, firstSeen, report, example, regular, notConnected, Boolean(serviceLess), choosePlan?.line]);
   const grouped = groupToday(items, setAside, now);
 
   // Ages for items without a time of their own start when they are first on Today on this Mac.
@@ -374,6 +377,12 @@ export function TodayPage({ brief, onSunday, names = NO_NAMES, sundayDecisions =
           <button type="button" className="btn btn-primary btn-sm" aria-describedby={titleId} onClick={notConnected.onConnect}>{w.connect}</button>
           <button type="button" className="btn btn-secondary btn-sm" onClick={notConnected.onExample}>See an example church first</button>
         </div>
+      </article>;
+      case "choose-plan": return <article key={item.id} className="find" aria-labelledby={titleId}>
+        <div className="find-top"><span className="badge b-attn"><Icon name="flag" small />Needs a decision</span><span className="find-where">{w.name}</span></div>
+        <h3 id={titleId} className="find-title">{CHOOSE_PLAN}</h3>
+        <p className="find-body">{s.line}</p>
+        {choosePlan && <div className="find-next"><button type="button" className="btn btn-secondary btn-sm" aria-describedby={titleId} onClick={choosePlan.onSettings}>Open Settings</button></div>}
       </article>;
       case "noticed": return watch && <NoticedCard key={item.id} item={s.item} view={watch.view} names={names} now={now} onOpen={open} titleId={titleId} age={age}
         prepared={item.state === "prepared"} sundayReady={sundayReady}>{later}</NoticedCard>;

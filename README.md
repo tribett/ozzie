@@ -12,7 +12,7 @@ It can draft a note for you to send yourself. People decide, and people go.
 **Watch the 4-minute demo:** <https://youtu.be/LO74aGRZjwA> (also on [ozzie.church](https://ozzie.church)).
 A signed, notarized build for Mac is at [ozzie.church/download](https://ozzie.church/download).
 
-**Status:** early build from the AI for Church Hackathon 2026. It runs on
+**Status:** an early build, first released in November 2026. It runs on
 macOS on Apple Silicon. Builds you make from this repository are not signed or
 notarized. Expect rough edges.
 

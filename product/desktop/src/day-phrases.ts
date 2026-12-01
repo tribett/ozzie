@@ -65,3 +65,6 @@ export function procedurePurpose(purpose: string, d: DayWords): string {
   const bare = d.kind === "weekday" || d.kind === "weekend" ? d.thisOne : `at ${d.thisOne}`;
   return purpose.replace(/(\b(?:about|before|after|for|on|until) )?\bthis Sunday\b/gu, (_m, after: string | undefined) => after ? `${after}${d.thisOne}` : bare);
 }
+
+/** Today's card and Finish setting up's item for a day whose B1 Church plans Ozzie can't tell apart (system-setup.ts `unclearDay`). */
+export const CHOOSE_PLAN = "Choose which plan Ozzie watches";

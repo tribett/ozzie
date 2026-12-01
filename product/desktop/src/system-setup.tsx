@@ -229,9 +229,18 @@ export function soonest(choices: readonly ServiceChoice[], today: string): Servi
  * week's own (often its date), so the plan waited for is never called by it; and B1 may list plans of other services,
  * so the line says what Ozzie found, never that nothing is listed.
  */
-export const waitingForNext = (system: OtherSystem, serviceName: string | null, systemName: string): string => system === "b1"
-  ? "Ozzie hasn't found the next plan for this service in B1 Church yet. It looks again each time it checks."
+export const waitingForNext = (system: OtherSystem, serviceName: string | null, systemName: string, unclear: string | null = null): string => system === "b1"
+  ? unclear ? unclearLine(unclear)
+    : "Ozzie hasn't found the next plan for this service in B1 Church yet. It looks again each time it checks."
   : `No upcoming ${serviceName ? `${serviceName} ` : ""}event is listed in ${systemName} yet. Ozzie looks again each time it checks.`;
+/**
+ * Said where waiting would never end by itself (`unclearDay`): B1 Church lists several plans that day and none can be
+ * told to be this service, so the person chooses. Settings' own words: "Which service Ozzie watches", "Choose a
+ * different one" (system-settings.tsx). The list there names each plan by its day and B1's own name for it, and B1
+ * names a new plan by its date, so two plans of one day read alike until one is renamed in B1: the line says so.
+ */
+export const unclearLine = (day: string): string =>
+  `B1 Church lists more than one plan on ${longDate(day)}, and Ozzie can't tell which one is this service. In Settings, under Which service Ozzie watches, press Choose a different one, then Watch this one beside your service's plan. If the plans look the same there, give your service's plan its own name in B1 Church first.`;
 /** The weekday of a `YYYY-MM-DD` day, 0 for Sunday; null for anything else. */
 const weekday = (day: string | null): number | null => {
   const at = day ? Date.parse(`${day}T00:00:00Z`) : NaN;
@@ -248,28 +257,46 @@ export interface WatchedService { name: string | null; day: string | null; kind:
  *   they are on (a Christmas Eve plan of the Sunday type is that service's next one).
  * - It says only its ministry (a plan with no type): a ministry may hold several services, so only that ministry's
  *   plans with the watched plan's name or on its weekday. A Wednesday plan is never taken for the Sunday one, and a
- *   day with plans of several plan types and none with the watched name is where Ozzie stops and waits.
+ *   day whose plans can't be told apart is where Ozzie stops and asks the person to choose (`inMinistry`, `unclearDay`).
  * - Neither is known (Breeze; a watched plan B1 no longer has; an answer that couldn't be read): the ones with the
  *   watched service's own name. With no name kept either, Breeze's events are all taken, as before; for B1 Church
  *   nothing is, and Ozzie waits rather than move on to a plan it can't tell is the same service.
  */
-export function sameService(choices: readonly ServiceChoice[], watched: WatchedService, system: OtherSystem = "breeze"): ServiceChoice[] {
+export function sameService(choices: readonly ServiceChoice[], watched: WatchedService, system: OtherSystem = "breeze", today: string | null = null): ServiceChoice[] {
   const later = choices.filter(x => !watched.day || x.day > watched.day);
   if (watched.kind) return later.filter(x => x.kind === watched.kind);
-  const on = weekday(watched.day);
-  if (watched.ministry) {
-    const pool = later.filter(x => x.ministry === watched.ministry && ((watched.name !== null && x.name === watched.name) || (on !== null && weekday(x.day) === on)));
-    // A day on which the ministry has plans of more than one plan type, none with the watched name (the church took up
-    // plan types after this plan was chosen): which of them is this service can't be told, so Ozzie waits there and
-    // never moves past that day to a later one (issue 55).
-    const unclear = [...new Set(pool.map(x => x.day))].sort().find(day => {
-      const that = pool.filter(x => x.day === day);
-      return !that.some(x => watched.name !== null && x.name === watched.name) && new Set(that.map(x => x.kind ?? "")).size > 1;
-    });
-    return unclear ? pool.filter(x => x.day < unclear) : pool;
-  }
+  if (watched.ministry) return inMinistry(later, watched, today).pool;
   if (!watched.name) return system === "b1" ? [] : later;
   return later.filter(x => x.name === watched.name);
+}
+/**
+ * The day Ozzie stops at for a watched B1 plan with no plan type (`sameService`, the ministry case): the first day,
+ * on or after `today`, on which its ministry has plans of more than one plan type, none with the watched name and no
+ * single plan without a type. Which of them is this service can't be told, so the person is asked to choose
+ * (`unclearLine`); null when there is no such day, and for every other case.
+ */
+export function unclearDay(choices: readonly ServiceChoice[], watched: WatchedService, today: string | null = null): string | null {
+  if (watched.kind || !watched.ministry) return null;
+  return inMinistry(choices.filter(x => !watched.day || x.day > watched.day), watched, today).unclear;
+}
+/**
+ * The ministry case of `sameService`. A day already past (`today`; the list still holds yesterday's plans) is left
+ * out, so it can't hold up the days after it. On a day with plans of several plan types and none with the watched
+ * name, the one plan with no type, if there is exactly one, is the watched plan's own series (the watched plan has
+ * none either); otherwise that day is unclear, and it and every later day are left out so Ozzie never skips past it.
+ */
+function inMinistry(later: readonly ServiceChoice[], watched: WatchedService, today: string | null): { pool: ServiceChoice[]; unclear: string | null } {
+  const on = weekday(watched.day);
+  let pool = later.filter(x => (!today || x.day >= today) && x.ministry === watched.ministry
+    && ((watched.name !== null && x.name === watched.name) || (on !== null && weekday(x.day) === on)));
+  for (const day of [...new Set(pool.map(x => x.day))].sort()) {
+    const that = pool.filter(x => x.day === day);
+    if (that.some(x => watched.name !== null && x.name === watched.name) || new Set(that.map(x => x.kind ?? "")).size <= 1) continue;
+    const untyped = that.filter(x => !x.kind);
+    if (untyped.length !== 1) return { pool: pool.filter(x => x.day < day), unclear: day };
+    pool = pool.filter(x => x.day !== day || x === untyped[0]);
+  }
+  return { pool, unclear: null };
 }
 /**
  * The next one of the watched service among `same` (`sameService`): on the soonest day on or after `today`. Two of

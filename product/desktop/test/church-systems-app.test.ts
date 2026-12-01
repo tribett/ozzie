@@ -554,6 +554,34 @@ describe("a Mac set up on B1 Church, opened again", () => {
     expect(native.calls.filter(([c]) => c === "church_system_check").map(([, a]) => a.serviceId)).toEqual(["PLA0000dec06"]);
   }, 60_000);
 
+  it("where B1 Church lists several plans Ozzie can't tell apart, it asks the person to choose, and doesn't say \"yet\" (review of 47ec6528)", async () => {
+    kept.set("ozzie.church-system.v1", JSON.stringify({ main: "b1", genesis: null, connection: { system: "b1", church_id: "CHU0000cedar", church_name: "Cedar Hollow Fellowship",
+      address: "cedarhollow", service_id: "PLA0000nov22", service_day: "2026-11-22", service_name: "Nov 22, 2026", zone: "America/Chicago", result_seen: true } }));
+    vi.setSystemTime(new Date("2026-11-24T15:05:00Z"));
+    // The watched plan has no plan type, only its ministry; next Sunday that ministry has a kids plan and a Sunday plan.
+    native.choices = { outcome: "ok", watched_ministry: "MINworship", choices: [
+      { id: "PLA0000kid29", day: "2026-11-29", name: "Nov 29, 2026", shared: true, kind: "TYPkids", ministry: "MINworship" },
+      { id: "PLA0000sun29", day: "2026-11-29", name: "Nov 29, 2026", shared: true, kind: "TYPsunday", ministry: "MINworship" }] };
+    const app = await launch();
+    // The next plan exists and has to be chosen: the item says so, never that Ozzie is waiting for one to be made.
+    await app.waitFor("Choose which plan Ozzie watches");
+    await app.press("Choose which plan Ozzie watches");
+    expect(dom.seen()).toContain("B1 Church lists more than one plan on Sunday, November 29, and Ozzie can't tell which one is this service. In Settings, under Which service Ozzie watches, press Choose a different one, then Watch this one beside your service's plan. If the plans look the same there, give your service's plan its own name in B1 Church first.");
+    expect(dom.seen()).not.toContain("adds the next plan for this service");
+    expect(dom.seen()).not.toContain("Ozzie is waiting for the next plan");
+    // Today asks too, on a card of its own with the way to Settings: the Finish setting up list may be hidden, a check
+    // of last week's plan is still on screen, and this never ends by itself (review of 2f40ed45).
+    expect(dom.seen()).toContain("Open Settings");
+    await app.press("Hide this list");
+    expect(dom.seen()).toContain("Choose which plan Ozzie watches");
+    expect(dom.seen()).toContain("B1 Church lists more than one plan on Sunday, November 29");
+    await app.press("Open Settings");
+    expect(dom.seen()).toContain("Which service Ozzie watches");
+    expect(dom.seen()).toContain("Choose a different one");
+    const saved = JSON.parse(storage.getItem("ozzie.church-system.v1")!) as { connection: { service_id: string } };
+    expect(saved.connection.service_id).toBe("PLA0000nov22");
+  }, 60_000);
+
   it("waiting for B1 Church's next plan, Ozzie never calls it by last week's name or says nothing is listed", async () => {
     seed("b1");
     vi.setSystemTime(new Date("2026-11-24T15:05:00Z"));

@@ -107,7 +107,7 @@ import { buildSystemBrief } from "../../../core/src/church-systems/brief.js";
 import { kidsChoices, kidsMarked } from "../../../core/src/church-systems/kids.js";
 import { placeholderScope } from "../../../core/src/church-systems/placeholders.js";
 import { GenesisFirstRun, GenesisPage, GenesisSettings, GenesisToday, GenesisWatch, genesisAnswer, genesisExample, genesisQuestions, useGenesisChurch } from "./genesis-church.js";
-import { choiceLine, ChooseSystem, listedToday, nextOf, sameService, waitingForNext, SystemFirstRun, systemFirstRunAt, type SystemResultView } from "./system-setup.js";
+import { choiceLine, ChooseSystem, listedToday, nextOf, sameService, unclearDay, unclearLine, waitingForNext, SystemFirstRun, systemFirstRunAt, type SystemResultView } from "./system-setup.js";
 import { GenesisAlsoRead, OtherSystems, SystemFactsList, SystemSettings } from "./system-settings.js";
 import { ListsSystemName, ListsTeamServices } from "./church-notes.js";
 import { refusalLine, SystemNotices } from "./system-pages.js";
@@ -1048,6 +1048,8 @@ export function App() {
   // can't hold it yet: its ledger takes only asks, jobs and checks (native ledger_admit), so this is said here (review L12).
   // A church on another system whose service has passed with no next one of it listed yet (Today says so).
   const [systemWaiting, setSystemWaiting] = useState<string | null>(null);
+  /** The day Ozzie can't tell which B1 plan is this service's (system-setup.ts `unclearDay`); null while it simply waits. */
+  const [systemUnclear, setSystemUnclear] = useState<string | null>(null);
   const forgetMovedLine = () => { setMovedLine(null); try { localStorage.removeItem(MOVED_ON); } catch { /* per-device convenience only */ } };
   const [movedLine, setMovedLine] = useState<{ line: string; at: number } | null>(() => {
     try {
@@ -1195,7 +1197,8 @@ export function App() {
   // A church on another system: no service to choose here (first run chose it) and none of Planning Center's extras; it
   // waits for its system's next service as Planning Center's waits for the next plan.
   const finishFacts = offPc ? { ...pcFinishFacts, service: { deferred: false, watching: true }, kids: { looking: false, answered: false },
-    plan: { waiting: Boolean(onSystem && systemWaiting), found: false, service: onSystem && sys.connection?.system !== "b1" ? sys.connection?.service_name ?? null : null }, more: { offered: false, done: false } } : pcFinishFacts;
+    plan: { waiting: Boolean(onSystem && systemWaiting), found: false, service: onSystem && sys.connection?.system !== "b1" ? sys.connection?.service_name ?? null : null,
+      unclear: onSystem && systemWaiting && systemUnclear ? unclearLine(systemUnclear) : null }, more: { offered: false, done: false } } : pcFinishFacts;
 
   // What Check my setup knows from the page (native's setup_check adds its own when it is built). The report never holds
   // the church, plan titles or people: their words are passed as `never`.
@@ -1459,12 +1462,22 @@ export function App() {
       // The next one of the same service (B1 Church: by the plan type B1 gives the watched plan; otherwise by the name
       // the system gives it, as Planning Center keeps the service type), never another kind of plan or event (final
       // review M2). With none listed yet, Ozzie waits and says so.
-      const same = sameService(r.choices, { name: c.service_name, day: c.service_day, kind: r.watched_kind ?? null, ministry: r.watched_ministry ?? null }, c.system);
       // B1 Church lists a plan a day early far ahead of UTC: the list is compared as listedToday says (system-setup.ts).
-      const first = r.outcome === "ok" ? nextOf(same, c.service_name, listedToday(c.system)) : null;
+      const watched = { name: c.service_name, day: c.service_day, kind: r.watched_kind ?? null, ministry: r.watched_ministry ?? null }, today = listedToday(c.system);
+      const same = sameService(r.choices, watched, c.system, today);
+      const first = r.outcome === "ok" ? nextOf(same, c.service_name, today) : null;
       if (r.outcome === "ok" && !first) {
-        setSystemWaiting(waitingForNext(c.system, c.service_name, systemWords(c.system).name));
-      } else setSystemWaiting(null);
+        // Waiting that would never end by itself (several plans that day, none known to be this service) says so and
+        // asks the person to choose, never "yet" (review of 47ec6528).
+        // Said only of the church still watched: a read in flight across a disconnect or a switch never puts the old
+        // church's line back (review of 2f40ed45).
+        const now = churchSystem.get().connection;
+        if (now && now.church_id === c.church_id && now.system === c.system && now.service_id === c.service_id) {
+          const unclear = unclearDay(r.choices, watched, today);
+          setSystemWaiting(waitingForNext(c.system, c.service_name, systemWords(c.system).name, unclear));
+          setSystemUnclear(unclear);
+        }
+      } else { setSystemWaiting(null); setSystemUnclear(null); }
       // Moved on only while the same church and service are still watched (a switch may have come meanwhile).
       const still = churchSystem.get().connection;
       // Built from what is kept now, so a zone or name confirmed while the list was read stays (review L1).
@@ -1474,7 +1487,7 @@ export function App() {
         try { localStorage.setItem(MOVED_ON, JSON.stringify(moved)); } catch { /* per-device convenience only */ }
         setMovedLine(moved);
       }
-    } else setSystemWaiting(null);
+    } else { setSystemWaiting(null); setSystemUnclear(null); }
     // The service the connection names now: moved on, or chosen by the person while the list was read.
     const kept = churchSystem.get();
     const next = isOtherSystem(kept.main) ? kept.connection : null;
@@ -1526,6 +1539,8 @@ export function App() {
     // Open visitor cards end, as the question said (final review L1), and so does the last "Moved on to …" line.
     if (openCards > 0) discardCards();
     forgetMovedLine();
+    // Nothing is waited for on a system this Mac has let go: the line would point at a Settings section that is gone.
+    setSystemWaiting(null); setSystemUnclear(null);
     sys.forgetCheck();
     sys.setState({ main: to, connection: null, genesis: from.genesis });
     setSetupKey(k => k + 1); setSetup("first");
@@ -2009,6 +2024,8 @@ export function App() {
           // Jobs read Planning Center, B1 Church and Breeze checks: on Genesis none runs (each waits; Keeping watch says so).
           watch={fictional || (offPc && !onSystem) ? null : { view: watch, now, onAutomatic: () => setPage("automatic"), onOpen: setPage, runner }} feedback={feedback} example={fictional} now={now}
           // Genesis: its own connection decides, never Planning Center's (review of e9cbd97d, H1).
+          choosePlan={onSystem && systemConnected && systemWaiting && systemUnclear && !fictional
+            ? { line: unclearLine(systemUnclear), onSettings: () => { goTo("connection"); setSettingsAt("pco-title"); } } : null}
           notConnected={onGenesis ? (!sys.state.genesis && !fictional ? { onConnect: () => openSetup("first"), onExample: showExample } : null)
             : onSystem ? (!systemConnected && !fictional ? { onConnect: () => openSetup("first"), onExample: showExample } : null)
             : !stillConnected && !fictional && !checkingSaved && !checkStuck ? { onConnect: () => openSetup(nothingChosen ? "first" : "browser"), onExample: showExample } : null}
@@ -2089,7 +2106,7 @@ export function App() {
         {page === "connection" && <ConnectionPage
           system={onSystem && sys.connection ? <SystemSettings connection={sys.connection} onConnection={next => { sys.setState({ ...sys.state, connection: next });
             if (next.service_id !== sys.connection?.service_id || next.zone !== sys.connection?.zone) void sys.check(next); }}
-            onForget={() => { void forgetSystemChecks(); sys.forgetCheck(); forgetMovedLine(); runner.forgetAllWriteups();
+            onForget={() => { void forgetSystemChecks(); sys.forgetCheck(); forgetMovedLine(); setSystemWaiting(null); setSystemUnclear(null); runner.forgetAllWriteups();
               // Disconnect forgets the church: its name goes from what jobs keep on this Mac too (runner.forgetChurch).
               if (sys.connection) runner.forgetChurch(`${sys.connection.system}:${sys.connection.church_id}`);
               sys.setState({ ...sys.state, connection: null }); }} onConnect={() => openSetup("first")}

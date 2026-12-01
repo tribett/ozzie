@@ -691,7 +691,10 @@ fn a_time_must_be_an_instant_and_end_after_it_starts() {
 #[test]
 fn the_service_says_how_many_start_times_the_plan_has() {
     for (times, expected) in [
-        (json!([{"id": "TIMone", "startTime": "2026-11-22T15:00:00.000Z", "endTime": "2026-11-22T16:15:00.000Z"}]), 1),
+        (
+            json!([{"id": "TIMone", "startTime": "2026-11-22T15:00:00.000Z", "endTime": "2026-11-22T16:15:00.000Z"}]),
+            1,
+        ),
         (
             json!([
                 {"id": "TIMfirst", "startTime": "2026-11-22T15:00:00.000Z", "endTime": "2026-11-22T16:15:00.000Z"},
@@ -1205,19 +1208,29 @@ fn plans_lists_upcoming_plans_after_proving_the_key() {
     let kinds: Vec<(Option<&str>, Option<&str>)> = list
         .choices
         .iter()
-        .map(|c| (c.kind.as_ref().map(Id::as_str), c.ministry.as_ref().map(Id::as_str)))
+        .map(|c| {
+            (
+                c.kind.as_ref().map(Id::as_str),
+                c.ministry.as_ref().map(Id::as_str),
+            )
+        })
         .collect();
     assert_eq!(
         kinds,
-        vec![(Some("TYPsunday"), Some("MINfict")), (None, Some("MINfict"))]
+        vec![
+            (Some("TYPsunday"), Some("MINfict")),
+            (None, Some("MINfict"))
+        ]
     );
     assert_eq!(fake.paths().len(), 3);
     // A watched plan that is listed is asked about once; one B1 no longer has, or whose kind isn't an id, says nothing.
     let (fake, clock) = setup();
     fake.set(
         "/doing/plans/ids?ids=PLAfict01%2CPLAlate",
-        ok(json!([{"id": "PLAfict01", "prepared": false, "planTypeId": 7, "ministryId": "MINfict"},
-                  {"id": "PLAlate", "prepared": false}])),
+        ok(
+            json!([{"id": "PLAfict01", "prepared": false, "planTypeId": 7, "ministryId": "MINfict"},
+                  {"id": "PLAlate", "prepared": false}]),
+        ),
     );
     let listed = id(PLAN_ID);
     let list = plans_after(&fake, &*clock, &key(), &id(CHURCH_ID), Some(&listed)).unwrap();
@@ -1229,8 +1242,10 @@ fn plans_lists_upcoming_plans_after_proving_the_key() {
     let (fake, clock) = setup();
     fake.set(
         "/doing/plans/ids?ids=PLAfict01%2CPLAlate%2CPLAgone",
-        ok(json!([{"id": "PLAfict01", "prepared": false, "planTypeId": "TYPsunday"},
-                  {"id": "PLAlate", "prepared": false, "planTypeId": "TYPsunday"}])),
+        ok(
+            json!([{"id": "PLAfict01", "prepared": false, "planTypeId": "TYPsunday"},
+                  {"id": "PLAlate", "prepared": false, "planTypeId": "TYPsunday"}]),
+        ),
     );
     let gone = id("PLAgone");
     let list = plans_after(&fake, &*clock, &key(), &id(CHURCH_ID), Some(&gone)).unwrap();

@@ -354,8 +354,10 @@ export class HarnessTools {
   }
   get data(): HarnessData { return this.#data; }
   /** The app's newest check (after its own refresh, or a person opening another Sunday). */
-  // A new check may give a role a volunteer group: what was remembered of roles with none is of the old one (review L-A).
-  update(data: HarnessData): void { this.#data = data; this.#noGroup.clear(); }
+  // What was remembered of roles with no volunteer group (#noGroup) is kept: its keys hold the source and the check's
+  // time, so a new check never matches an old one, and this runs every second while the app is open (the clock is part
+  // of the data), long before an answer is put together.
+  update(data: HarnessData): void { this.#data = data; }
 
   /**
    * Runs one tool for a task (`task`: its id, so fact ids are unique within it). Throws ToolFailure: "denied" for an

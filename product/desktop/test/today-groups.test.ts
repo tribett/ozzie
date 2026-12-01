@@ -111,6 +111,18 @@ describe("which group an item is in", () => {
   it("shows something Ozzie noticed about Sunday with nothing prepared on the Sunday card instead of counting it twice", () => {
     const found = noticedItem({ id: "keep-found", responsibility_id: KEEP, kind: "found", decisions: 2, at: "2026-11-20T13:00:00.000Z" });
     const watch = view({ items: [responsibility(KEEP, "keep-sunday-covered")], noticed: [found] });
+    // A day whose B1 plans Ozzie can't tell apart is asked about whether or not a check is on screen, and never while
+    // the church isn't connected (the connect card says what to do then).
+    const line = "B1 Church lists more than one plan on Sunday, December 6, and Ozzie can't tell which one is this service.";
+    for (const sunday of [sundayAt("2026-11-20T14:00:00.000Z"), null]) {
+      const asked = todayItems(input({ watch, sunday, choosePlan: line })).filter(i => i.subject.type === "choose-plan");
+      expect(asked).toEqual([{ id: "choose-plan", state: "needs-you", since: null, subject: { type: "choose-plan", line } }]);
+    }
+    expect(todayItems(input({ watch, sunday: null, choosePlan: line, notConnected: true })).some(i => i.subject.type === "choose-plan")).toBe(false);
+    expect(todayItems(input({ watch, sunday: null, choosePlan: null })).some(i => i.subject.type === "choose-plan")).toBe(false);
+    // With no check on screen the unchecked-service card would say the same sentence: only the asking card shows.
+    expect(todayItems(input({ watch, sunday: null, choosePlan: line })).some(i => i.subject.type === "sunday-unchecked")).toBe(false);
+    expect(todayItems(input({ watch, sunday: null, choosePlan: null })).some(i => i.subject.type === "sunday-unchecked")).toBe(true);
     // The check on screen is newer: the card carries the report.
     const folded = todayItems(input({ watch, sunday: sundayAt("2026-11-20T14:00:00.000Z") }));
     expect(folded.filter(i => GROUP_OF[i.state] === "attention").map(i => i.id)).toEqual(["sunday:92902197"]);

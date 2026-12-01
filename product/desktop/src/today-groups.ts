@@ -54,6 +54,8 @@ export type TodaySubject =
   | { type: "sunday-unchecked" }
   /** Planning Center isn't connected and the fictional example isn't on: what to do next, never invented items (audit item 2). */
   | { type: "connect" }
+  /** B1 Church lists several plans on a day and Ozzie can't tell which is the watched service (system-setup.ts `unclearDay`): the person chooses. */
+  | { type: "choose-plan"; line: string }
   | { type: "noticed"; item: NoticedItem }
   | { type: "watching"; responsibility: Responsibility; notes: NoticedItem[] }
   /** The regular Sunday check (proactive.ts), once it can run: how often, when it last and next looks, what it missed. */
@@ -107,6 +109,8 @@ export interface TodayInput {
   regular?: RegularCheck | null;
   /** Planning Center isn't connected (and the example isn't on): Today asks for it in place of the unchecked Sunday. */
   notConnected?: boolean;
+  /** The sentence asking the person to choose which plan Ozzie watches (system-setup.ts `unclearLine`); null or absent when there is nothing to choose. */
+  choosePlan?: string | null;
   /** The church's system shares no volunteer schedules (Genesis): there is no service to check, so none is asked for. */
   noService?: boolean;
   /** The fictional email and calendar import, shown at its own clock. */
@@ -183,9 +187,13 @@ export function todayItems(input: TodayInput): TodayItem[] {
       items.push({ id: `email:${safeId(finding.id)}`, state: "needs-decision", since: received ?? finding.imported_at, clock: { now: evaluated_at, zone }, subject: { type: "email", finding } });
     }
   }
+  // Asked whether or not a check is on screen: Ozzie keeps reading last week's plan meanwhile, and this never ends by
+  // itself, so it can't be left to Finish setting up, which a person may have hidden (review of 2f40ed45).
+  if (input.choosePlan && !input.notConnected) items.push({ id: "choose-plan", state: "needs-you", since: null, subject: { type: "choose-plan", line: input.choosePlan } });
   if (!input.sunday) {
     if (input.notConnected) items.push({ id: "connect:planning-center", state: "needs-you", since: null, subject: { type: "connect" } });
-    else if (!input.noService) items.push({ id: "sunday-unchecked", state: "needs-you", since: null, subject: { type: "sunday-unchecked" } });
+    // Not beside the card that asks which plan to watch: with no check on screen this one would say the same sentence.
+    else if (!input.noService && !input.choosePlan) items.push({ id: "sunday-unchecked", state: "needs-you", since: null, subject: { type: "sunday-unchecked" } });
   } else if (input.sunday.decisions > 0) {
     const id = `sunday:${input.sunday.plan_id}`;
     const writeup = foldedIntoSunday ? view?.writeups[foldedIntoSunday.id] ?? null : null;

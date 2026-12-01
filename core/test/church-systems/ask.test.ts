@@ -126,6 +126,10 @@ describe("Ask's tools over a church on B1 Church or Breeze", () => {
     const facts = (...ids: string[]) => JSON.stringify({ answer: "facts", facts: ids });
     // Written on this Mac (the app passes its tools as `local`): the card's own sentence, never "the check listed 0 people".
     expect(composeAnswer(facts("f1"), [who], null, tools).paragraphs).toEqual(["No volunteer group is set for this role in B1 Church, so Ozzie can't suggest who could help."]);
+    // The app hands the tools fresh data every second (its clock is part of it), long before the answer is written:
+    // what the tools remember of this result is still there (review of f4046da4: clearing it undid this fix).
+    tools.update({ ...data });
+    expect(composeAnswer(facts("f1"), [who], null, tools).paragraphs).toEqual(["No volunteer group is set for this role in B1 Church, so Ozzie can't suggest who could help."]);
     // With the role's time too, in the tools' order whatever order the model chose (times restore on this Mac).
     expect(composeAnswer(facts("f2", "f1"), [who], null, tools).paragraphs).toEqual([
       "No volunteer group is set for this role in B1 Church, so Ozzie can't suggest who could help.",

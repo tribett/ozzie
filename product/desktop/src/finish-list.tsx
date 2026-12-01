@@ -6,7 +6,7 @@
 // It also holds the small styles for the other at-the-moment questions (finish.css).
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Icon } from "./icons.js";
-import { SERVICES } from "./day-phrases.js";
+import { CHOOSE_PLAN, SERVICES } from "./day-phrases.js";
 import { finishMemory, type FinishItemId, type FinishStore } from "./moments.js";
 import { useSystemWords } from "./church-system.js";
 import { buildVariant } from "./build-variant.js";
@@ -30,7 +30,8 @@ export interface FinishFacts {
   /** Item 4. `left`: S6 ended without a choice, or was never offered while no AI route is set. `chosen`: a way was chosen since. */
   ai: { left: boolean; chosen: boolean };
   /** Item 5. `waiting`: setup found no upcoming plan (S5d). `found`: a plan has appeared. `service`: its Planning Center name. */
-  plan: { waiting: boolean; found: boolean; service?: string | null | undefined };
+  /** `unclear`: said in place of the usual waiting words when waiting won't end by itself (system-setup.ts `unclearLine`). */
+  plan: { waiting: boolean; found: boolean; service?: string | null | undefined; unclear?: string | null | undefined };
   /**
    * Item 6 (decision 24). `offered`: after a check, the connection reads Services only (or holds Calendar, People and
    * Groups with their reads off) and the offer wasn't hidden; it stays offered, done, once the person allowed it.
@@ -40,6 +41,8 @@ export interface FinishFacts {
 export interface FinishItem { id: FinishItemId; title: string; done: boolean }
 
 export const FINISH_TITLE = "Finish setting up";
+/** The waiting item's title when waiting won't end by itself: the next plan exists, and the person has to choose it. */
+const UNCLEAR_TITLE = CHOOSE_PLAN;
 const TITLES: Record<FinishItemId, string> = {
   start: "Start Ozzie when this Mac starts",
   service: "Choose which service Ozzie watches",
@@ -64,7 +67,7 @@ export function finishItems(f: FinishFacts, testCopy = buildVariant.testCopy): F
     f.service.deferred ? { id: "service", title: TITLES.service, done: f.service.watching } : null,
     f.kids.looking ? { id: "kids", title: TITLES.kids, done: f.kids.answered } : null,
     f.ai.left ? { id: "ai", title: TITLES.ai, done: f.ai.chosen } : null,
-    f.plan.waiting ? { id: "waiting", title: TITLES.waiting, done: f.plan.found } : null,
+    f.plan.waiting ? { id: "waiting", title: f.plan.unclear ? UNCLEAR_TITLE : TITLES.waiting, done: f.plan.found } : null,
     // Last: the most optional, so over four it is the first open one to wait.
     f.more?.offered ? { id: "more", title: TITLES.more, done: f.more.done } : null,
   ];
@@ -150,6 +153,7 @@ export function FinishSettingUp({ facts, onStartWithMac, onChooseService, onKids
       case "waiting": return <p className="finish-body">
         {w.system === "planning-center"
           ? `When someone at your church makes the next ${facts.plan.service ? `${facts.plan.service} ` : ""}plan in Planning Center Services, Ozzie finds it by itself. It looks again every hour while it's open. If it's the only service with a plan, Ozzie starts watching it by itself; otherwise it asks you on Today.`
+          : w.system === "b1" && facts.plan.unclear ? facts.plan.unclear
           : w.system === "b1" ? `When someone at your church adds the next plan for this service in ${w.name}, Ozzie finds it by itself and watches it. It looks again each time it checks.`
           : `When someone at your church adds the next ${facts.plan.service ? `${facts.plan.service} ` : ""}event in ${w.name}, Ozzie finds it by itself and watches it. It looks again each time it checks.`}</p>;
       case "more": return moreBody ?? null;

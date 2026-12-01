@@ -642,7 +642,8 @@ fn service_of(plan: &Id, day: Option<Date>, spans: &[Span]) -> Option<Service> {
 }
 /// How many separate start times these are (`Service::times`): two times that start together count once.
 fn start_times(spans: &[Span]) -> Option<u32> {
-    let starts: std::collections::BTreeSet<i64> = spans.iter().map(|(s, _)| s.unix_millis()).collect();
+    let starts: std::collections::BTreeSet<i64> =
+        spans.iter().map(|(s, _)| s.unix_millis()).collect();
     u32::try_from(starts.len().min(crate::capture::MAX_SERVICE_TIMES)).ok()
 }
 /// The plan's real local day, from the day B1 stores. B1's admin site saves a plan's day as the UTC date of local noon
@@ -1721,10 +1722,10 @@ pub fn plans_after(
     if !choices.is_empty() {
         let mut ids: Vec<Id> = choices.iter().map(|c| c.id.clone()).collect();
         let watched = watched.filter(|w| path_id_ok(w));
-        if let Some(watched) = watched {
-            if !ids.contains(watched) {
-                ids.push(watched.clone());
-            }
+        if let Some(watched) = watched
+            && !ids.contains(watched)
+        {
+            ids.push(watched.clone());
         }
         let facts = run
             .send(

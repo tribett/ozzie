@@ -12,7 +12,7 @@ import {
   addressLabel, churchSystemStore, CONNECT, connectProblem, HOST_SENTENCE, keyGoesTo, readChurchSystem, readProblemText, SystemWordsContext, systemWords,
   type ChurchSystemState, type Connected, type SystemConnection,
 } from "../src/church-system.js";
-import { CHOOSE, ChooseSystem, choiceLine, clockWords, nextOf, pickService, sameService, waitingForNext, SystemConnect, SystemService, systemCounts, systemFirstRunAt, soonest, TimeZoneQuestion, type SystemResultView } from "../src/system-setup.js";
+import { CHOOSE, ChooseSystem, choiceLine, clockWords, nextOf, pickService, sameService, unclearDay, waitingForNext, SystemConnect, SystemService, systemCounts, systemFirstRunAt, soonest, TimeZoneQuestion, type SystemResultView } from "../src/system-setup.js";
 import { OtherSystems, SystemFactsList, SystemSettings, switchForgets } from "../src/system-settings.js";
 import { formatAt, NOT_CHOSEN, validChoices, validConnected } from "../src/church-system.js";
 import { helpFor } from "../src/ask-panel.js";
@@ -655,6 +655,24 @@ describe("a zone, date or name a church system sends is never trusted to format 
       { id: "PLAsund13", day: "2026-12-13", name: "Dec 13, 2026", shared: true, kind: "TYPsunday", ministry: "MINworship" },
     ];
     expect(next(typed, sunday)).toBeNull();
+    // That waiting would never end by itself, so Ozzie says which day it is stuck on and asks the person to choose,
+    // never "hasn't found it yet" (review of 47ec6528).
+    expect(unclearDay(typed, sunday, "2026-11-30")).toBe("2026-12-06");
+    expect(waitingForNext("b1", sunday.name, "B1 Church", unclearDay(typed, sunday, "2026-11-30")))
+      .toBe("B1 Church lists more than one plan on Sunday, December 6, and Ozzie can't tell which one is this service. In Settings, under Which service Ozzie watches, press Choose a different one, then Watch this one beside your service's plan. If the plans look the same there, give your service's plan its own name in B1 Church first.");
+    // The watched plan has no plan type: the day's one plan without a type is its own series, beside a typed one.
+    const mixed = [{ ...typed[0]! }, { id: "PLAplain06", day: "2026-12-06", name: "Dec 6, 2026", shared: true, ministry: "MINworship" }];
+    expect(next(mixed, sunday)).toBe("PLAplain06");
+    expect(unclearDay(mixed, sunday, "2026-11-30")).toBeNull();
+    // Two without a type beside a typed one can't be told apart either.
+    expect(unclearDay([...mixed, { ...mixed[1]!, id: "PLAplain06b" }], sunday, "2026-11-30")).toBe("2026-12-06");
+    // An unclear day that has passed (the list still holds yesterday) never holds up the days after it.
+    expect(nextOf(sameService(typed, sunday, "b1", "2026-12-07"), sunday.name, "2026-12-07")?.id).toBe("PLAsund13");
+    expect(unclearDay(typed, sunday, "2026-12-07")).toBeNull();
+    // No unclear day where the plan type is known, where every plan that day has one type, or with no types at all.
+    expect(unclearDay(typed, { ...sunday, kind: "TYPsunday" }, "2026-11-30")).toBeNull();
+    expect(unclearDay([typed[1]!, typed[2]!], sunday, "2026-11-30")).toBeNull();
+    expect(unclearDay(ministry, sunday, "2026-11-30")).toBeNull();
     // Told apart by the watched name, it is found; and a clear earlier day is still taken.
     expect(next([{ ...typed[0]!, name: "Kids" }, { ...typed[1]!, name: "Sunday AM" }], { ...sunday, name: "Sunday AM" })).toBe("PLAsund06");
     expect(next([{ id: "PLAsun06b", day: "2026-12-06", name: "x", shared: true, ministry: "MINworship" }, { ...typed[0]!, day: "2026-12-13" }, typed[2]!], sunday)).toBe("PLAsun06b");
