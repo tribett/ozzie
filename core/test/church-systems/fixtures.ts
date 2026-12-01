@@ -70,6 +70,32 @@ export function b1Capture(over: Partial<SystemCapture> = {}): SystemCapture {
 }
 
 /**
+ * Cedar Hollow's plan with one more open role, Sound, that has no volunteer group in B1 Church (B1's "Leave empty to
+ * assign anyone in your church directly"; issue 54). Nobody is scheduled for it, and it needs 1.
+ */
+export function b1NoGroupCapture(over: Partial<SystemCapture> = {}): SystemCapture {
+  const base = b1Capture();
+  return b1Capture({
+    positions: [...base.positions, { id: "POS-sound", team_id: null, needed: 1 }],
+    labels: { ...base.labels, "position:POS-sound": "Sound" },
+    ...over,
+  });
+}
+/**
+ * Cedar Hollow's plan with one more open role, Keys, whose group has only Rowan, who already sings Vocals on this plan:
+ * its group has nobody else to list (issue 54).
+ */
+export function b1NobodyClearCapture(over: Partial<SystemCapture> = {}): SystemCapture {
+  const base = b1Capture();
+  return b1Capture({
+    positions: [...base.positions, { id: "POS-keys", team_id: "GRP-keys", needed: 1 }],
+    team_members: [...base.team_members, { team_id: "GRP-keys", person_id: "PER-rowan" }],
+    labels: { ...base.labels, "position:POS-keys": "Keys", "team:GRP-keys": "Keys" },
+    ...over,
+  });
+}
+
+/**
  * Juniper Street Church on Breeze, Sunday November 22 at 10:30 AM Eastern. Breeze has no blockouts and no teams tied
  * to roles. Answers here are unknown; Breeze's real codes (no response, declined, accepted) are tested separately.
  */

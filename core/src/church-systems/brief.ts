@@ -10,7 +10,7 @@ import { needKey, type Finding, type PositionStatus, type Roster, type SundayBri
 import { LIVE_CHECK_VALID_MS, type SundayRules } from "../sunday-capture.js";
 import { longDate } from "../service-day.js";
 import { systemCaptureToCoverage, type CoverageRefusal, type SystemCoverage } from "./coverage.js";
-import { cannotSee, notSharedNotice, numbersNotShared, onServiceWithoutRole, waitingForZone } from "./facts.js";
+import { cannotSee, noOneToList, notSharedNotice, numbersNotShared, onServiceWithoutRole, waitingForZone } from "./facts.js";
 import { systemKidsFindings } from "./kids.js";
 import { labelsOf } from "./placeholders.js";
 import { instant, readsFor, rolesShareOneTime, SYSTEMS, untimed, type AssignmentStatus, type CapturePart, type ReadOutcome, type SystemCapture } from "./types.js";
@@ -116,11 +116,14 @@ export function buildSystemBrief(capture: SystemCapture, rules: SystemBriefRules
     const position = { id: p.position_id, team_id: p.team_id, name: role, interval: interval(p.position_id) };
     if ((p.remaining_need ?? 0) > 0 && own?.needed != null) {
       const filling = own.needed - p.remaining_need!;
+      // Who could help, only from a role's own team: where the system ties one to each role (B1 Church) and this role has
+      // one. Breeze has none to list, and a B1 Church role may have no volunteer group (issue 54; read from the capture's
+      // own role, since the check gives a role with none a stand-in team): no list, never an empty one that would read as
+      // "no one on the team is clear".
+      const listed = info.teamMembers && own.team_id !== null;
       findings.push({
         id: `need:${p.position_id}`, key: needKey(p.team_id, role), kind: "needs-people", tone: "decision", position, remaining: p.remaining_need!,
-        // Who could help, only where the system ties a team to each role (B1 Church). Breeze has none to list: no list,
-        // never an empty one that would read as "no one on the team is clear".
-        ...(info.teamMembers ? { people: {
+        ...(listed ? { people: {
           suggestions: bucket(p.candidates, "suggestion"), conflicts: bucket(p.candidates, "possible-conflict"),
           unverified: bucket(p.candidates, "unverified"), left_out: bucket(p.candidates, "excluded"),
         } } : {}),
@@ -128,9 +131,9 @@ export function buildSystemBrief(capture: SystemCapture, rules: SystemBriefRules
         why: [
           `${name} asks for ${plural(own.needed, "person", "people")} for ${role}, and ${filling === 0 ? "nobody has" : `${plural(filling, "person", "people")} ${filling === 1 ? "has" : "have"}`} said yes or ${filling <= 1 ? "is" : "are"} waiting to answer.`,
           "Ozzie counts each person once, and doesn't count anyone who said no.",
-          info.teamMembers
+          listed
             ? `People are listed from this role's team in ${name}, checked against their blockouts and other plans. They are not ranked.`
-            : `${name} doesn't tie a team to each role, so Ozzie can't suggest who could help.`,
+            : noOneToList(capture.system),
         ],
       });
     }

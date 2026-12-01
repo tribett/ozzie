@@ -352,7 +352,7 @@ export function decisionLines(items: readonly Decided[], ops: { rooms: number; f
         if (!f.people) return { key: f.key, text: `${role}: ${more(f.remaining ?? 1)}${tail}.`, people: false };
         const clear = f.people.suggestions.length;
         const team = clear === 0 ? "no one else on the team is clear" : clear === 1 ? "1 on the team is clear" : `${clear} on the team are clear`;
-        return { key: f.key, text: `${role}: ${more(f.remaining ?? 1)}${tail}. ${team.charAt(0).toUpperCase()}${team.slice(1)}${tail ? " for that time" : ""}.`,
+        return { key: f.key, text: `${role}: ${more(f.remaining ?? 1)}${tail}. ${team.charAt(0).toUpperCase()}${team.slice(1)}${f.position?.interval ? " for that time" : ""}.`,
           people: clear + (f.people?.conflicts.length ?? 0) > 0 };
       }
       case "too-few-confirmed": return { key: f.key, text: `${role}: fewer confirmed people than your rule asks${tail}.`, people: false };

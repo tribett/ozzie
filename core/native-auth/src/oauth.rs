@@ -1131,16 +1131,22 @@ impl AuthController {
             }
             (Err(failure), _) => {
                 if self.check_writer(generation, expires, writer).is_ok() {
-                    *diagnostic = Some(failure.diagnostic);
+                    *diagnostic = Some(failure.diagnostic.clone());
+                }
+                if !rotating {
+                    self.discard_refused(&tokens, None, &failure.diagnostic);
                 }
                 return Err(failure.error);
             }
             (Ok(id), Some(prefix)) if writer.is_none() => {
                 if !numeric_id(&id) {
+                    let refused =
+                        OrganizationDiagnostic::userinfo(UserInfoReason::OrganizationIdInvalid);
                     if self.check_writer(generation, expires, writer).is_ok() {
-                        *diagnostic = Some(OrganizationDiagnostic::userinfo(
-                            UserInfoReason::OrganizationIdInvalid,
-                        ));
+                        *diagnostic = Some(refused.clone());
+                    }
+                    if !rotating {
+                        self.discard_refused(&tokens, Some(&id), &refused);
                     }
                     return Err(AuthError::OrganizationUnverified);
                 }
@@ -1150,6 +1156,9 @@ impl AuthController {
             (Ok(id), None) if id != self.binding.organization => {
                 if self.check_writer(generation, expires, writer).is_ok() {
                     *diagnostic = Some(OrganizationDiagnostic::mismatch());
+                }
+                if !rotating {
+                    self.discard_refused(&tokens, Some(&id), &OrganizationDiagnostic::mismatch());
                 }
                 return Err(AuthError::OrganizationUnverified);
             }
@@ -1393,6 +1402,87 @@ impl AuthController {
     fn discard_as(&self, client: &str, tokens: &Tokens) {
         let (token, hint) = revocation(tokens);
         self.revoke_quietly(client, token, hint);
+    }
+    /// A new sign-in `save` refused because it couldn't confirm the church (issue 49): the identity
+    /// read failed, or it named an id that isn't a plain number or another church than this
+    /// controller's. Nothing here holds its credential, so it is signed out at Planning Center
+    /// (`discard`) before the failure is reported, while this sign-in's operation is still held: an
+    /// older sign-in's revoke thus never lands after the next sign-in saved the same credential.
+    ///
+    /// Planning Center may hand back an existing credential (`same_credential`), possibly one saved
+    /// here for another church than the one signed in to, so it is signed out only once this Mac is
+    /// known to keep no sign-in it could be. Every saved slot of Ozzie's shape (`prefix` + a plain
+    /// church number, listed from Keychain attributes, as `Connections` lists them), this
+    /// controller's own slot and the slot of the church Planning Center named are each compared with
+    /// it. It is left as it is when any of them holds the same credential or can't be read to tell,
+    /// when the listing fails, or when this controller's workspace isn't `prefix` + its church, so
+    /// that the slots can't be worked out. It is also left when Planning Center was out of reach at
+    /// the identity read: the revoke would fail as well, and only delay Cancel or the next sign-in.
+    /// Never for a refresh, whose credential is the saved sign-in's own renewal (`refresh_as`).
+    fn discard_refused(
+        &self,
+        tokens: &Tokens,
+        named: Option<&str>,
+        diagnostic: &OrganizationDiagnostic,
+    ) {
+        if self.sunday.is_some()
+            || *diagnostic == OrganizationDiagnostic::userinfo(UserInfoReason::TransportFailure)
+        {
+            return;
+        }
+        let prefix: Option<&str> = match self.finding {
+            Some(prefix) => Some(prefix),
+            None => self
+                .binding
+                .workspace
+                .strip_suffix(self.binding.organization.as_str())
+                .filter(|prefix| !prefix.is_empty()),
+        };
+        let Some(prefix) = prefix else {
+            return;
+        };
+        let Ok(accounts) = self.store.accounts() else {
+            return;
+        };
+        let mut slots: Vec<(String, String)> = accounts
+            .into_iter()
+            .filter(|(workspace, organization)| {
+                numeric_id(organization) && *workspace == format!("{prefix}{organization}")
+            })
+            .collect();
+        if self.finding.is_none() && !self.lock().is_ok_and(|state| state.nothing_stored) {
+            slots.push((
+                self.binding.workspace.clone(),
+                self.binding.organization.clone(),
+            ));
+        }
+        if let Some(id) = named.filter(|id| numeric_id(id)) {
+            slots.push((format!("{prefix}{id}"), id.to_string()));
+        }
+        slots.sort();
+        slots.dedup();
+        if slots
+            .iter()
+            .any(|(workspace, organization)| self.may_hold(workspace, organization, tokens))
+        {
+            return;
+        }
+        self.discard(tokens);
+    }
+    /// Whether the sign-in saved in a slot may be `tokens`: the same credential, or a record that
+    /// can't be read to tell (unreadable, or naming no token this version can read). Reads only;
+    /// never kept, shown or logged.
+    fn may_hold(&self, workspace: &str, organization: &str, tokens: &Tokens) -> bool {
+        match read_private(self.store.as_ref(), workspace, organization) {
+            Ok(None) => false,
+            Ok(Some(bytes)) => Leftover::read(&bytes).is_none_or(|old| {
+                let (access, refresh) = (&old.tokens.access_token, &old.tokens.refresh_token);
+                (access.is_none() && refresh.is_none())
+                    || access.as_deref() == Some(tokens.access_token.as_str())
+                    || (tokens.refresh_token.is_some() && *refresh == tokens.refresh_token)
+            }),
+            Err(_) => true,
+        }
     }
     fn revoke_quietly(&self, client: &str, token: &str, hint: &str) {
         if self.sunday.is_some() {

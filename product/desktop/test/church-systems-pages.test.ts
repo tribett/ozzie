@@ -26,7 +26,9 @@ import { buildSystemBrief } from "../../../core/src/church-systems/brief.js";
 import { cannotSee, howToConnect } from "../../../core/src/church-systems/facts.js";
 import { applyDecisions } from "../../../core/src/sunday-decisions.js";
 import { sundayShownCount } from "../../../core/src/sunday-brief.js";
-import { B1_READS, b1Capture, breezeCapture, breezeUntimedCapture, factsCapture, NOW, readsOf } from "../../../core/test/church-systems/fixtures.js";
+import { buildSundayBrief } from "../../../core/src/sunday-brief.js";
+import { nov22Capture } from "../../../core/src/fictional-sunday.js";
+import { B1_READS, b1Capture, b1NobodyClearCapture, b1NoGroupCapture, breezeCapture, breezeUntimedCapture, factsCapture, NOW, readsOf } from "../../../core/test/church-systems/fixtures.js";
 import { systemPromises } from "../src/system-setup.js";
 import { decisionLines } from "../src/today-groups.js";
 import { dayWords } from "../src/day-words.js";
@@ -393,6 +395,59 @@ describe("the service's page on another system", () => {
     }
   });
 
+  describe("an open role Ozzie can list no one for, or whose group has nobody clear, is said once (issue 54)", () => {
+    // One card's words, from its title to its Why I flagged this (folded, so its reasons aren't drawn).
+    const card = (t: string, role: string) => { const at = t.indexOf(`${role} still needs`); return t.slice(at, t.indexOf("Why I flagged this", at)); };
+    const times = (t: string, re: RegExp) => t.match(re)?.length ?? 0;
+    const NO_GROUP = "No volunteer group is set for this role in B1 Church, so Ozzie can't suggest who could help.";
+
+    it("B1 Church, a role with no volunteer group: one true sentence, nothing about a team, and Today says nothing about one", () => {
+      const capture = b1NoGroupCapture();
+      const result = resultOf(capture);
+      const sound = card(inZone("America/Chicago", () => page("b1", result.brief, capture.names)), "Sound");
+      expect(sound).toContain("Sound still needs one more person.");
+      expect(times(sound, /No volunteer group is set for this role in B1 Church, so Ozzie can't suggest who could help\./gu)).toBe(1);
+      expect(sound).not.toMatch(/is clear|on this team|role's team|See who could help/u);
+      expect(systemWords("b1").noGroup).toBe(NO_GROUP);
+      // Today's line: the role, how many and when, and no word about a team.
+      expect(result.lines.find(l => l.key === result.brief.findings.find(f => f.id === "need:POS-sound")!.key)?.text).toBe("Sound: 1 more person needed, Sun 9:00 AM.");
+    });
+
+    it("B1 Church, a role whose group has nobody clear: said once, not again under it", () => {
+      const capture = b1NobodyClearCapture();
+      const keys = card(inZone("America/Chicago", () => page("b1", resultOf(capture).brief, capture.names)), "Keys");
+      expect(keys).toContain("No one else on this team is clear for this time.");
+      expect(times(keys, /is clear/gu)).toBe(1);
+      expect(keys).not.toContain("No volunteer group");
+      // On a plan with several start times the role has no time of its own: "for this time" is never said of none.
+      const base = b1NobodyClearCapture();
+      const several = { ...base, service: { ...base.service!, times: 2 } };
+      const noTime = card(inZone("America/Chicago", () => page("b1", resultOf(several).brief, several.names)), "Keys");
+      expect(noTime).toContain("No one else on this team is clear.");
+      expect(noTime).not.toContain("for this time");
+    });
+
+    it("Breeze keeps its own one sentence, and Planning Center its two lines", () => {
+      const capture = breezeCapture({ assignments: [
+        { id: "71001", position_id: "9627", person_id: "157801", status: "accepted", asked: null },
+        { id: "71002", position_id: "9628", person_id: "157802", status: "accepted", asked: null }] });
+      const teacher = card(page("breeze", resultOf(capture, null).brief, capture.names), "Teacher");
+      expect(times(teacher, /Breeze doesn't tie a team to each role, so Ozzie can't suggest who could help\./gu)).toBe(1);
+      expect(teacher).not.toMatch(/is clear|No volunteer group/u);
+      expect(systemWords("breeze").noGroup).toBeNull();
+      // Planning Center, unchanged: nobody on the team is clear, then who else could help find someone.
+      const pc = nov22Capture();
+      const nursery = card(text(renderToStaticMarkup(React.createElement(SundayPage, {
+        brief: buildSundayBrief(pc, { sundayLeads: [], checkInAfterSundaysInARow: 3 }, pc.completed_at, true), names: pc.names, busy: false, problem: "",
+        sender: "Pat", connected: false, hasRecording: false, configured: false, canReword: false, decisions: [], onDecisions: none, operations: null,
+        onCheck: none, onRecording: none, onExample: none,
+      }))), "Nursery");
+      expect(nursery).toContain("No one else on this team is clear for this time. You could ask the team's leader who else could help.");
+      expect(nursery).not.toContain("No volunteer group");
+      expect(systemWords("planning-center").noGroup).toBeNull();
+    });
+  });
+
   it("Breeze: a request it doesn't report is unknown, and no team is claimed", () => {
     const capture = breezeCapture({ assignments: [
       { id: "71001", position_id: "9627", person_id: "157801", status: "unconfirmed", asked: null },
@@ -592,6 +647,17 @@ describe("a zone, date or name a church system sends is never trusted to format 
     expect(next([{ id: "PLAsat", day: "2026-12-05", name: "Sunday AM", shared: true, ministry: "MINworship" }], { ...sunday, name: "Sunday AM" })).toBe("PLAsat");
     // The watched plan predates the church's plan types and the new ones have a type: still found, by ministry and weekday.
     expect(next([{ id: "PLAnew", day: "2026-12-06", name: "Dec 6, 2026", shared: true, kind: "TYPsunday", ministry: "MINworship" }], sunday)).toBe("PLAnew");
+    // The church took up plan types after this plan was chosen, and two typed services meet that weekday: which one is
+    // this service can't be told, so Ozzie waits, and doesn't skip to a later week either (issue 55).
+    const typed = [
+      { id: "PLAkids06", day: "2026-12-06", name: "Dec 6, 2026", shared: true, kind: "TYPkids", ministry: "MINworship" },
+      { id: "PLAsund06", day: "2026-12-06", name: "Dec 6, 2026", shared: true, kind: "TYPsunday", ministry: "MINworship" },
+      { id: "PLAsund13", day: "2026-12-13", name: "Dec 13, 2026", shared: true, kind: "TYPsunday", ministry: "MINworship" },
+    ];
+    expect(next(typed, sunday)).toBeNull();
+    // Told apart by the watched name, it is found; and a clear earlier day is still taken.
+    expect(next([{ ...typed[0]!, name: "Kids" }, { ...typed[1]!, name: "Sunday AM" }], { ...sunday, name: "Sunday AM" })).toBe("PLAsund06");
+    expect(next([{ id: "PLAsun06b", day: "2026-12-06", name: "x", shared: true, ministry: "MINworship" }, { ...typed[0]!, day: "2026-12-13" }, typed[2]!], sunday)).toBe("PLAsun06b");
     // With no day kept for the watched plan, only its name can tell.
     expect(sameService(ministry, { ...sunday, day: null }, "b1").map(c => c.id)).toEqual(["PLAsun29"]);
     expect(sameService(ministry, { ...sunday, day: null, name: null }, "b1")).toEqual([]);

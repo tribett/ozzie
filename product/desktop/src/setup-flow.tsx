@@ -33,7 +33,9 @@ const atFrom = (start: FirstRunScreen): At => start === "waiting" ? "browser" : 
 const clock = (ms: number) => new Date(ms).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
 
 export function FirstRun({ status, settings, onSettings, onStatus, start, read, result, rules, intervalMinutes, nowMs, onExample, onLeave, onDeferred, onWatching, renderAi,
-  bridge = onboarding, memory = defaultMemory(), builtIn: builtInProp, cards = 0, onDiscardCards, again = false, onDisconnectTried }: {
+  bridge = onboarding, memory = defaultMemory(), builtIn: builtInProp, cards = 0, onDiscardCards, again = false, onDisconnectTried, onChooseAgain }: {
+  /** Back to "What does your church use?" from the first screen, while Planning Center isn't connected. */
+  onChooseAgain?: (() => void) | undefined;
   status: ConnectionStatus | null; settings: Settings; onSettings: (s: Settings) => void; onStatus: (s: ConnectionStatus) => void;
   /** Where it opened: from facts at launch, or from a button (Today's "Connect Planning Center", Settings, the example band). */
   start: FirstRunScreen;
@@ -161,7 +163,11 @@ export function FirstRun({ status, settings, onSettings, onStatus, start, read, 
   }
   if (at === "first" && !failure) {
     return <>
-      <FirstScreen onConnect={() => setAt("browser")} onExample={() => { memory.set({ exampleSeen: true }); onExample(); }} onPromises={() => setPromises(true)} />
+      <FirstScreen onConnect={() => setAt("browser")} onExample={() => { memory.set({ exampleSeen: true }); onExample(); }} onPromises={() => setPromises(true)}
+        // Only for a Mac that has never been a Planning Center church: one that was (a church kept in Settings, or any
+        // status but "not connected") changes system in Settings, which also lets Planning Center go (review M1).
+        // A sign-in started by mistake and then cancelled or left to expire saved nothing: still a Mac that never was one.
+        onChooseAgain={(!status || status.state === "disconnected" || status.state === "cancelled" || status.state === "expired") && !settings.organization ? onChooseAgain : undefined} />
       {promises && <PromisesSheet onClose={() => setPromises(false)} />}
     </>;
   }

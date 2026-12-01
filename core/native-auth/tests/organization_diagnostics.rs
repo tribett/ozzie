@@ -142,6 +142,13 @@ impl CredentialStore for MemoryStore {
         *self.value.lock().unwrap() = None;
         Ok(())
     }
+    /// The one slot, when something is saved there: attributes only, so not a read.
+    fn accounts(&self) -> Result<Vec<(String, String)>, StoreError> {
+        Ok(match *self.value.lock().unwrap() {
+            Some(_) => vec![("local:1001".into(), "1001".into())],
+            None => vec![],
+        })
+    }
 }
 struct FlowHttp {
     reply: Mutex<(u16, String)>,
@@ -196,7 +203,7 @@ impl Http for SharedHttp {
 }
 fn binding() -> Binding {
     Binding {
-        workspace: "fictional-workspace".into(),
+        workspace: "local:1001".into(),
         organization: "1001".into(),
         client_id: "fictional-client".into(),
     }
@@ -236,6 +243,15 @@ fn fixture() -> (
     .unwrap();
     (auth, store, http, clock)
 }
+/// The requests a refused sign-in or refresh makes: the token request and the one userinfo read, then,
+/// for a sign-in only, one revoke of the credential nothing here keeps (issue 49).
+fn refused_calls(refresh: bool) -> Vec<Endpoint> {
+    if refresh {
+        vec![Endpoint::Token, Endpoint::UserInfo]
+    } else {
+        vec![Endpoint::Token, Endpoint::UserInfo, Endpoint::Revoke]
+    }
+}
 #[test]
 fn mismatch_is_published_atomically_with_failure_and_never_saves_on_exchange_or_refresh() {
     for refresh in [false, true] {
@@ -262,14 +278,11 @@ fn mismatch_is_published_atomically_with_failure_and_never_saves_on_exchange_or_
             serde_json::json!({"version":1,"stage":"organization-binding","reason":"organization-mismatch"})
         );
         assert_eq!(store.writes.load(Ordering::SeqCst), writes_before);
-        assert_eq!(
-            store.reads.load(Ordering::SeqCst),
-            reads_before + usize::from(refresh)
-        );
-        assert_eq!(
-            *http.calls.lock().unwrap(),
-            [Endpoint::Token, Endpoint::UserInfo]
-        );
+        // A refresh reads the saved sign-in; a refused sign-in reads the slot of the church
+        // Planning Center named, to tell its credential from one saved there (issue 49).
+        assert_eq!(store.reads.load(Ordering::SeqCst), reads_before + 1);
+        // A refused sign-in's own credential is signed out (issue 49); a refresh signs nothing out.
+        assert_eq!(*http.calls.lock().unwrap(), refused_calls(refresh));
         let json = serde_json::to_string(&status).unwrap();
         for canary in [
             "987654321",
@@ -475,10 +488,7 @@ fn every_userinfo_failure_is_atomic_on_controller_exchange_and_refresh_with_no_e
                 store.reads.load(Ordering::SeqCst),
                 reads + usize::from(refresh)
             );
-            assert_eq!(
-                *http.calls.lock().unwrap(),
-                [Endpoint::Token, Endpoint::UserInfo]
-            );
+            assert_eq!(*http.calls.lock().unwrap(), refused_calls(refresh));
             let json = serde_json::to_string(&status).unwrap();
             for canary in [
                 body,
@@ -668,6 +678,7 @@ fn transport_detail_does_not_change_controller_outer_failure_or_add_reads_on_exc
             reads + usize::from(refresh)
         );
         assert_eq!(store.writes.load(Ordering::SeqCst), writes);
+        // Planning Center out of reach: no revoke is sent, sign-in or refresh (it would fail too).
         assert_eq!(
             *http.calls.lock().unwrap(),
             [Endpoint::Token, Endpoint::UserInfo]

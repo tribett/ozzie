@@ -247,7 +247,8 @@ export interface WatchedService { name: string | null; day: string | null; kind:
  * - B1 Church says the watched plan's plan type: the plans of that type, whatever they are named or whatever weekday
  *   they are on (a Christmas Eve plan of the Sunday type is that service's next one).
  * - It says only its ministry (a plan with no type): a ministry may hold several services, so only that ministry's
- *   plans with the watched plan's name or on its weekday. A Wednesday plan is never taken for the Sunday one.
+ *   plans with the watched plan's name or on its weekday. A Wednesday plan is never taken for the Sunday one, and a
+ *   day with plans of several plan types and none with the watched name is where Ozzie stops and waits.
  * - Neither is known (Breeze; a watched plan B1 no longer has; an answer that couldn't be read): the ones with the
  *   watched service's own name. With no name kept either, Breeze's events are all taken, as before; for B1 Church
  *   nothing is, and Ozzie waits rather than move on to a plan it can't tell is the same service.
@@ -256,7 +257,17 @@ export function sameService(choices: readonly ServiceChoice[], watched: WatchedS
   const later = choices.filter(x => !watched.day || x.day > watched.day);
   if (watched.kind) return later.filter(x => x.kind === watched.kind);
   const on = weekday(watched.day);
-  if (watched.ministry) return later.filter(x => x.ministry === watched.ministry && ((watched.name !== null && x.name === watched.name) || (on !== null && weekday(x.day) === on)));
+  if (watched.ministry) {
+    const pool = later.filter(x => x.ministry === watched.ministry && ((watched.name !== null && x.name === watched.name) || (on !== null && weekday(x.day) === on)));
+    // A day on which the ministry has plans of more than one plan type, none with the watched name (the church took up
+    // plan types after this plan was chosen): which of them is this service can't be told, so Ozzie waits there and
+    // never moves past that day to a later one (issue 55).
+    const unclear = [...new Set(pool.map(x => x.day))].sort().find(day => {
+      const that = pool.filter(x => x.day === day);
+      return !that.some(x => watched.name !== null && x.name === watched.name) && new Set(that.map(x => x.kind ?? "")).size > 1;
+    });
+    return unclear ? pool.filter(x => x.day < unclear) : pool;
+  }
   if (!watched.name) return system === "b1" ? [] : later;
   return later.filter(x => x.name === watched.name);
 }

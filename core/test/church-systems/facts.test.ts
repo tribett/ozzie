@@ -252,7 +252,7 @@ describe("systemFacts", () => {
 describe("cannotSee and toConfirm", () => {
   it("says, for each system, exactly what Ozzie can't read there", () => {
     expect(cannotSee("b1")).toEqual([
-      "Ozzie can't check B1 Church blockouts that end on the day of a service once that day has begun in Greenwich time (6 pm the evening before in Chicago in winter, 7 pm in summer): B1 stops listing them then.",
+      "Ozzie can't check B1 Church blockouts that end on the day of a service once that day has begun in Greenwich time (the afternoon or evening before in North and South America): B1 stops listing them then.",
       "Ozzie can't tell whether your church chose the time zone B1 Church shows, or B1 set it for you.",
       "Ozzie doesn't read attendance from B1 Church yet.",
       "Ozzie doesn't read how many times a B1 Church form was filled in: for most forms B1 shares that only with a key that can make changes.",

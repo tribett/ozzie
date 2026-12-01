@@ -103,6 +103,16 @@ describe("a kids question on another system, answered on this Mac", () => {
     expect(a.restored.join(" ")).not.toMatch(/asked with no answer|not sent/u);
   });
 
+  it("Breeze: who could cover a kids role says once that Breeze ties no team to roles, never that no one else on the team was found (review M2)", async () => {
+    // Nursery needs 3 here: one accepted and one not answered leave one still needed.
+    const short = breezeKidsCapture({ positions: breezeKids().positions.map(p => p.id === "9630" ? { ...p, needed: 3 } : p) });
+    const a = (await here("Who could cover the nursery?", dataFor(short, BREEZE_RULES)))!;
+    expect(a.q).toMatchObject({ teams: ["role:nursery"], marked: true, who: true });
+    expect(a.restored[0]).toMatch(/^Needs a decision: Nursery at 10:30 AM on November 22 still needs 1 more person, by Breeze's count\. Already confirmed: Wren Fictional\. Breeze doesn't tie a team to each role, so Ozzie can't suggest who could help with Nursery\.$/u);
+    expect(a.restored.join(" ")).not.toMatch(/on the team/u);
+    expect(a.restored.filter(p => p.includes("doesn't tie a team"))).toHaveLength(1);
+  });
+
   it("Breeze, with no number for any role: what needs a decision leads with the kids role falling short", async () => {
     const rules = withSystemKids(NONE, "breeze:perlandera", "greeter", 1, "Greeter");
     const data = dataFor(breezeUntimedCapture(), rules);

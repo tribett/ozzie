@@ -3,11 +3,12 @@
 import { describe, expect, it } from "vitest";
 import { buildSystemBrief } from "../../src/church-systems/brief.js";
 import { cannotSee } from "../../src/church-systems/facts.js";
+import { canEscalate } from "../../src/escalation-draft.js";
 import { briefTarget, stopEntry } from "../../src/finding-feedback.js";
 import { fictionalB1, fictionalBreeze } from "../../src/church-systems/fictional.js";
 import { parseSystemCapture } from "../../src/church-systems/types.js";
 import type { SystemCapture } from "../../src/church-systems/types.js";
-import { B1_READS, b1Capture, breezeCapture, factsCapture, NOW, readsOf } from "./fixtures.js";
+import { B1_READS, b1Capture, b1NobodyClearCapture, b1NoGroupCapture, breezeCapture, factsCapture, NOW, readsOf } from "./fixtures.js";
 
 const confirmed = (capture: SystemCapture) => ({ confirmedZone: capture.church.time_zone });
 function brief(capture: SystemCapture, rules = confirmed(capture), now = NOW) {
@@ -118,6 +119,33 @@ describe("buildSystemBrief: B1 Church", () => {
     if (!built.ok) throw new Error(built.reason);
     expect(built.brief.findings.map(f => f.id)).not.toContain("pending:ASN-lark");
     expect(built.brief.hidden?.map(h => h.finding.id)).toEqual(["pending:ASN-lark"]);
+  });
+});
+
+describe("buildSystemBrief: an open B1 Church role with no volunteer group (issue 54)", () => {
+  it("lists no one and says why, never an empty team that would read as nobody on it being clear", () => {
+    const capture = b1NoGroupCapture();
+    const { brief: b } = brief(capture);
+    const sound = b.findings.find(f => f.id === "need:POS-sound")!;
+    expect(sound).toMatchObject({ kind: "needs-people", tone: "decision", remaining: 1 });
+    expect(sound).not.toHaveProperty("people");
+    expect(sound.why).toEqual([
+      "B1 Church asks for 1 person for Sound, and nobody has said yes or is waiting to answer.",
+      "Ozzie counts each person once, and doesn't count anyone who said no.",
+      "No volunteer group is set for this role in B1 Church, so Ozzie can't suggest who could help.",
+    ]);
+    // No note saying the team was checked and nobody is clear, even were a leader listed.
+    expect(canEscalate({ ...sound, leaders: ["PER-wren"] })).toBe(false);
+    // A role with a group keeps its list, said as before.
+    const guitar = b.findings.find(f => f.id === "need:POS-guitar")!;
+    expect(guitar.people?.suggestions.map(p => p.person_id)).toEqual(["PER-bram"]);
+    expect(guitar.why[2]).toBe("People are listed from this role's team in B1 Church, checked against their blockouts and other plans. They are not ranked.");
+  });
+
+  it("a role whose group has nobody else to list keeps its list, empty", () => {
+    const keys = brief(b1NobodyClearCapture()).brief.findings.find(f => f.id === "need:POS-keys")!;
+    expect(keys.people).toEqual({ suggestions: [], conflicts: [], unverified: [], left_out: [] });
+    expect(keys.why[2]).toBe("People are listed from this role's team in B1 Church, checked against their blockouts and other plans. They are not ranked.");
   });
 });
 

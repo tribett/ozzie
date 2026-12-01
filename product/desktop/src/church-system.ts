@@ -8,7 +8,7 @@
 // name and the words the person typed for its address. Native text is never shown: each outcome is a closed word.
 import { invoke } from "@tauri-apps/api/core";
 import { createContext, useContext, useEffect, useState } from "react";
-import { cannotSee, howToConnect } from "../../../core/src/church-systems/facts.js";
+import { cannotSee, howToConnect, noOneToList } from "../../../core/src/church-systems/facts.js";
 import { isKnownZone, SYSTEM_IDS, SYSTEMS, untimed, type SystemId } from "../../../core/src/church-systems/types.js";
 import { isDateOnly } from "../../../core/src/read-result.js";
 import { buildVariant, keychainName, type BuildVariant } from "./build-variant.js";
@@ -320,6 +320,12 @@ export interface SystemWords {
   howEnd: string;
   /** An open role's card when the system ties no team to its roles (Breeze); null where it does. */
   noTeam: string | null;
+  /**
+   * An open role's card when the system ties a team to each role and this role has none, so no one is listed (B1 Church:
+   * a role with no volunteer group, issue 54); null for Planning Center, whose roles always have a team, and for a system
+   * that ties none (`noTeam`).
+   */
+  noGroup: string | null;
   /** An open role still open after the person decided it, as the system's count says it. */
   remaining: (n: number) => string;
   /** Nothing chosen yet (NOT_CHOSEN): pages lead to "What does your church use?" instead of a system's own step. */
@@ -335,7 +341,7 @@ const PLANNING_CENTER: SystemWords = Object.freeze({
   say: (text: string) => text, reads: null,
   // Reading changes nothing; the one change a leader may confirm (planning-center-changes.ts) is never made from a card's reading.
   howEnd: "Why I flagged this lists the rule and the facts. Every read in the latest check is on What happened. Reading it changed nothing in Planning Center.",
-  noTeam: null,
+  noTeam: null, noGroup: null,
   // The leader's own decision changed nothing in Planning Center (true whether or not Ozzie can add people there).
   remaining: (n: number) => `Planning Center still shows ${n === 1 ? "1 remaining request" : `${n} remaining requests`}; your decision here didn't change anything there.`,
 });
@@ -358,7 +364,8 @@ const other = (system: SystemId): SystemWords => {
       // Breeze leaves the number wanted empty on live roles (breeze.rs): said only where it gives one (release review).
       : ["The event and its time", "Its roles, and how many people each needs where Breeze gives a number", "Who is scheduled and how each answered", "Their names, kept on this Mac"],
     howEnd: `Why I flagged this lists the rule and the facts. Nothing in ${name} changed.`,
-    noTeam: SYSTEMS[system].teamMembers ? null : `${name} doesn't tie a team to each role, so Ozzie can't suggest who could help.`,
+    noTeam: SYSTEMS[system].teamMembers ? null : noOneToList(system),
+    noGroup: SYSTEMS[system].teamMembers ? noOneToList(system) : null,
     remaining: (n: number) => `By ${name}'s numbers, ${n === 1 ? "1 more person is" : `${n} more people are`} still needed; Ozzie hasn't changed anything there.`,
   });
 };

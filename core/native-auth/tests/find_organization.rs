@@ -30,6 +30,17 @@ impl CredentialStore for MemoryStore {
         self.0.lock().unwrap().remove(&format!("{w}:{o}"));
         Ok(())
     }
+    /// Every saved (workspace, organization), as `MacKeychain` lists them from attributes.
+    fn accounts(&self) -> Result<Vec<(String, String)>, StoreError> {
+        Ok(self
+            .0
+            .lock()
+            .unwrap()
+            .keys()
+            .filter_map(|key| key.rsplit_once(':'))
+            .map(|(w, o)| (w.to_string(), o.to_string()))
+            .collect())
+    }
 }
 /// Names `organization` at userinfo and records every revoked token.
 struct Church {
@@ -365,13 +376,31 @@ fn a_sign_in_never_revokes_or_deletes_another_organizations_connection_on_its_ow
         auth.adopt_found().unwrap().status().unwrap().organization,
         "2002"
     );
-    // A sign-in that saves nothing.
-    let unusable = Church::new("0");
+    // A sign-in that saves nothing, handed back the very credential saved for 2002 (review M1):
+    // that sign-in is kept and nothing is signed out.
+    let shared = Church::new("0");
+    assert!(sign_in(&finder(store.clone(), shared.clone()), Scopes::Services).is_err());
+    assert!(shared.revoked.lock().unwrap().is_empty());
+    let theirs = String::from_utf8(store.get("local:2002", "2002").unwrap().unwrap()).unwrap();
+    assert!(theirs.contains("fictional-found-access"));
+    // One with a credential of its own, which no sign-in saved here is, is signed out (issue 49);
+    // nobody else's is.
+    let unusable = Arc::new(Church {
+        organization: "0",
+        access: "fictional-unusable-access",
+        refresh: "fictional-unusable-refresh",
+        revoked: Mutex::default(),
+    });
     assert!(sign_in(&finder(store.clone(), unusable.clone()), Scopes::Services).is_err());
     let saved = String::from_utf8(store.get("local:1001", "1001").unwrap().unwrap()).unwrap();
     assert!(saved.contains("fictional-earlier-access"));
+    let theirs = String::from_utf8(store.get("local:2002", "2002").unwrap().unwrap()).unwrap();
+    assert!(theirs.contains("fictional-found-access"));
     assert!(church.revoked.lock().unwrap().is_empty());
-    assert!(unusable.revoked.lock().unwrap().is_empty());
+    assert_eq!(
+        unusable.revoked.lock().unwrap().as_slice(),
+        ["fictional-app-client/fictional-unusable-refresh"]
+    );
 }
 
 /// Fails every read of the slot, so the finder can't see what it would overwrite.

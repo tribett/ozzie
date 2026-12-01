@@ -70,7 +70,8 @@ export const SERVICE = {
   eyebrow: "Step 3 of 3",
   whichTitle: "Which service should Ozzie watch?",
   findingTitle: "Finding your services in Planning Center",
-  whichBody: "Your church has more than one kind of service in Planning Center. Ozzie watches one for now; you can change it any time in Settings.",
+  // Ozzie can watch more than one (watch-another.tsx), so this never says "one for now" (website audit, issue 56).
+  whichBody: "Your church has more than one kind of service in Planning Center. Choose one to start with. Later, in Settings, you can change it or choose Watch another service.",
   whichHelp: "Not sure? Choose the one most of your volunteers serve at.",
   showAll: (n: number) => `Show all ${n} services`,
   nothingFold: (n: number) => `Services with nothing planned yet (${n})`,

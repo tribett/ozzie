@@ -563,7 +563,8 @@ describe("Today names the decisions (audit item 17)", () => {
     const { named, more } = decisionLines(many, { rooms: 2, followUps: 1 }, ET);
     expect(named).toHaveLength(DECISIONS_NAMED);
     expect(more).toBe(7 - 5 + 2 + 1);
-    expect(named[0]!.text).toBe("Role 0: 2 more people needed, this Sunday. No one else on the team is clear for that time.");
+    // A role with no time of its own: "for that time" is never said of none (review L1).
+    expect(named[0]!.text).toBe("Role 0: 2 more people needed, this Sunday. No one else on the team is clear.");
     expect(decisionLines([], { rooms: 2, followUps: 1 }, ET).named.map(l => l.text)).toEqual(["2 room booking overlaps to review.", "A follow-up has no owner and is past due."]);
     // Worth a look and what the person resolved are never named here.
     expect(decisionLines([{ state: "open", finding: { key: "l", kind: "streak", tone: "look" } }, { state: "resolved", finding: { key: "r", kind: "needs-people", tone: "decision" } }],

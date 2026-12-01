@@ -8,6 +8,9 @@ import { buildSundayBrief, needKey, sundayShownCount, type Finding, type SundayB
 import { applyDecisions, decide } from "../src/sunday-decisions.js";
 import { buildSpokenBriefing, MAX_SPOKEN_CHARS, MAX_SPOKEN_SECONDS, SPOKEN_WORDS_PER_MINUTE } from "../src/spoken-briefing.js";
 import { wednesdayCapture, wednesdayWithOperations, wednesdayWords } from "./fixtures/service-days/wednesday.js";
+import { buildSystemBrief } from "../src/church-systems/brief.js";
+import type { SystemCapture } from "../src/church-systems/types.js";
+import { b1NobodyClearCapture, b1NoGroupCapture, breezeCapture, NOW as SYSTEM_NOW } from "./church-systems/fixtures.js";
 
 const rules = { sundayLeads: [{ team_id: TEAMS.nursery, lead_position: "Nursery lead" }], checkInAfterSundaysInARow: 3 };
 const capture = nov22Capture();
@@ -376,5 +379,35 @@ describe("spoken briefing: every service's own rooms and group meetings", () => 
       alsoOperations: { first: "Weekend Service", also: [{ plan_id: "94000001", service: "Youth Night", operations: stale }] } }, { timeZone: tz });
     expect(section(old, "intro")).toEqual(["Here is today's briefing. 3 things need a decision, and 4 are worth a look."]);
     expect(section(old, "unchecked")).toContain("Rooms and group meetings aren't shown: they were read more than 30 minutes ago.");
+  });
+});
+
+describe("an open role on another church system, spoken (issue 54)", () => {
+  const decisions = (b: SundayBrief, timeZone: string) => buildSpokenBriefing({ attention: null, sunday: b }, { timeZone }).sections.find(x => x.id === "decisions")?.sentences ?? [];
+  const systemBrief = (c: SystemCapture) => { const built = buildSystemBrief(c, { confirmedZone: c.church.time_zone }, SYSTEM_NOW); if (!built.ok) throw new Error(built.reason); return built.brief; };
+  const of = (lines: string[], role: string) => lines.find(l => l.includes(`${role} still needs`));
+
+  it("a B1 Church role with no volunteer group says why no one is listed, never that no one on a team is clear", () => {
+    expect(of(decisions(systemBrief(b1NoGroupCapture()), "America/Chicago"), "Sound"))
+      .toBe("Sound still needs one more person at the 9:00 AM service. No volunteer group is set for this role in B1 Church, so Ozzie can't suggest who could help.");
+  });
+
+  it("a B1 Church role whose group has nobody clear says so once, as before", () => {
+    expect(of(decisions(systemBrief(b1NobodyClearCapture()), "America/Chicago"), "Keys"))
+      .toBe("Keys still needs one more person at the 9:00 AM service. No one else on this team is clear for this time.");
+  });
+
+  it("Breeze says it ties no team to its roles, never that no one on the team is clear", () => {
+    const answered = breezeCapture({ assignments: [
+      { id: "71001", position_id: "9627", person_id: "157801", status: "accepted", asked: null },
+      { id: "71002", position_id: "9628", person_id: "157802", status: "accepted", asked: null }] });
+    expect(of(decisions(systemBrief(answered), "America/New_York"), "Teacher"))
+      .toBe("For Sunday, Teacher still needs one more person at the 10:30 AM service. Breeze doesn't tie a team to each role, so Ozzie can't suggest who could help.");
+  });
+
+  it("with no list and no system it can name, says nothing about a team", () => {
+    const b = systemBrief(b1NoGroupCapture());
+    const unnamed = { ...b, findings: b.findings.map(f => { const copy = { ...f }; delete copy.source; return copy; }) };
+    expect(of(decisions(unnamed, "America/Chicago"), "Sound")).toBe("Sound still needs one more person at the 9:00 AM service.");
   });
 });

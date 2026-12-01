@@ -156,6 +156,17 @@ describe("a brand-new Mac on B1 Church", () => {
 });
 
 describe("a fresh Mac that hasn't chosen what its church uses (round 5)", () => {
+  it("Planning Center's first screen leads back to the choice, for someone who picked it by mistake (stranger walkthrough 2026-11-30)", async () => {
+    const app = await launch();
+    await app.waitFor("What does your church use?");
+    await app.press("Planning Center");
+    await app.waitFor("Connect Planning Center");
+    await app.press("Use a different system");
+    await app.waitFor("What does your church use?");
+    expect(dom.seen()).not.toContain("Connect Planning Center");
+    expect(dom.seen()).toContain("No church system connected yet");
+  }, 60_000);
+
   it("speaks neutrally everywhere and leads back to the choice, never assuming Planning Center", async () => {
     const app = await launch();
     await app.waitFor("What does your church use?");
@@ -456,6 +467,9 @@ describe("a Mac set up on B1 Church, opened again", () => {
     await vi.advanceTimersByTimeAsync(1000);
     expect(JSON.parse(storage.getItem("ozzie.church-system.v1")!)).toMatchObject({ main: "planning-center" });
     expect(dom.seen()).not.toContain("What does your church use?");
+    // A Mac that has been a Planning Center church changes system in Settings, which also lets Planning Center go: the
+    // first screen's own way back is only for a Mac that never was one (review M1).
+    expect(dom.seen()).not.toContain("Use a different system");
   }, 60_000);
 
   it("after a switch from Planning Center, nothing of a saved Planning Center check shows beside B1 Church's", async () => {

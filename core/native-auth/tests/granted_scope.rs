@@ -9,7 +9,7 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-const KEY: &str = "fictional-workspace:1001";
+const KEY: &str = "local:1001:1001";
 
 #[derive(Default)]
 struct MemoryStore(Mutex<std::collections::HashMap<String, Vec<u8>>>);
@@ -27,6 +27,17 @@ impl CredentialStore for MemoryStore {
     fn delete(&self, w: &str, o: &str) -> Result<(), StoreError> {
         self.0.lock().unwrap().remove(&format!("{w}:{o}"));
         Ok(())
+    }
+    /// Every saved (workspace, organization), as `MacKeychain` lists them from attributes.
+    fn accounts(&self) -> Result<Vec<(String, String)>, StoreError> {
+        Ok(self
+            .0
+            .lock()
+            .unwrap()
+            .keys()
+            .filter_map(|key| key.rsplit_once(':'))
+            .map(|(w, o)| (w.to_string(), o.to_string()))
+            .collect())
     }
 }
 impl MemoryStore {
@@ -137,7 +148,7 @@ impl Http for Shared {
 }
 fn binding() -> Binding {
     Binding {
-        workspace: "fictional-workspace".into(),
+        workspace: "local:1001".into(),
         organization: "1001".into(),
         client_id: "fictional-client".into(),
     }
@@ -356,7 +367,8 @@ fn a_new_sign_in_revokes_the_credential_it_replaces() {
     http.token("fictional-a2", Some("fictional-r2"), Some(SERVICES));
     sign_in(&auth, Scopes::Services).unwrap();
     assert_eq!(http.revoked().len(), 1);
-    // A failed sign-in replaces nothing and revokes nothing.
+    // A failed sign-in replaces nothing: the saved credential stays and is not revoked. Its own
+    // refused credential, which nothing keeps, is (issue 49).
     *http.organization.lock().unwrap() = "1002".into();
     http.token("fictional-a3", Some("fictional-r3"), Some(SERVICES));
     assert_eq!(
@@ -364,7 +376,10 @@ fn a_new_sign_in_revokes_the_credential_it_replaces() {
         Some(AuthError::OrganizationUnverified)
     );
     assert!(store.saved().unwrap().contains("fictional-a2"));
-    assert_eq!(http.revoked().len(), 1);
+    assert_eq!(
+        http.revoked()[1..],
+        [("fictional-r3".into(), "refresh_token".into())]
+    );
     *http.organization.lock().unwrap() = "1001".into();
     // After a restart the saved credential is still replaced and revoked; a failed revoke never
     // fails the new sign-in.
@@ -374,7 +389,7 @@ fn a_new_sign_in_revokes_the_credential_it_replaces() {
     sign_in(&restarted, Scopes::Services).unwrap();
     assert!(store.saved().unwrap().contains("fictional-a4"));
     assert_eq!(
-        http.revoked()[1..],
+        http.revoked()[2..],
         [("fictional-r2".into(), "refresh_token".into())]
     );
     // A replaced credential without a refresh token is revoked by its access token.
@@ -382,7 +397,7 @@ fn a_new_sign_in_revokes_the_credential_it_replaces() {
     http.token("fictional-a5", Some("fictional-r5"), Some(SERVICES));
     sign_in(&restarted, Scopes::Services).unwrap();
     assert_eq!(
-        http.revoked()[2..],
+        http.revoked()[3..],
         [("fictional-a4".into(), "access_token".into())]
     );
     // Disconnect, then sign in: nothing left to replace.

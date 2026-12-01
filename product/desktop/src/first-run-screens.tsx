@@ -15,6 +15,7 @@ export const FIRST_RUN = {
   connect: "Connect Planning Center",
   example: "See an example church first",
   allPromises: "Read all of Ozzie's promises",
+  chooseAgain: "Use a different system",
   free: "Free and open source.",
   promisesTitle: "What Ozzie does, and what it never does",
   readsTitle: "Everything Ozzie can read from Planning Center",
@@ -112,7 +113,11 @@ const Checks = ({ lines }: { lines: readonly string[] }) =>
   <ul className="fr-checks">{lines.map(line => <li key={line}><Icon name="check" small /><span>{line}</span></li>)}</ul>;
 
 /** S1: one sentence, three promises, one button, and a quiet way to look first. */
-export function FirstScreen({ onConnect, onExample, onPromises }: { onConnect: () => void; onExample: () => void; onPromises: () => void }) {
+export function FirstScreen({ onConnect, onExample, onPromises, onChooseAgain }: {
+  onConnect: () => void; onExample: () => void; onPromises: () => void;
+  /** Back to "What does your church use?", for someone who chose Planning Center by mistake; absent where there is no choice to go back to. */
+  onChooseAgain?: (() => void) | undefined;
+}) {
   const title = useTitleFocus<HTMLHeadingElement>("first");
   return <section className="fr" aria-labelledby="fr-title">
     <h1 id="fr-title" className="fr-title" tabIndex={-1} ref={title}>{FIRST_RUN.title}</h1>
@@ -121,6 +126,7 @@ export function FirstScreen({ onConnect, onExample, onPromises }: { onConnect: (
       <button type="button" className="btn btn-primary fr-primary" onClick={onConnect}>{FIRST_RUN.connect}</button>
       <button type="button" className="fr-link" onClick={onExample}>{FIRST_RUN.example}</button>
       <button type="button" className="fr-link" onClick={onPromises}>{FIRST_RUN.allPromises}</button>
+      {onChooseAgain && <button type="button" className="fr-link" onClick={onChooseAgain}>{FIRST_RUN.chooseAgain}</button>}
     </div>
     <p className="fr-small">{FIRST_RUN.free}</p>
   </section>;

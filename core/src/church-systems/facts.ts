@@ -193,7 +193,7 @@ const NO_CHECKS = (name: string) => `Ozzie doesn't read background checks from $
 const CANNOT_SEE: Readonly<Record<SystemId, readonly string[]>> = Object.freeze({
   b1: Object.freeze([
     // B1 lists a blockout only until its last day begins in UTC.
-    "Ozzie can't check B1 Church blockouts that end on the day of a service once that day has begun in Greenwich time (6 pm the evening before in Chicago in winter, 7 pm in summer): B1 stops listing them then.",
+    "Ozzie can't check B1 Church blockouts that end on the day of a service once that day has begun in Greenwich time (the afternoon or evening before in North and South America): B1 stops listing them then.",
     "Ozzie can't tell whether your church chose the time zone B1 Church shows, or B1 set it for you.",
     "Ozzie doesn't read attendance from B1 Church yet.",
     "Ozzie doesn't read how many times a B1 Church form was filled in: for most forms B1 shares that only with a key that can make changes.",
@@ -329,6 +329,15 @@ export function noRoles(system: SystemId): readonly string[] {
 /** What the page says beside a role whose number needed is null because the system didn't share one; null for systems with no Sunday check. */
 export const unknownNeed = (system: SystemId): string | null =>
   SYSTEMS[system].sundayCheck ? `${SYSTEMS[system].name} didn't share a number of people needed for this role.` : null;
+
+/**
+ * Said, once, where an open role would list who could help and lists no one because there is no team to list from: the
+ * system ties no team to its roles (Breeze), or it does and this role has no volunteer group (B1 Church, issue 54).
+ * Never "no one on the team is clear", which would say more than Ozzie knows.
+ */
+export const noOneToList = (system: SystemId): string => SYSTEMS[system].teamMembers
+  ? `No volunteer group is set for this role in ${SYSTEMS[system].name}, so Ozzie can't suggest who could help.`
+  : `${SYSTEMS[system].name} doesn't tie a team to each role, so Ozzie can't suggest who could help.`;
 
 /** What the page says about the people on the service with no role (`on_service_count`); null when there are none. */
 export function onServiceWithoutRole(count: number): string | null {

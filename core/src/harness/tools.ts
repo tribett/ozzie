@@ -37,6 +37,7 @@ import type { OperationsResult } from "../operations-findings/index.js";
 import { shownUncertainties, type BriefPerson, type Finding, type SundayBrief } from "../sunday-brief.js";
 import { isOperationsRead, LIVE_CHECK_VALID_MS, type SundayCapture, type SundayRules } from "../sunday-capture.js";
 import { backgroundChecksOn, forModels } from "../kids-rules.js";
+import { SYSTEMS } from "../church-systems/types.js";
 import { applyDecisions, type DecidedItem, type DecisionChoice, type SundayDecision } from "../sunday-decisions.js";
 import { HARNESS_LIMITS, NATIVE_TOOL_ALLOWLIST, type Completeness, type ToolEnvelope, type ToolName, type ToolSpec } from "./contract.js";
 import { envelopeProblems, isIsoTime, sentenceFits, TOOL_SPEC_LIST } from "./fixed.js";
@@ -331,6 +332,8 @@ interface Result {
   completeness: Completeness; check_time: string; source: string; payload: Record<string, unknown>; list?: string;
   /** The overview's: what this Mac knows about each of its Services rows, by place (unverifiedPart). Never sealed into the result. */
   parts?: readonly (UnverifiedPart | null)[];
+  /** Who could help's: the role has no volunteer group (noGroup). Never sealed into the result. */
+  noGroup?: boolean;
 }
 interface Listed { id: string; person: string; status: Status; reasons?: string[] }
 const SERVICES = "Planning Center Services";
@@ -342,6 +345,8 @@ export class HarnessTools {
   readonly #numbering = new Map<string, Numbering>();
   /** Each overview given out (by contentKey): what this Mac knows about its rows, by place. On this Mac only. */
   readonly #parts = new Map<string, readonly (UnverifiedPart | null)[]>();
+  /** Each who-could-help result given out (by contentKey) for a role with no volunteer group (noGroup). On this Mac only. */
+  readonly #noGroup = new Set<string>();
   constructor(data: HarnessData, session: HarnessSession = new HarnessSession(), options: HarnessToolsOptions = {}) {
     this.#data = data;
     this.session = session;
@@ -349,7 +354,8 @@ export class HarnessTools {
   }
   get data(): HarnessData { return this.#data; }
   /** The app's newest check (after its own refresh, or a person opening another Sunday). */
-  update(data: HarnessData): void { this.#data = data; }
+  // A new check may give a role a volunteer group: what was remembered of roles with none is of the old one (review L-A).
+  update(data: HarnessData): void { this.#data = data; this.#noGroup.clear(); }
 
   /**
    * Runs one tool for a task (`task`: its id, so fact ids are unique within it). Throws ToolFailure: "denied" for an
@@ -369,6 +375,11 @@ export class HarnessTools {
       this.#parts.delete(contentKey(envelope));
       this.#parts.set(contentKey(envelope), out.parts);
       for (const old of this.#parts.keys()) { if (this.#parts.size <= KEEP_PARTS) break; this.#parts.delete(old); }
+    }
+    if (out.noGroup) {
+      this.#noGroup.delete(contentKey(envelope));
+      this.#noGroup.add(contentKey(envelope));
+      for (const old of this.#noGroup) { if (this.#noGroup.size <= KEEP_PARTS) break; this.#noGroup.delete(old); }
     }
     return envelope;
   }
@@ -423,10 +434,10 @@ export class HarnessTools {
     if (mode !== "live") return false;
     return own || (checkedAt !== null && Date.parse(this.#now()) > Date.parse(checkedAt) + LIVE_CHECK_VALID_MS);
   }
-  #servicesResult(payload: Record<string, unknown>, list?: string, scope: Scope = [], parts?: readonly (UnverifiedPart | null)[]): Result {
+  #servicesResult(payload: Record<string, unknown>, list?: string, scope: Scope = [], parts?: readonly (UnverifiedPart | null)[], noGroup = false): Result {
     const own = this.#reads(scope), at = this.#checkedAt(scope);
     const completeness: Completeness = this.#stale(at, own.stale) ? "stale" : own.failed ? "partial" : "complete";
-    return { source: this.#data.source ?? SERVICES, check_time: checkTime(at), completeness, payload, ...(list ? { list } : {}), ...(parts ? { parts } : {}) };
+    return { source: this.#data.source ?? SERVICES, check_time: checkTime(at), completeness, payload, ...(list ? { list } : {}), ...(parts ? { parts } : {}), ...(noGroup ? { noGroup } : {}) };
   }
   /**
    * When the check read: for a scope, the earliest of its services' own read times when the app gave them all (review B,
@@ -485,6 +496,12 @@ export class HarnessTools {
   }
   /** A church on B1 Church or Breeze: no team leaders, no Planning Center counts, no lead, room or kids rules of Planning Center's. */
   get #other(): boolean { return this.#data.source !== undefined; }
+  /**
+   * A church system that ties no team to its roles (Breeze), by what it is: an open role there lists no one (NO_TEAM). A
+   * B1 Church role with no volunteer group lists no one either (issue 54), but B1 does tie teams to roles, and the fixed
+   * words have none for that role: it is said as before, an empty list, never as a system with no teams.
+   */
+  get #teamless(): boolean { return Object.values(SYSTEMS).find(s => s.name === this.#data.source)?.teamMembers === false; }
   /** Whether a request was sent: B1 Church says; Breeze doesn't, so it is "not known" rather than "not sent". */
   #request(f: Finding): string {
     return f.notification === "sent" ? "request sent, no answer yet" : f.notification === "unsent" || !this.#other ? "request not sent yet" : NOT_KNOWN;
@@ -525,6 +542,16 @@ export class HarnessTools {
     const index = number(row["fact"]) - number((envelope.payload as Record<string, unknown> | null)?.["fact"]) - 1;
     const part = Number.isSafeInteger(index) && index >= 0 ? this.#parts.get(contentKey(envelope))?.[index] : undefined;
     return part ? { ...part, reasons: [...part.reasons] } : null;
+  }
+  /**
+   * On this Mac only: whether a who-could-help result this Mac gave out here is for a role with no volunteer group, on a
+   * system that ties teams to roles (B1 Church, issue 54; review M2), so the answer written here says what its Services
+   * card says instead of "the check listed 0 people" on a team there isn't. The fixed words have none for it, so the
+   * result itself is the empty list it always was. False for a result this Mac didn't give out here (another session, a
+   * copy). Nothing new is read, and what each tool returns stays exactly as it was.
+   */
+  noGroup(envelope: ToolEnvelope): boolean {
+    return envelope.tool === "sunday.who_could_help" && this.#noGroup.has(contentKey(envelope));
   }
   /**
    * What this Mac knows about a part of the check that couldn't be verified (UnverifiedPart), for an overview for `scope`:
@@ -697,7 +724,7 @@ export class HarnessTools {
           confirmed: [...new Set(f.confirmed ?? [])].sort(byId).map(id => this.#person(id)),
           // A system that ties no team to its roles (Breeze) lists no one: said as that, never as nobody on the team.
           people_listed: p ? { no_overlap_found: p.suggestions.length, possible_conflict: p.conflicts.length, needs_confirmation: p.unverified.length, left_out: p.left_out.length }
-            : this.#other ? NO_TEAM : { no_overlap_found: 0, possible_conflict: 0, needs_confirmation: 0, left_out: 0 },
+            : this.#teamless ? NO_TEAM : { no_overlap_found: 0, possible_conflict: 0, needs_confirmation: 0, left_out: 0 },
           ...(this.#other ? {} : { team_leaders: this.#leaders(f) }), ...this.#decision(decided.get(f.id)),
         }];
       }
@@ -762,7 +789,9 @@ export class HarnessTools {
       const target = this.session.target(role);
       const unknown = this.#other && target?.kind === "role"
         ? brief.positions.filter(p => p.name.trim() === target.name && p.remaining === null) : [];
-      if (unknown.length && unknown.every(p => p.team_id === "?")) return this.#servicesResult({ ...scoped, asked_for: { role }, people_listed: NO_TEAM, people: [] }, "people", scope);
+      // By what the system is, never by a role's stand-in team ("?"), which a B1 Church role with no volunteer group has
+      // too (issue 54, review M2): B1 does tie teams to roles, so its role of unknown need is said as one.
+      if (unknown.length && this.#teamless) return this.#servicesResult({ ...scoped, asked_for: { role }, people_listed: NO_TEAM, people: [] }, "people", scope);
       if (unknown.length) return this.#servicesResult({ ...scoped, asked_for: { role }, open_need: NOT_KNOWN, people: [] }, undefined, scope);
       // For a service with no such need, the role by a label that restores without another service's name (review A,
       // round 2, L4): its name, on no team.
@@ -770,7 +799,7 @@ export class HarnessTools {
       return this.#servicesResult({ ...scoped, asked_for: { role }, ...plain, open_need: "none in the last check", people: [] }, undefined, scope);
     }
     // A system that ties no team to its roles (Breeze): the role's times, and that no one can be listed, never an empty team.
-    if (this.#other && findings.every(f => !f.people)) {
+    if (this.#teamless && findings.every(f => !f.people)) {
       return this.#servicesResult({ ...scoped, asked_for: { role }, times: findings.map(f => ({ role, time: span(f.position?.interval, zone), remaining: f.remaining ?? NOT_KNOWN })),
         people_listed: NO_TEAM, people: [] }, "people", scope);
     }
@@ -778,13 +807,16 @@ export class HarnessTools {
     // a list cut for length (fit) leaves out the last team's people first. Scoped to a service, always by each team's own
     // label, which restores with its service on this Mac, so every line names the service it is about.
     const teams = scope.length && this.#data.serviceOfTeam ? this.#ownTeams(findings) : this.#byTeam(findings);
+    // A role with no volunteer group on a system that ties teams to roles (B1 Church, issue 54): the result is the empty
+    // list it always was, and only this Mac keeps that there is no team behind it (noGroup).
+    const noGroup = this.#other && findings.every(f => !f.people);
     return this.#servicesResult({
       ...scoped, asked_for: { role },
       times: teams ? teams.flatMap(([label, own]) => own.map(f => ({ role: label, time: span(f.position?.interval, zone), remaining: f.remaining ?? NOT_KNOWN })))
         : findings.map(f => ({ role, time: span(f.position?.interval, zone), remaining: f.remaining ?? NOT_KNOWN })),
       people: teams ? teams.flatMap(([label, own]) => this.#people(own).map(p => ({ role: label, ...p }))) : this.#people(findings).map(p => ({ role, ...p })),
       order: "in no particular order, not ranked", willingness: "not recorded; no overlap found doesn't mean free or willing, only the person can say",
-    }, "people", scope);
+    }, "people", scope, undefined, noGroup);
   }
 
   #pending(scope: Scope = []): Result {

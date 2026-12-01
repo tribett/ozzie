@@ -9,6 +9,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(() => new Promise(() => {
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(() => Promise.resolve(() => {})) }));
 import { decideService, NOT_PLANNED, othersLine, progressLines, scheduledCounts, timesText, YourService, type ResultView } from "../src/your-service.js";
 import { parsePick } from "../src/onboarding-bridge.js";
+import { WATCH_ANOTHER } from "../src/watch-another.js";
 import type { SundayCapture } from "../../../core/src/sunday-capture.js";
 import type { Settings } from "../src/sunday-source.js";
 import { fakeNative, NOTHING_PLANNED, pickReply, planNext, SATURDAY_NIGHT, SUNDAY_MORNING, YOUTH_NIGHT } from "./onboarding-fakes.js";
@@ -69,6 +70,9 @@ describe("which service Ozzie watches", () => {
     expect(text).toContain("Saturday, November 21 · 5:00 PM");
     expect(text).toContain("Services with nothing planned yet (1)");
     expect(text).not.toMatch(/usual|recommended/iu);
+    // Ozzie can watch more than one service: the question says how, never "one for now" (issue 56).
+    expect(text).toContain(`Later, in Settings, you can change it or choose ${WATCH_ANOTHER}.`);
+    expect(text).not.toMatch(/one for now/u);
     expect(s.settings().planId).toBe("");
     expect(s.read).not.toHaveBeenCalled();
     await s.act(async () => { dom.press(buttonStarting("Saturday Night")!); });

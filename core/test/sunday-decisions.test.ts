@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { buildSundayBrief, leadKey, needKey, type Finding, type SundayBrief } from "../src/sunday-brief.js";
 import type { SundayCapture, SundayRules } from "../src/sunday-capture.js";
 import { LATER, nov22Capture, nov22LaterCapture, PEOPLE, TEAMS } from "../src/fictional-sunday.js";
+import { buildSystemBrief } from "../src/church-systems/brief.js";
+import { b1NoGroupCapture, NOW as SYSTEM_NOW } from "./church-systems/fixtures.js";
 import {
   applyDecisions, changeText, decide, decisionsStorageKey, loadDecisions, openCount, REASON_MAX, saveDecisions,
   withDecision, withoutDecision, type Change, type KeyValueStore, type SundayDecision,
@@ -86,6 +88,23 @@ describe("reopening after a later check", () => {
     const changed = item(brief(capture), [d], d.key);
     expect(changed).toMatchObject({ state: "reopened", changes: [{ code: "suggestions-changed", added: [], removed: [PEOPLE.riley] }] });
     expect(changeText(changed.changes[0]!, nameOf)).toBe("Who could help changed: Riley Thornbury is no longer clear for this time.");
+  });
+
+  it("a B1 Church role with no volunteer group, decided before issue 54 gave it no list, stays resolved", () => {
+    const capture = b1NoGroupCapture();
+    const built = buildSystemBrief(capture, { confirmedZone: capture.church.time_zone }, SYSTEM_NOW);
+    if (!built.ok) throw new Error(built.reason);
+    const sound = need(built.brief, "Sound");
+    expect(sound.people).toBeUndefined();
+    // Before issue 54 the role came with a list from the check's stand-in team ("?"), which no one is on: empty.
+    const before: Finding = { ...sound, people: { suggestions: [], conflicts: [], unverified: [], left_out: [] } };
+    const d = decide(before, "covered-outside", "A parent is running sound", AT);
+    expect(d.facts).toEqual({ remaining: 1, confirmed: [], suggestions: [] });
+    expect(item(built.brief, [d], d.key)).toMatchObject({ state: "resolved", decision: d, changes: [] });
+    // Decided since, with no list, the same.
+    const now = decide(sound, "covered-outside", "A parent is running sound", AT);
+    expect(now.facts).toEqual(d.facts);
+    expect(item(built.brief, [now], now.key)).toMatchObject({ state: "resolved", changes: [] });
   });
 
   it("a need that went down is not a reason to bring it back", () => {

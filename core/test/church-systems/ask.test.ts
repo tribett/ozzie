@@ -16,8 +16,8 @@ import { suggestedQuestions } from "../../src/ask.js";
 import { buildSystemBrief } from "../../src/church-systems/brief.js";
 import { systemHarnessCapture } from "../../src/church-systems/harness.js";
 import { SYSTEMS, type SystemCapture } from "../../src/church-systems/types.js";
-import { b1Capture, breezeCapture, breezeUntimedCapture, NOW } from "./fixtures.js";
-import { allEnvelopes } from "../harness/fixtures.js";
+import { b1Capture, b1NoGroupCapture, b1NobodyClearCapture, breezeCapture, breezeUntimedCapture, NOW } from "./fixtures.js";
+import { allEnvelopes, FRESH, harnessData } from "../harness/fixtures.js";
 
 const skills = await bundledSkills();
 const RULES = { sundayLeads: [], checkInAfterSundaysInARow: 3, kidsTeams: [{ team_id: "GRP-worship", min_confirmed: 2 }] };
@@ -36,7 +36,9 @@ const strings = (v: unknown): string[] => typeof v === "string" ? [v] : Array.is
 
 describe("Ask's tools over a church on B1 Church or Breeze", () => {
   it("fit the closed grammar, name the system as the source, and hold no name, role name or church name", async () => {
-    for (const capture of [b1Capture(), breezeAnswers()]) {
+    // b1NoGroupCapture: a B1 Church role with no volunteer group (issue 54), with a need B1 gave and one it didn't (M2).
+    const unknownSound = b1NoGroupCapture({ positions: b1NoGroupCapture().positions.map(p => p.id === "POS-sound" ? { ...p, needed: null } : p) });
+    for (const capture of [b1Capture(), breezeAnswers(), b1NoGroupCapture(), unknownSound]) {
       const name = SYSTEMS[capture.system].name;
       const envelopes = await allEnvelopes(dataFor(capture));
       expect(envelopes.length, name).toBeGreaterThan(5);
@@ -86,6 +88,103 @@ describe("Ask's tools over a church on B1 Church or Breeze", () => {
     for (const p of people) expect(p.person).toMatch(/^\[Person \d+\]$/u);
     const pending = await tools.run("sunday.pending_requests", {}, signal);
     expect((pending.payload as { pending: Record<string, unknown>[] }).pending.map(p => p["request"])).toEqual(["request not sent yet"]);
+  });
+
+  it("B1 Church: a role with no volunteer group is never said as a system that ties no team to its roles (issue 54)", async () => {
+    // Ask's fixed words (vocabulary.json, which the hosted site checks against its own copy) have none for a role with no
+    // group, so its results stay as they were before the brief stopped listing it: no one listed, never Breeze's words.
+    const data = dataFor(b1NoGroupCapture());
+    const session = new HarnessSession();
+    const tools = new HarnessTools(data, session, { now: () => NOW });
+    const signal = new AbortController().signal;
+    const needs = await tools.run("sunday.open_needs", {}, signal);
+    expect(envelopeProblems(needs)).toEqual([]);
+    const sound = (needs.payload as { needs: Record<string, unknown>[] }).needs.find(r => r["role"] === session.role("Sound"))!;
+    expect(sound["people_listed"]).toEqual({ no_overlap_found: 0, possible_conflict: 0, needs_confirmation: 0, left_out: 0 });
+    const who = await tools.run("sunday.who_could_help", { role: session.role("Sound") }, signal);
+    expect(envelopeProblems(who)).toEqual([]);
+    expect(who.payload).not.toHaveProperty("people_listed");
+    expect(who.payload).toMatchObject({ people: [] });
+    const said = composeAnswer(JSON.stringify({ answer: "facts", facts: [(who.payload as { fact: string }).fact] }), [who]).paragraphs.join(" ");
+    expect(said).not.toMatch(/doesn't tie a team/u);
+    // "Who could cover" isn't offered for a role Ozzie can list no one for.
+    expect(suggestedQuestions(data.brief).some(q => /could cover Sound/u.test(q))).toBe(false);
+  });
+
+  it("B1 Church: who could help with a role with no volunteer group is said as its Services card says it, never as an empty team (review M2)", async () => {
+    const data = dataFor(b1NoGroupCapture());
+    const session = new HarnessSession();
+    const tools = new HarnessTools(data, session, { now: () => NOW });
+    const signal = new AbortController().signal;
+    const role = session.role("Sound");
+    const who = await tools.run("sunday.who_could_help", { role }, signal);
+    // What the model reads is exactly as before: the role's time and need, and an empty list in the fixed words.
+    expect(who.payload).toEqual({
+      fact: "f1", asked_for: { role }, times: [{ fact: "f2", role, time: { starts_at: "2026-11-22T09:00-06:00", ends_at: "2026-11-22T10:30-06:00" }, remaining: 1 }],
+      people: [], order: "in no particular order, not ranked", willingness: "not recorded; no overlap found doesn't mean free or willing, only the person can say",
+    });
+    const facts = (...ids: string[]) => JSON.stringify({ answer: "facts", facts: ids });
+    // Written on this Mac (the app passes its tools as `local`): the card's own sentence, never "the check listed 0 people".
+    expect(composeAnswer(facts("f1"), [who], null, tools).paragraphs).toEqual(["No volunteer group is set for this role in B1 Church, so Ozzie can't suggest who could help."]);
+    // With the role's time too, in the tools' order whatever order the model chose (times restore on this Mac).
+    expect(composeAnswer(facts("f2", "f1"), [who], null, tools).paragraphs).toEqual([
+      "No volunteer group is set for this role in B1 Church, so Ozzie can't suggest who could help.",
+      `${role} at 2026-11-22T09:00-06:00 still needs 1 more person, by B1 Church's count.`,
+    ]);
+    // A B1 Church role whose group has nobody else clear keeps its count: that team is real.
+    const keysData = dataFor(b1NobodyClearCapture());
+    const keysSession = new HarnessSession();
+    const keysTools = new HarnessTools(keysData, keysSession, { now: () => NOW });
+    const keys = await keysTools.run("sunday.who_could_help", { role: keysSession.role("Keys") }, signal);
+    const n = (keys.payload as { people: unknown[] }).people.length;
+    expect(composeAnswer(facts("f1"), [keys], null, keysTools).paragraphs).toEqual([`On the team for ${keysSession.role("Keys")}, the check listed ${n} ${n === 1 ? "person" : "people"}.`]);
+    // A result this Mac didn't give out (another session's, a copy) is said only from what it holds, as before.
+    expect(composeAnswer(facts("f1"), [who], null, new HarnessTools(data, new HarnessSession(), { now: () => NOW })).paragraphs)
+      .toEqual([`On the team for ${role}, the check listed 0 people.`]);
+  });
+
+  it("B1 Church: a role with no volunteer group whose need B1 didn't give says the need isn't known, never that B1 ties no team to roles (review M2)", async () => {
+    const capture = b1NoGroupCapture({ positions: b1NoGroupCapture().positions.map(p => p.id === "POS-sound" ? { ...p, needed: null } : p) });
+    const data = dataFor(capture);
+    const session = new HarnessSession();
+    const tools = new HarnessTools(data, session, { now: () => NOW });
+    const role = session.role("Sound");
+    const who = await tools.run("sunday.who_could_help", { role }, new AbortController().signal);
+    // The value B1 Church's other roles of unknown need already get (round 4, M1), in words the site already knows.
+    expect(who.payload).toEqual({ fact: "f1", asked_for: { role }, open_need: "not known", people: [] });
+    expect(envelopeProblems(who)).toEqual([]);
+    for (const s of strings(who.payload)) for (const word of [...Object.values(capture.names), ...Object.values(capture.labels)]) expect(s.includes(word), word).toBe(false);
+    const said = composeAnswer(JSON.stringify({ answer: "facts", facts: ["f1"] }), [who], null, tools).paragraphs;
+    expect(said).toEqual([`The check couldn't tell whether ${role} needs anyone, so Ozzie doesn't list anyone for it.`]);
+    expect(said.join(" ")).not.toMatch(/doesn't tie a team/u);
+  });
+
+  it("Breeze and Planning Center say who could help exactly as before, written on this Mac or not (review M2)", async () => {
+    const signal = new AbortController().signal;
+    const facts = JSON.stringify({ answer: "facts", facts: ["f1"] });
+    // Breeze, an open role and a role whose need isn't known: Breeze's own sentence, the same with or without this Mac's tools.
+    const breeze = new HarnessTools(dataFor(breezeAnswers()), new HarnessSession(), { now: () => NOW });
+    const teacher = breeze.session.role("Teacher");
+    const open = await breeze.run("sunday.who_could_help", { role: teacher }, signal);
+    for (const local of [null, breeze]) {
+      expect(composeAnswer(facts, [open], null, local).paragraphs).toEqual([`Breeze doesn't tie a team to each role, so Ozzie can't suggest who could help with ${teacher}.`]);
+    }
+    const unread = breezeUntimedCapture({ reads: breezeUntimedCapture().reads.map(r => r.read === "breeze.volunteers" ? { ...r, outcome: "timeout" as const } : r) });
+    const untimed = new HarnessTools(dataFor(unread), new HarnessSession(), { now: () => NOW });
+    const greeter = untimed.session.role("Greeter");
+    const unknown = await untimed.run("sunday.who_could_help", { role: greeter }, signal);
+    expect(unknown.payload).toEqual({ fact: "f1", asked_for: { role: greeter }, people_listed: NO_TEAM, people: [] });
+    for (const local of [null, untimed]) {
+      expect(composeAnswer(facts, [unknown], null, local).paragraphs).toEqual([`Breeze doesn't tie a team to each role, so Ozzie can't suggest who could help with ${greeter}.`]);
+    }
+    // Planning Center: the fictional Sunday's Nursery, whose team has no one else clear.
+    const pc = new HarnessTools(harnessData({ mode: "live" }), new HarnessSession(), { now: () => FRESH });
+    const nursery = pc.session.role("Nursery");
+    const listed = await pc.run("sunday.who_could_help", { role: nursery }, signal);
+    expect(listed.source).toBe("Planning Center Services");
+    for (const local of [null, pc]) {
+      expect(composeAnswer(facts, [listed], null, local).paragraphs).toEqual([`On the team for ${nursery}, the check listed 0 people.`]);
+    }
   });
 
   it("doesn't offer check-ins, a Planning Center check again, or rooms, follow-ups and group meetings", () => {

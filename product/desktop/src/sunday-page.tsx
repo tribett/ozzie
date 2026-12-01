@@ -305,9 +305,12 @@ export function Why({ finding, checkedAt, defaultOpen = false, source }: {
   return <SourceWhy sources={[finding.source ?? w.name]} at={finding.checked_at ?? checkedAt} why={finding.why} reads={readsFor(finding)} defaultOpen={defaultOpen} source={source} />;
 }
 
-/** When no one on the team can be listed: who else could help find someone. */
-const noOneText = (finding: Finding, w?: SystemWords) => w && w.system !== "planning-center"
-  ? w.noTeam ?? `No one else on this role's team in ${w.name} is clear for this time.`
+/**
+ * When no one on the team can be listed: who else could help find someone (Planning Center: the team's leader). Another
+ * system lists no leaders, and its card already says, once, that no one else on the team is clear (issue 54: it was
+ * said twice), so it adds nothing: null.
+ */
+const noOneText = (finding: Finding, w?: SystemWords): string | null => w && w.system !== "planning-center" ? null
   : finding.leaders?.length ? "You could ask the team's leader who else could help."
   : finding.leaders ? "Planning Center doesn't list a leader for this team." : "The team's leaders couldn't be read.";
 /** Whether a needs-people finding has anyone to show, including people left out and why. */
@@ -415,7 +418,7 @@ function PeopleList({ finding, names, note, onNote, opener, hidden, asked = null
   return <div className="stack people" hidden={hidden}>
     <p className="small">People on this {w.system === "planning-center" ? "team" : "role's team"} in {w.name}. Grouped by what Ozzie found, alphabetical within each group, not ranked. Whether someone is willing is theirs to say.</p>
     {changes?.waiting(finding)}
-    <FoldedPeople all={listedPeople(finding, names)} row={row} none={<p className="find-body">{noOneText(finding, w)}</p>} />
+    <FoldedPeople all={listedPeople(finding, names)} row={row} none={noOneText(finding, w) && <p className="find-body">{noOneText(finding, w)}</p>} />
   </div>;
 }
 
@@ -882,8 +885,11 @@ function FindingCard({ item, names, checkedAt, sender, sunday, canReword, onDeci
   switch (finding.kind) {
     case "needs-people":
       title = `${finding.position!.name} still needs ${finding.remaining === 1 ? "one more person" : `${finding.remaining} more people`}.`;
-      { const n = finding.people?.suggestions.length ?? 0, c = finding.people?.conflicts.length ?? 0;
-        body = !finding.people && w.noTeam ? w.noTeam : n + c === 0 ? "No one else on this team is clear for this time."
+      // No one listed because there is no team to list from (Breeze ties none to its roles; a B1 Church role may have no
+      // volunteer group, issue 54): why, once, never "no one else on this team is clear".
+      { const n = finding.people?.suggestions.length ?? 0, c = finding.people?.conflicts.length ?? 0, unlisted = finding.people ? null : w.noTeam ?? w.noGroup;
+        // "For this time" only when the card names one: a role on a plan with several times has none (issue 54).
+        body = unlisted ? unlisted : n + c === 0 ? `No one else on this team is clear${finding.position?.interval ? " for this time" : ""}.`
           : n === 0 ? `No one else on the team is clear with no overlap found; ${c === 1 ? "one person has" : `${c} people have`} a possible conflict.`
             : `${n === 1 ? "One person" : `${n} people`} on the team could help with no overlap found${c ? `, and ${c === 1 ? "one" : c} with a possible conflict` : ""}.`; }
       break;
@@ -961,7 +967,7 @@ function FindingCard({ item, names, checkedAt, sender, sunday, canReword, onDeci
     </div>}
     {finding.unread && <ul className="list unread">{finding.unread.map(u => <li key={u}><Icon name="question" small />{u}</li>)}</ul>}
     {/* No one to list: no show/hide toggle, just what could help instead. */}
-    {finding.kind === "needs-people" && !hasPeople && finding.people && <p className="find-body">{noOneText(finding, w)}</p>}
+    {finding.kind === "needs-people" && !hasPeople && finding.people && noOneText(finding, w) && <p className="find-body">{noOneText(finding, w)}</p>}
     {/* The card's main actions, then everything else under More choices (audit item 29). An open role: who could help and
         a note to the team's leader; a lead question: that it's expected, or a note to the leader; a pending request: a
         reminder. For this Sunday only, telling Ozzie about the card and Planning Center wait in the fold. */}

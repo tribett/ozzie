@@ -11,6 +11,8 @@ import { blockoutRoles, blockoutTime, blockoutWhen, findingService, roleReasons,
   type Finding, type FindingServices, type SundayBrief, type TeamServices } from "./sunday-brief.js";
 import type { DecidedBrief, DecidedItem } from "./sunday-decisions.js";
 import { SUNDAY_WORDS, type DayWords } from "./service-day.js";
+import { noOneToList } from "./church-systems/facts.js";
+import { SYSTEM_IDS, SYSTEMS } from "./church-systems/types.js";
 
 /** The fixed speaking rate the native voice uses, in words per minute. */
 export const SPOKEN_WORDS_PER_MINUTE = 170;
@@ -111,8 +113,14 @@ function needsPeople(f: Finding, ctx: Ctx): string {
   const pos = f.position!;
   const at = pos.interval ? ` at the ${clock(pos.interval.starts_at, ctx.timeZone)} service` : noTime(f, ctx);
   const n = f.people?.suggestions.length ?? 0, c = f.people?.conflicts.length ?? 0, u = f.people?.unverified.length ?? 0;
+  // No list: there is no team to list from (Breeze ties none to its roles; a B1 Church role may have no volunteer group,
+  // issue 54). Why, in the words the Services page uses, for the system the finding names; nothing about a team otherwise.
+  if (!f.people) {
+    const system = SYSTEM_IDS.find(id => SYSTEMS[id].name === f.source);
+    return `${pos.name} still needs ${f.remaining === 1 ? "one more person" : `${f.remaining} more people`}${at}.${system ? ` ${noOneToList(system)}` : ""}`;
+  }
   // "For this time" only when there is one: a role said with its own service may have none.
-  const help = n + c === 0 ? `No one else on this team is clear${at ? " for this time" : ""}.`
+  const help = n + c === 0 ? `No one else on this team is clear${pos.interval ? " for this time" : ""}.`
     : n === 0 ? `No one else on the team is clear with no overlap found; ${c === 1 ? "one person has" : `${c} people have`} a possible conflict.`
       : `${n === 1 ? "One person" : `${n} people`} on the team could help with no overlap found${c ? `, and ${c === 1 ? "one" : c} with a possible conflict` : ""}.`;
   // People whose availability couldn't be confirmed are neither clear nor ruled out: say how many.

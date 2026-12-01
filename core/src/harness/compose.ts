@@ -24,6 +24,7 @@ import { parseAnswer, type AnswerKind } from "./fixed.js";
 import { checkTime } from "./session.js";
 import { FACT_LISTS, localIso, NO_TEAM, OVERVIEW_FOLLOW_UP, OVERVIEW_GROUP, OVERVIEW_ROOM, OVERVIEW_UNCONFIRMED, rowAt, type HarnessData, type HarnessTools, type RowSources, type Scope, type UnverifiedPart } from "./tools.js";
 import { SYSTEMS, type SystemId } from "../church-systems/types.js";
+import { noOneToList } from "../church-systems/facts.js";
 import { KIDS_UNIT, roleKey, type KidsUnit } from "../church-systems/kids.js";
 
 export interface ComposedAnswer {
@@ -37,9 +38,13 @@ export interface ComposedAnswer {
 }
 /**
  * What an answer written on this Mac may look up there (HarnessTools): what a part of the check that couldn't be verified
- * is about. Absent for the copy for other AI apps (core/mcp/render.ts), which says only what its tool results hold.
+ * is about, and whether who could help was asked about a role with no volunteer group (B1 Church, issue 54). Absent for
+ * the copy for other AI apps (core/mcp/render.ts), which says only what its tool results hold.
  */
-export interface OnThisMac { unverifiedPart(envelope: ToolEnvelope, row: Record<string, unknown>): UnverifiedPart | null }
+export interface OnThisMac {
+  unverifiedPart(envelope: ToolEnvelope, row: Record<string, unknown>): UnverifiedPart | null;
+  noGroup?(envelope: ToolEnvelope): boolean;
+}
 
 type Row = Record<string, unknown>;
 interface Fact { id: number; tool: string; list: string | null; row: Row; payload: Row; envelope: number }
@@ -183,8 +188,11 @@ const overviewCounts = (d: number, w: number) => {
 
 /** The overview's kind for a part of the check that couldn't be verified (tools.ts KIND, vocabulary.json). */
 const UNVERIFIED = "part of the check couldn't be verified";
-/** For one of the overview's rows: what this Mac knows about it (OnThisMac), and the labels that hold those words until `fill`. */
-interface Here { part: UnverifiedPart | null; kept: KeptNames }
+/**
+ * For one of the overview's rows: what this Mac knows about it (OnThisMac), and the labels that hold those words until
+ * `fill`. For who could help's own summary: the Services card's sentence when its role has no volunteer group (`unlisted`).
+ */
+interface Here { part: UnverifiedPart | null; kept: KeptNames; unlisted?: string }
 /**
  * A part of the check that couldn't be verified. Only facts about roles as the church system lists them, with every read
  * complete and current (sunday-brief.ts role_facts): said as the service's page says them, how many roles and each plain
@@ -282,6 +290,8 @@ function sentenceFor(f: Fact, day: Day, said: SaidDay = NO_DAY, system: string |
   const role = str(row["role"]) ?? "this role", person = str(row["person"]) ?? "Someone";
   if (key === null) {
     if (tool === "sunday.who_could_help" && payload["people_listed"] === NO_TEAM) return noTeam(str((payload["asked_for"] as Row | null)?.["role"]) ?? "this role", system);
+    // A role with no volunteer group (B1 Church, issue 54): there is no team to have listed anyone on.
+    if (tool === "sunday.who_could_help" && here?.unlisted) return here.unlisted;
     return summary(tool, payload, day);
   }
   switch (`${tool} ${key}`) {
@@ -558,8 +568,16 @@ function composeLines(facts: readonly string[], evidence: readonly ToolEnvelope[
   const all = factsIn(evidence);
   const picked = facts.flatMap(id => all.get(id) ?? []);
   const onMac = new KeptNames();
-  const here = (f: Fact): Here | null => local && f.tool === "sunday.overview" && f.list === "findings" && f.row["kind"] === UNVERIFIED
-    ? { part: local.unverifiedPart(evidence[f.envelope]!, f.row), kept: onMac } : null;
+  const own = (Object.keys(SYSTEMS) as SystemId[]).find(s => SYSTEMS[s].name === system);
+  const here = (f: Fact): Here | null => {
+    if (!local) return null;
+    if (f.tool === "sunday.overview" && f.list === "findings" && f.row["kind"] === UNVERIFIED) return { part: local.unverifiedPart(evidence[f.envelope]!, f.row), kept: onMac };
+    // Who could help for a role with no volunteer group, on a system that ties teams to roles: as its Services card says it.
+    if (f.tool === "sunday.who_could_help" && f.list === null && own && SYSTEMS[own].teamMembers && local.noGroup?.(evidence[f.envelope]!)) {
+      return { part: null, kept: onMac, unlisted: noOneToList(own) };
+    }
+    return null;
+  };
   // A room or follow-up chosen both from the overview and from its own tool is said once, in its own tool's fuller words.
   const ownRows = new Set(picked.filter(f => f.tool !== "sunday.overview" && f.list !== null).flatMap(keysOf));
   const chosen = byTeam(ordered(picked.filter(f => !(f.tool === "sunday.overview" && f.list === "findings"
@@ -618,7 +636,7 @@ function composeLines(facts: readonly string[], evidence: readonly ToolEnvelope[
       blocks.get(r.f.envelope)!.push({ tone: toneOfRow(r.f.row), text });
       return;
     }
-    const text = sentenceFor(r.f, day, said(i), system);
+    const text = sentenceFor(r.f, day, said(i), system, here(r.f));
     if (text) entries.push({ text });
   });
   const lines = entries.flatMap((e, i) => "text" in e ? [e.text] : grouped(blocks.get(e.block)!, leads.get(e.block) ?? null, i === entries.length - 1))
@@ -1011,13 +1029,22 @@ export async function kidsAnswer(tools: HarnessTools, q: KidsQuestion, signal: A
     if (NEED_KINDS.has(f.kind)) {
       const row = needRow(needs.findIndex(x => x.id === f.id));
       // A church on another system: its own name where the sentence says where the facts are (inSystem); Planning Center's as before.
-      const text = row && openNeeds ? sentenceFor(factOf(openNeeds, "needs", row), day, NO_DAY, data.source ?? null) : null;
+      // Said in the church system's own name: "by Breeze's count", never Planning Center's (review M-A).
+      const said = row && openNeeds ? sentenceFor(factOf(openNeeds, "needs", row), day, NO_DAY, data.source ?? null) : null;
+      const text = said ? inSystem(said, data.source ?? null) : null;
       if (text) out.paragraphs.push(`${tone}: ${text}`);
       const role = row ? str(row["role"]) : null;
       if (q.who && f.kind === "needs-people" && role) {
         const help = await run("sunday.who_could_help", { role });
         const people = rowsOf(help, "people");
-        if (help && !people.length) out.paragraphs.push(`The check found no one else on the team for ${role}.`);
+        // No one listed: "no one else on the team" only where the role has a team. A role with no list has none: on a system
+        // that ties no team to its roles (Breeze) its row above already said so; on one that does (B1 Church), this role
+        // has no volunteer group (issue 54), said as its Services card says it (review M2).
+        const system = f.people ? undefined : (Object.keys(SYSTEMS) as SystemId[]).find(s => SYSTEMS[s].name === data.source);
+        if (help && !people.length) {
+          if (!system) out.paragraphs.push(`The check found no one else on the team for ${role}.`);
+          else if (SYSTEMS[system].teamMembers) out.paragraphs.push(noOneToList(system));
+        }
         for (const p of ordered(people.map(r => factOf(help!, "people", r)))) { const s = sentenceFor(p, day, NO_DAY, data.source ?? null); if (s) out.paragraphs.push(s); }
         if (people.some(r => r["status"] === "no overlap found")) out.paragraphs.push(NOT_FREE);
         if (people.length > 1) out.paragraphs.push(NOT_RANKED);
