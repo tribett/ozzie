@@ -130,7 +130,7 @@ describe("Ask Ozzie panel", () => {
     expect(text(body({ id: 1, question: "q", state: "cancelled", text: ASK_FAILURES.cancelled }))).toContain("You stopped this question.");
   });
 
-  it("with no AI, is never a dead end: one sentence, and one button to How should Ozzie use AI? (walk-through, 2026-11-18)", () => {
+  it("with no AI, is never a dead end: one sentence, and one button to Ozzie can do more with AI (walk-through, 2026-11-18)", () => {
     const opened: string[] = [];
     const withWay = (el: React.ReactElement) => renderToStaticMarkup(React.createElement(ChooseAiContext.Provider, { value: () => { opened.push("ai"); } }, el));
     expect(NEEDS_AI.ask).toBe("Ask Ozzie needs AI, but everything else in Ozzie works without it.");

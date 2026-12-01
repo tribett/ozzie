@@ -72,7 +72,8 @@ type Phase = "explain" | "waiting" | "received" | "on" | "ended";
  */
 export function OzzieScreen({ offer, reconnect = false, held = false, heldAccount = null, inUse = false, onBack, onLater, onAnother, onModel, onDone, done }: {
   offer: Offer | null; reconnect?: boolean; held?: boolean | null; heldAccount?: unknown; inUse?: boolean; onBack: () => void; onLater: () => void;
-  onAnother: () => void; onModel: (configured: boolean) => void; onDone: () => void; done: string;
+  /** null (a church on Genesis alone): no way to the AI choice; an ending's way on is then Not now. */
+  onAnother: (() => void) | null; onModel: (configured: boolean) => void; onDone: () => void; done: string;
 }) {
   // The church's own system where AI help names Planning Center as where names come from; neutral before one is chosen.
   const say = useSystemWords().say;
@@ -265,7 +266,7 @@ export function OzzieScreen({ offer, reconnect = false, held = false, heldAccoun
       <Problem text={paidSaid(end)} calm={calm} />
       <div className="ai-actions">
         <button type="button" className="btn btn-primary ai-primary" onClick={() => void pay()}>{OZZIE.tryAgain}</button>
-        <button type="button" className="btn btn-secondary" onClick={onAnother}>{OZZIE.another}</button>
+        {onAnother ? <button type="button" className="btn btn-secondary" onClick={onAnother}>{OZZIE.another}</button> : <Quiet onClick={onLater}>{AI.notNow}</Quiet>}
       </div>
     </Screen>;
   }
@@ -306,20 +307,33 @@ export function OzzieScreen({ offer, reconnect = false, held = false, heldAccoun
  * through, ended, or no plan, each with its one button; and "Stop paying for Ozzie's AI", which says what cancelling
  * means before sending the person to the account page.
  */
-export function OzzieAiState({ status, onStart, onReconnect, onAnother, onChanged }: {
-  status: ModelStatus; onStart: () => void; onReconnect: () => void; onAnother: () => void; onChanged: (s: ModelStatus) => void;
+export function OzzieAiState({ status, onStart, onReconnect, onAnother, onChanged, onDisconnected }: {
+  /**
+   * null (a church on Genesis alone, where nothing uses AI): no way to start Ozzie's AI or choose another, only what
+   * manages the plan and this Mac's connection (owner, 2026-12-01).
+   */
+  status: ModelStatus; onStart: (() => void) | null; onReconnect: () => void; onAnother: (() => void) | null; onChanged: (s: ModelStatus) => void;
+  /**
+   * After Disconnect this Mac: whether the account had a plan, which disconnecting never stops, so the section says so
+   * with See my plan (review of fd8e735e, M1), as for a connection held while another way is in use.
+   */
+  onDisconnected?: ((paying: boolean) => void) | undefined;
 }) {
   const { bridge } = useAiPlace();
   const [stopping, setStopping] = useState(false);
   const [problem, setProblem] = useState("");
   const openAccount = () => { setProblem(""); bridge.openHelpPage("ozzie-account").catch(() => setProblem(OZZIE.browserFailed("ozzie.church/account"))); };
-  const disconnect = () => { setProblem(""); model.disconnect().then(onChanged, e => setProblem(managedProblem(e))); };
+  const disconnect = () => {
+    const paying = accountOk(status.account) && !noPlan(status.account);
+    setProblem("");
+    model.disconnect().then(s => { onChanged(s); onDisconnected?.(paying); }, e => setProblem(managedProblem(e)));
+  };
   const said = problem ? <Problem text={problem} /> : null;
   if (status.managed === "reconnect" || status.setup === "reconnect") return <div className="ai-now">
     <Problem text={OZZIE.reconnect}><button type="button" className="btn btn-primary" onClick={onReconnect}>{OZZIE.connectAgain}</button></Problem>{said}
   </div>;
   if (status.managed !== "connected") return <div className="ai-now">
-    <Problem text={OZZIE.notConnected} calm><button type="button" className="btn btn-primary" onClick={onStart}>{OZZIE.start}</button></Problem>{said}
+    <Problem text={OZZIE.notConnected} calm>{onStart && <button type="button" className="btn btn-primary" onClick={onStart}>{OZZIE.start}</button>}</Problem>{said}
   </div>;
   const a = accountOk(status.account) ? status.account : null;
   const state = a ? ozzieState(a, planReason(a)) : null;
@@ -330,8 +344,10 @@ export function OzzieAiState({ status, onStart, onReconnect, onAnother, onChange
     {state?.kind === "paused" && <Problem text={state.text} calm><button type="button" className="btn btn-secondary" onClick={openAccount}>{OZZIE.seePlan}</button></Problem>}
     {state?.kind === "payment-failed" && <Problem text={state.text}><button type="button" className="btn btn-primary" onClick={openAccount}>{OZZIE.updateCard}</button></Problem>}
     {(state?.kind === "ended" || state?.kind === "no-plan") && <Problem text={state.text} calm>
-      <button type="button" className="btn btn-primary" onClick={onStart}>{state.kind === "ended" ? OZZIE.startAgain : OZZIE.start}</button>
-      <button type="button" className="btn btn-secondary" onClick={onAnother}>{OZZIE.another}</button>
+      {onStart && onAnother ? <>
+        <button type="button" className="btn btn-primary" onClick={onStart}>{state.kind === "ended" ? OZZIE.startAgain : OZZIE.start}</button>
+        <button type="button" className="btn btn-secondary" onClick={onAnother}>{OZZIE.another}</button>
+      </> : null}
     </Problem>}
     {a?.offline && <p className="ai-small">{offlineLine(a)}</p>}
     {said}

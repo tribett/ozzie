@@ -13,7 +13,7 @@ const native = vi.hoisted(() => ({ invoke: null as null | ((command: string, arg
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn((command: string, args?: Record<string, unknown>) => native.invoke ? native.invoke(command, args) : new Promise(() => {})) }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 import type { DownloadRefusal, KeyVerdict, LocalVerdict, ModelEnd, ModelPhase, ModelRemoved, PaidEnd } from "../src/onboarding-bridge.js";
-import { aiLine, bytesText, CHOICE, COMPANIES, downloadSaid, downloadTime, endedAwaySaid, KEY, keySaid, LIMIT, localSaid, MAC, OLLAMA, ollamaDoneSaid, ollamaEndSaid,
+import { aiExamples, aiLine, bytesText, CHOICE, COMPANIES, downloadSaid, downloadTime, endedAwaySaid, KEY, keySaid, LIMIT, localSaid, MAC, OLLAMA, ollamaDoneSaid, ollamaEndSaid,
   ollamaRefusedSaid, ollamaRevealSaid, OZZIE, ozzieState, paidSaid, refusedSaid, removedSaid } from "../src/ai-words.js";
 import type { OllamaEnd, OllamaPhase, OllamaRefusal } from "../src/onboarding-bridge.js";
 import { ActivityPage } from "../src/activity-page.js";
@@ -21,9 +21,12 @@ import { modelProblem, monthLimitText, NO_PLAN_TEXT, pausedLine, untilWhen, type
 import { parseKeyResult, parseOllamaHistory, parseOllamaProgress, parseProviders } from "../src/onboarding-bridge.js";
 import { AiChoice, AiFlow } from "../src/ai-choice.js";
 import { AiLine } from "../src/ai-line.js";
-import { MacEndedLine } from "../src/ai-this-mac.js";
+import { MacEndedLine, OllamaEndedLine } from "../src/ai-this-mac.js";
 import { DayProvider, UNKNOWN_WORDS, type DayWords } from "../src/day-words.js";
 import { AiSettings } from "../src/ai-settings.js";
+import { REWORDINGS } from "../../../core/src/draft-request.js";
+import { REWORD_LABEL } from "../src/sunday-page.js";
+import { MAIN_SYSTEMS, NOT_CHOSEN, SystemWordsContext, systemWords, type SystemWords } from "../src/church-system.js";
 
 /** Words the product language rules keep off every surface (AGENTS.md, spec §6). */
 const FORBIDDEN = /\b(?:skills?|sessions?|agents?|logs?|connectors?|harness|Ozzie managed|trial|Keychain|OpenAI-compatible|placeholders?|zero data retention|Approve|Block)\b/u;
@@ -423,6 +426,15 @@ async function press(start: string) {
   await act(async () => { dom.press(b as never); });
   await settle();
 }
+/** S6's Ozzie's AI card: "Easiest: Ozzie's AI" while it can be bought, "Ozzie's AI" otherwise (issue 65). */
+const ozzieCard = () => buttons().find(b => /\bai-card\b/u.test(b.getAttribute?.("class") ?? "") && /^(?:Easiest: )?Ozzie's AI/u.test(b.textContent))!;
+async function pressOzzie() {
+  const b = ozzieCard();
+  if (!b) throw new Error(`No Ozzie's AI card in: ${seen()}`);
+  const { act } = await import("react");
+  await act(async () => { dom.press(b as never); });
+  await settle();
+}
 async function type(id: string, value: string) {
   const field = nodes().find(n => n.tagName === "INPUT" && n.getAttribute?.("id") === id)!;
   const { act } = await import("react");
@@ -453,7 +465,8 @@ const FOUND = { memory_gb: 16, advice: "medium", recommended: "llama3.2", recomm
 const base = (over: Record<string, unknown> = {}) => ({ managed_offer: OFFER_OPEN, own_key_providers: PROVIDERS, own_key_forget: null, local_ai_find: FOUND, ...over });
 
 /** `day`: the watched service's words (none given: the Sunday words every page has outside the app). */
-async function mount(replies: Record<string, unknown>, mode: "first-run" | "settings" = "first-run", day?: DayWords) {
+/** `words`: the church system's words the app gives every page (none given: Planning Center's, as outside the app). */
+async function mount(replies: Record<string, unknown>, mode: "first-run" | "settings" = "first-run", day?: DayWords, words?: SystemWords) {
   const fake = fakeNative(replies);
   native.invoke = fake.invoke as never;
   const onDone = vi.fn(), onModel = vi.fn(), onCheckSetup = vi.fn();
@@ -461,7 +474,8 @@ async function mount(replies: Record<string, unknown>, mode: "first-run" | "sett
   const { createRoot } = await import("react-dom/client");
   const root = createRoot(dom.root as unknown as Element);
   const choice = React.createElement(AiChoice, { mode, onModel, onDone, onCheckSetup, bridge: fake.bridge });
-  await act(async () => { root.render(day ? React.createElement(DayProvider, { value: day }, choice) : choice); });
+  const dayed = day ? React.createElement(DayProvider, { value: day }, choice) : choice;
+  await act(async () => { root.render(words ? React.createElement(SystemWordsContext.Provider, { value: words }, dayed) : dayed); });
   await settle();
   unmount = async () => { await act(async () => { root.unmount(); }); };
   return { ...fake, onDone, onModel, onCheckSetup };
@@ -475,26 +489,58 @@ const allFullSize = () => {
   }
 };
 
-describe("S6: how should Ozzie use AI?", () => {
-  it("offers three cards with nothing chosen, Ozzie's AI at the server's own price, and Not now", async () => {
+describe("S6: Ozzie can do more with AI", () => {
+  // Owner decision 2026-12-01 (issue 65), word for word: why AI, with examples, and what each card does.
+  const WHY = ["Ask in your own words: “Who could cover Greeter this Sunday?” or “Who hasn't answered yet?”", "Have a note reworded: warmer, shorter, more casual or more formal.",
+    "Ask Ozzie to look at who could help with an open role."];
+  const NAMES = "The AI never sees the names Ozzie reads. It gets stand-ins, and Ozzie puts the names back on this Mac.";
+  const OWN_CARD = "Free: your church's own AIOzzie charges nothing. Make a key at ChatGPT, Claude or Gemini in a few minutes (you pay them, usually a few dollars a month or less), or use free AI on this Mac.Set it up›";
+  const cards = () => buttons().filter(b => /\bai-card\b/u.test(b.getAttribute?.("class") ?? ""));
+  const listed = () => nodes().filter(n => n.tagName === "LI" && !all(n).some(c => c.tagName === "BUTTON")).map(n => n.textContent);
+
+  it("says why with examples, offers three cards with nothing chosen and what each does, Ozzie's AI at the server's own price, and Decide later", async () => {
     const s = await mount(base());
     const text = seen();
-    expect(text).toContain("One more choice (optional)");
-    expect(text).toContain("How should Ozzie use AI?");
-    expect(text).toContain("Everything you just saw works without AI. AI can also reword a note, answer your questions about your services, and look at who could help with a role.");
-    const cards = buttons().filter(b => /ai-card/u.test(b.getAttribute?.("class") ?? ""));
-    expect(cards.map(c => c.textContent)).toEqual([
-      "Ozzie's AIReady to use, nothing to set up. $19 a month for about 400 answers. Cancel any time.",
-      "Your church's own AIOzzie charges nothing. Pay an AI company a few dollars yourself, or use free AI on this Mac.",
-      "No AI for nowFree. Everything you just saw keeps working."]);
-    for (const c of cards) {
+    expect(text).toContain("Optional");
+    expect(text).not.toContain("One more choice");
+    expect(text).toContain("Ozzie can do more with AI");
+    expect(text).not.toContain("How should Ozzie use AI?");
+    expect(text).toContain("Everything you just saw works without AI. With AI you can also:");
+    expect(listed()).toEqual(WHY);
+    expect(text).toContain(NAMES);
+    // Exactly true (NM4): a name a person types into a question isn't caught, so the claim is about the names Ozzie reads,
+    // never every name.
+    expect(CHOICE.names).toContain("never sees the names Ozzie reads");
+    expect(CHOICE.names).not.toMatch(/never sees (?:any |a )?names?\b|never sees (?:the )?names(?! Ozzie reads)/u);
+    // The rewording example names exactly the note's four rewording buttons, in their order.
+    expect(Object.keys(REWORDINGS)).toEqual(["warmer", "shorter", "casual", "formal"]);
+    const four = Object.values(REWORD_LABEL).map(l => l.toLowerCase());
+    expect(CHOICE.examples.reword).toBe(`Have a note reworded: ${four.slice(0, -1).join(", ")} or ${four.at(-1)}.`);
+    expect(button("See exactly what is sent")).not.toBeNull();
+    // The why and the names line come before the cards; the footer after them.
+    const at = (w: string) => text.indexOf(w);
+    expect(at(WHY[2]!)).toBeLessThan(at(NAMES));
+    expect(at(NAMES)).toBeLessThan(at("Easiest: Ozzie's AI"));
+    expect(at("Choose›")).toBeLessThan(at("You can add AI any time in Settings."));
+    expect(cards().map(c => c.textContent)).toEqual([
+      "Easiest: Ozzie's AI$19 a month for about 400 answers. Nothing to set up: pay on ozzie.church, then come back here. Cancel any time.Get Ozzie's AI›",
+      OWN_CARD,
+      "No AI for nowFree. Everything you just saw keeps working.Choose›"]);
+    for (const c of cards()) {
       expect(c.getAttribute?.("aria-pressed") ?? null).toBeNull();
       expect(c.getAttribute?.("aria-checked") ?? null).toBeNull();
       expect(isDisabled(c)).toBe(false);
+      // The action is inside the card's one button, so it ends the button's name; its "›" is drawn, never read.
+      const action = all(c).find(n => n.getAttribute?.("class") === "ai-card-action")!;
+      expect(action.childNodes.at(-1)!.getAttribute?.("aria-hidden")).toBe("true");
+      expect(action.childNodes.at(-1)!.textContent).toBe("›");
+      expect(all(c).filter(n => n.tagName === "BUTTON")).toEqual([c]);
     }
-    expect(text).toContain(CHOICE.small);
-    // Exactly true: a name a person types into a question isn't caught, so the claim is about the names Ozzie reads (NM4).
-    expect(text).toContain("Whichever you choose, the AI never sees the names Ozzie reads from Planning Center.");
+    expect(text).toContain("You can add AI any time in Settings.");
+    expect(CHOICE.small).toBe("You can add AI any time in Settings.");
+    expect(text).not.toContain("Whichever you choose");
+    for (const w of [CHOICE.title, CHOICE.lead, CHOICE.withAi, ...Object.values(CHOICE.examples), CHOICE.names, CHOICE.ozzieEasiest, CHOICE.ozzieGo, CHOICE.own, CHOICE.ownGo,
+      CHOICE.ownCost, CHOICE.noneGo, CHOICE.small, CHOICE.ozzieCost("$19 a month", "About 400 answers a month")]) expect(w, w).not.toMatch(FORBIDDEN);
     allFullSize();
     // First run's quiet way out isn't an answer: "Decide later", never a second "No AI for now" (review M1).
     expect(button("Not now")).toBeNull();
@@ -503,14 +549,256 @@ describe("S6: how should Ozzie use AI?", () => {
     expect(s.calls.some(c => c.command === "set_no_ai")).toBe(false);
   });
 
+  it("takes the price and the answers from the live offer, never a fixed price", async () => {
+    await mount(base({ managed_offer: { open: true, plan: "personal", price_text: "$24 a month", answers_text: "About 600 answers a month" } }));
+    expect(ozzieCard().textContent)
+      .toBe("Easiest: Ozzie's AI$24 a month for about 600 answers. Nothing to set up: pay on ozzie.church, then come back here. Cancel any time.Get Ozzie's AI›");
+    expect(seen()).not.toContain("$19");
+    expect(CHOICE.ozzieCost("$19 a month", "About 400 answers")).toBe("$19 a month for about 400 answers. Nothing to set up: pay on ozzie.church, then come back here. Cancel any time.");
+  });
+
+  it("lists only the examples true for the church's system, in first run and Settings alike (issue 65)", async () => {
+    // Fixed: Planning Center and B1 Church tie a team to each role; Breeze ties none, so it can't say who could cover a role,
+    // and its service page has no look at who could help; Genesis shares no volunteer schedules.
+    const expected: Record<string, readonly string[]> = {
+      "planning-center": WHY, b1: WHY,
+      breeze: ["Ask in your own words: “Who is scheduled?” or “Who hasn't answered yet?”", "Have a note reworded: warmer, shorter, more casual or more formal."],
+      genesis: [],
+    };
+    expect(MAIN_SYSTEMS.map(m => [m, aiExamples(systemWords(m)).map(e => CHOICE.examples[e])])).toEqual(MAIN_SYSTEMS.map(m => [m, expected[m]]));
+    // A Mac that hasn't chosen its system yet speaks as Planning Center does elsewhere: every example.
+    expect(aiExamples(NOT_CHOSEN).map(e => CHOICE.examples[e])).toEqual(WHY);
+    for (const mode of ["first-run", "settings"] as const) for (const system of MAIN_SYSTEMS) {
+      await mount(base(), mode, undefined, systemWords(system));
+      const lead = mode === "settings" ? "Everything else in Ozzie works without AI." : "Everything you just saw works without AI.";
+      expect(listed(), `${mode} ${system}`).toEqual(expected[system]);
+      // No examples: the lead alone, never "With AI you can also:" with nothing under it.
+      if (expected[system]!.length) expect(seen()).toContain(`${lead} With AI you can also:`);
+      else { expect(seen()).toContain(lead); expect(seen()).not.toContain("With AI you can also"); }
+      if (system === "breeze" || system === "genesis") expect(seen(), system).not.toMatch(/could cover|who could help/u);
+      expect(seen()).toContain(NAMES);
+      await unmount!(); unmount = null;
+    }
+  });
+
+  it("names each card's action by what pressing it does now: Use it, Connect again, Change it; none while Ozzie's AI can't be chosen (owner, 2026-12-01)", async () => {
+    const held = { configured: true, route: "local", label: "x", setup: "ready", managed: "connected", account: null };
+    // Held and in use: "In use now" says it, so no action (review L2). In use with no plan held (a lapsed plan): the price
+    // and Get Ozzie's AI, never "Easiest" (review L4).
+    const heldInUse = { configured: true, route: "managed", label: "x", setup: "ready", managed: "connected", account: null };
+    const lapsed = { configured: true, route: "managed", label: "x", setup: "ready", managed: "not-connected", account: null };
+    const refused = { configured: false, route: "none", label: "x", setup: "no-route", managed: "reconnect", account: null };
+    const action = (c: Node) => all(c).find(n => n.getAttribute?.("class") === "ai-card-action")?.textContent ?? null;
+    const cases: [Record<string, unknown>, string | null, string][] = [
+      [base(), "Get Ozzie's AI›", "Set it up›"],
+      [base({ model_status: held }), "Use it›", "Change it›"],
+      [base({ model_status: heldInUse }), null, "Set it up›"],
+      [base({ model_status: lapsed }), "Get Ozzie's AI›", "Set it up›"],
+      [base({ model_status: refused }), "Connect again›", "Set it up›"],
+      [base({ model_status: { configured: true, route: "own", label: "x", setup: "ready" } }), "Get Ozzie's AI›", "Change it›"],
+      [base({ managed_offer: { open: false, reason: "closed" } }), null, "Set it up›"],
+      [base({ managed_offer: { open: false, reason: "unreachable" } }), null, "Set it up›"],
+      [base({ model_status: () => new Promise(() => {}) }), null, "Set it up›"],
+    ];
+    for (const mode of ["first-run", "settings"] as const) for (const [replies, ozzie, own] of cases) {
+      await mount(replies, mode);
+      const [first, second, third] = cards();
+      expect(action(first!), `${mode} ${JSON.stringify(replies.model_status ?? replies.managed_offer)}`).toBe(ozzie);
+      const inUseManaged = (replies.model_status as { route?: string } | undefined)?.route === "managed";
+      expect(first!.textContent.startsWith("Easiest: "), "Easiest only with Get Ozzie's AI, and never for the way in use").toBe(ozzie === "Get Ozzie's AI›" && !inUseManaged);
+      expect(action(second!)).toBe(own);
+      expect(action(third!)).toBe("Choose›");
+      await unmount!(); unmount = null;
+    }
+    for (const w of [CHOICE.ozzieUse, CHOICE.ozzieAgain, CHOICE.ownChange]) expect(w).not.toMatch(FORBIDDEN);
+    expect([CHOICE.ozzieUse, CHOICE.ozzieAgain, CHOICE.ownChange]).toEqual(["Use it", "Connect again", "Change it"]);
+  });
+
+  it("says why AI in Settings' own AI section with no AI chosen the same way, only the examples true for the church's system; on Genesis alone, only that nothing uses AI", async () => {
+    const expected: Record<string, readonly string[]> = { "planning-center": WHY, b1: WHY,
+      breeze: ["Ask in your own words: “Who is scheduled?” or “Who hasn't answered yet?”", "Have a note reworded: warmer, shorter, more casual or more formal."], genesis: [] };
+    for (const system of MAIN_SYSTEMS) {
+      const fake = fakeNative(base({ model_status: { configured: false, route: "none", label: "No AI model set up", setup: "no-route" }, own_key_count: 0 }));
+      native.invoke = fake.invoke as never;
+      const { act } = await import("react");
+      const { createRoot } = await import("react-dom/client");
+      const root = createRoot(dom.root as unknown as Element);
+      await act(async () => { root.render(React.createElement(SystemWordsContext.Provider, { value: systemWords(system) }, React.createElement(AiSettings, { onChange() {} }))); });
+      await settle();
+      unmount = async () => { await act(async () => { root.unmount(); }); };
+      expect(listed(), system).toEqual(expected[system]);
+      if (system === "genesis") {
+        // Owner, 2026-12-01: with nothing of AI's held, the one sentence, no cards and nothing to choose.
+        expect(seen()).toBe("For a church on Genesis, nothing in Ozzie uses AI yet, so there's nothing to set up.");
+        expect(CHOICE.genesis).toBe("For a church on Genesis, nothing in Ozzie uses AI yet, so there's nothing to set up.");
+        expect(buttons()).toEqual([]);
+      } else expect(seen()).toContain("Everything else in Ozzie works without AI. With AI you can also:");
+      expect(seen()).not.toContain("AI can reword a note");
+      if (system === "breeze" || system === "genesis") expect(seen(), system).not.toMatch(/could cover|who could help/u);
+      await unmount!(); unmount = null;
+    }
+  });
+
+  it("on Genesis alone, still manages what this Mac holds, in its usual words, with no way into the AI screens and never the nothing-to-set-up sentence (review H1)", async () => {
+    const GENESIS = "For a church on Genesis, nothing in Ozzie uses AI yet, so there's nothing to set up.";
+    const PLAN = { plan: "personal", allowance_steps: 1500, used_steps: 375, period_ends: "2026-12-18T00:00:00Z", warning: null, checked_at_ms: 0, offline: false, answers_left: 300 };
+    const NONE = { configured: false, route: "none", label: "No AI model set up", setup: "no-route" };
+    const mountGenesis = async (replies: Record<string, unknown>) => {
+      const fake = fakeNative(base({ own_key_count: 0, ...replies }));
+      native.invoke = fake.invoke as never;
+      const { act } = await import("react");
+      const { createRoot } = await import("react-dom/client");
+      const root = createRoot(dom.root as unknown as Element);
+      await act(async () => { root.render(React.createElement(SystemWordsContext.Provider, { value: systemWords("genesis") }, React.createElement(AiSettings, { onChange() {} }))); });
+      await settle();
+      unmount = async () => { await act(async () => { root.unmount(); }); };
+      return fake;
+    };
+    /** Never a way to choose or set up AI, nor its why, on Genesis alone. */
+    const noWayIn = () => {
+      expect(seen()).not.toMatch(/AI: |With AI you can also|Ozzie can do more with AI|Choose another way|Start Ozzie's AI|choose Change|See exactly what is sent|Paste my key/u);
+      // The AI line's own Change and Check (the month's "Change the limit" manages the key, so it stays).
+      expect(buttons().filter(b => b.textContent === "Change" || b.textContent === "Check")).toEqual([]);
+    };
+    // Nothing held: the sentence alone.
+    await mountGenesis({ model_status: NONE });
+    expect(seen()).toBe(GENESIS);
+    await unmount!(); unmount = null;
+    // Ozzie's AI in use with a plan: its state, Stop paying and Disconnect, as anywhere.
+    let fake = await mountGenesis({ model_status: { configured: true, route: "managed", label: "x", setup: "ready", managed: "connected", account: PLAN } });
+    expect(seen()).not.toContain(GENESIS);
+    expect(seen()).toContain("About 300 answers left this month.");
+    expect(button("Stop paying for Ozzie's AI")).not.toBeNull();
+    expect(button("Disconnect this Mac")).not.toBeNull();
+    noWayIn();
+    await press("Stop paying for Ozzie's AI");
+    await press("Cancel it in my browser");
+    expect(fake.calls.some(c => c.command === "open_help_page")).toBe(true);
+    await unmount!(); unmount = null;
+    // Held with a plan while no way is in use: See my plan straight away (review of fd8e735e, L3), and Disconnect this Mac
+    // from Ozzie's AI, after which See my plan stays with the plan's line.
+    fake = await mountGenesis({ model_status: { ...NONE, managed: "connected", account: PLAN }, managed_disconnect: { ...NONE, managed: "not-connected", account: null } });
+    expect(seen()).not.toContain(GENESIS);
+    noWayIn();
+    expect(buttons().map(b => b.textContent)).toEqual(["See my plan", "Disconnect this Mac from Ozzie's AI"]);
+    await press("See my plan");
+    expect(fake.calls.filter(c => c.command === "open_help_page").map(c => c.args)).toEqual([{ page: "ozzie-account" }]);
+    await press("Disconnect this Mac from Ozzie's AI");
+    expect(fake.calls.some(c => c.command === "managed_disconnect")).toBe(true);
+    expect(seen()).toContain(OZZIE.disconnectedPlan);
+    expect(buttons().filter(b => b.textContent === "See my plan")).toHaveLength(1);
+    await unmount!(); unmount = null;
+    // A paused plan keeps See my plan.
+    await mountGenesis({ model_status: { configured: true, route: "managed", label: "x", setup: "ready", managed: "connected", account: { ...PLAN, used_steps: 1500, answers_left: 0 } } });
+    expect(button("See my plan")).not.toBeNull();
+    noWayIn();
+    await unmount!(); unmount = null;
+    // A connection ozzie.church refused: connecting again to the plan held, never the sentence.
+    await mountGenesis({ model_status: { configured: false, route: "managed", label: "x", setup: "reconnect", managed: "reconnect", account: null } });
+    expect(seen()).not.toContain(GENESIS);
+    expect(button("Connect this Mac again in my browser")).not.toBeNull();
+    await unmount!(); unmount = null;
+    // Disconnecting a plan in use (review of fd8e735e, M1): the plan isn't cancelled, with See my plan; never "chosen, but
+    // this Mac isn't connected" with no way on. Opened again, nothing is held: the sentence.
+    const DISCONNECTED = { configured: false, route: "managed", label: "x", setup: "not-connected", managed: "not-connected", account: null };
+    fake = await mountGenesis({ model_status: { configured: true, route: "managed", label: "x", setup: "ready", managed: "connected", account: PLAN }, managed_disconnect: DISCONNECTED });
+    await press("Disconnect this Mac");
+    expect(fake.calls.some(c => c.command === "managed_disconnect")).toBe(true);
+    expect(seen()).toContain(OZZIE.disconnectedPlan);
+    expect(button("See my plan")).not.toBeNull();
+    expect(seen()).not.toContain(OZZIE.notConnected);
+    expect(seen()).not.toContain(GENESIS);
+    noWayIn();
+    await unmount!(); unmount = null;
+    // Not held, so the sentence alone: Ozzie's AI chosen with no connection or plan, and AI on this Mac not on this Mac or
+    // never checked.
+    for (const model_status of [DISCONNECTED, { configured: false, route: "local", label: "x", setup: "not-on-this-mac" }, { configured: false, route: "local", label: "x", setup: "not-checked" },
+      // AI on this Mac that works, with no key kept and no Ollama from Ozzie: nothing to manage either (review of c7670df8, L3).
+      { configured: true, route: "local", label: "AI model on this Mac (qwen3:8b)", setup: "ready", local_app: "ollama", checked_at_ms: Date.parse("2026-11-30T15:00:00Z") }]) {
+      await mountGenesis({ model_status });
+      expect(seen(), model_status.setup).toBe(GENESIS);
+      await unmount!(); unmount = null;
+    }
+    // A key kept still counts, and an idle AI on this Mac beside it says nothing that leads nowhere.
+    await mountGenesis({ model_status: { configured: false, route: "local", label: "x", setup: "not-checked" }, own_key_count: 1 });
+    expect(buttons().map(b => b.textContent)).toEqual(["Remove my key from this Mac"]);
+    expect(seen()).not.toContain(LIMIT.localNotChecked);
+    await unmount!(); unmount = null;
+    // A key kept after No AI for now: only its removal.
+    fake = await mountGenesis({ model_status: NONE, own_key_count: 1 });
+    expect(seen()).not.toContain(GENESIS);
+    noWayIn();
+    expect(buttons().map(b => b.textContent)).toEqual(["Remove my key from this Mac"]);
+    await unmount!(); unmount = null;
+    // A key in use: this month's count, its limit and Remove, never "Paste my key".
+    await mountGenesis({ model_status: { configured: true, route: "own", provider: "openai", label: "x", setup: "ready", month: { used: 12, limit: 1000, resets_on: "2026-12-01" } }, own_key_count: 1 });
+    expect(seen()).not.toContain(GENESIS);
+    expect(button("Remove my key from this Mac")).not.toBeNull();
+    noWayIn();
+    await unmount!(); unmount = null;
+    // Ollama installed by Ozzie: its note on how to remove it.
+    await mountGenesis({ model_status: NONE, ollama_install_history: { done: [], installed_at_ms: Date.parse("2026-11-18T15:00:00Z") } });
+    expect(seen()).not.toContain(GENESIS);
+    expect(seen()).toContain("Ollama, which Ozzie installed");
+    noWayIn();
+    await unmount!(); unmount = null;
+    // AI on this Mac that works beside that Ollama: still the note, never the sentence.
+    await mountGenesis({ model_status: { configured: true, route: "local", label: "AI model on this Mac (qwen3:8b)", setup: "ready", local_app: "ollama",
+      checked_at_ms: Date.parse("2026-11-30T15:00:00Z") }, ollama_install_history: { done: [], installed_at_ms: Date.parse("2026-11-18T15:00:00Z") } });
+    expect(seen()).not.toContain(GENESIS);
+    expect(seen()).toContain("Ollama, which Ozzie installed");
+    noWayIn();
+    await unmount!(); unmount = null;
+  });
+
+  it("disconnecting a plan in use says the plan isn't cancelled, with See my plan, on every system (review of fd8e735e, M1)", async () => {
+    const PLAN = { plan: "personal", allowance_steps: 1500, used_steps: 375, period_ends: "2026-12-18T00:00:00Z", warning: null, checked_at_ms: 0, offline: false, answers_left: 300 };
+    for (const system of ["planning-center", "b1", "breeze"] as const) {
+      const fake = fakeNative(base({ own_key_count: 0, model_status: { configured: true, route: "managed", label: "x", setup: "ready", managed: "connected", account: PLAN },
+        managed_disconnect: { configured: false, route: "managed", label: "x", setup: "not-connected", managed: "not-connected", account: null } }));
+      native.invoke = fake.invoke as never;
+      const { act } = await import("react");
+      const { createRoot } = await import("react-dom/client");
+      const root = createRoot(dom.root as unknown as Element);
+      await act(async () => { root.render(React.createElement(SystemWordsContext.Provider, { value: systemWords(system) }, React.createElement(AiSettings, { onChange() {} }))); });
+      await settle();
+      unmount = async () => { await act(async () => { root.unmount(); }); };
+      await press("Disconnect this Mac");
+      expect(seen(), system).toContain(OZZIE.disconnectedPlan);
+      await press("See my plan");
+      expect(fake.calls.filter(c => c.command === "open_help_page").map(c => c.args)).toEqual([{ page: "ozzie-account" }]);
+      await unmount!(); unmount = null;
+    }
+  });
+
+  it("opened on Genesis alone, S10 leads nowhere near the AI choice: an ending offers Try again and Not now (review of fd8e735e, L2)", async () => {
+    const fake = fakeNative(base({ managed_connect: () => { throw "payment-cancelled"; } }));
+    native.invoke = fake.invoke as never;
+    const onDone = vi.fn();
+    const { act } = await import("react");
+    const { createRoot } = await import("react-dom/client");
+    const root = createRoot(dom.root as unknown as Element);
+    await act(async () => { root.render(React.createElement(AiFlow, { mode: "settings", onModel() {}, onDone, bridge: fake.bridge, start: { at: "ozzie" }, noChoice: true })); });
+    await settle();
+    unmount = async () => { await act(async () => { root.unmount(); }); };
+    await press("Pay $19 a month in my browser");
+    expect(seen()).toContain(paidSaid("payment-cancelled"));
+    expect(button("Choose another way")).toBeNull();
+    expect(button("Try again")).not.toBeNull();
+    await press("Not now");
+    expect(onDone).toHaveBeenCalledWith("later");
+    expect(seen()).not.toContain("Ozzie can do more with AI");
+  });
+
   it("marks the way in use now on its card, here and on the next screen, in first run and Settings alike (live, 2026-11-19)", async () => {
     const cards = () => buttons().filter(b => /ai-card/u.test(b.getAttribute?.("class") ?? ""));
     const tagged = () => cards().filter(c => all(c).some(n => n.getAttribute?.("class") === "ai-tag" && n.textContent === "In use now")).map(c => c.textContent.split("In use now")[0]);
     const status = (route: string, configured: boolean, setup = "ready") => ({ configured, route, label: "x", setup });
     const cases: [Record<string, unknown>, string[], string[]][] = [
+      // In use, Ozzie's AI is never "Easiest" (review L4).
       [status("managed", true), ["Ozzie's AI"], []],
-      [status("own", true), ["Your church's own AI"], ["A key from an AI company"]],
-      [status("local", true), ["Your church's own AI"], ["AI on this Mac"]],
+      [status("own", true), ["Free: your church's own AI"], ["A key from an AI company"]],
+      [status("local", true), ["Free: your church's own AI"], ["AI on this Mac"]],
       // Nothing chosen yet, or a way that doesn't work now: nothing marked.
       [status("none", false, "no-route"), [], []],
       [status("local", false, "not-checked"), [], []],
@@ -520,7 +808,7 @@ describe("S6: how should Ozzie use AI?", () => {
     for (const mode of ["first-run", "settings"] as const) for (const [model_status, first, second] of cases) {
       await mount(base({ model_status }), mode);
       expect(tagged(), `${mode} ${JSON.stringify(model_status)}`).toEqual(first);
-      await press("Your church's own AI");
+      await press("Free: your church's own AI");
       expect(tagged(), `${mode} ${JSON.stringify(model_status)}`).toEqual(second);
       await unmount!(); unmount = null;
     }
@@ -536,7 +824,7 @@ describe("S6: how should Ozzie use AI?", () => {
       await mount(base());
       const focused = doc.activeElement as Node;
       expect(focused.tagName).toBe("H2");
-      expect(focused.textContent).toBe("How should Ozzie use AI?");
+      expect(focused.textContent).toBe("Ozzie can do more with AI");
       for (const b of buttons()) expect(b.getAttribute?.("autofocus") ?? null).toBeNull();
     } finally { doc.createElement = make; }
     const html = renderToStaticMarkup(React.createElement(AiChoice, { mode: "first-run", onModel() {}, onDone() {}, bridge: fakeNative(base()).bridge }));
@@ -554,16 +842,19 @@ describe("S6: how should Ozzie use AI?", () => {
       expect(card.getAttribute?.("aria-disabled")).toBe("true");
       expect(card.getAttribute?.("disabled") ?? null).toBeNull();
       expect(card.textContent).toBe(said);
-      await press("Ozzie's AI");
-      expect(seen()).toContain("How should Ozzie use AI?");
+      expect(all(card).some(n => n.getAttribute?.("class") === "ai-card-action")).toBe(false);
+      await pressOzzie();
+      expect(seen()).toContain("Ozzie can do more with AI");
       expect(seen()).not.toContain("Pay $");
       expect(s.calls.map(c => c.command)).toContain("managed_offer");
       await unmount!(); unmount = null;
     }
     // Before the offer arrives: neither a price nor a choice.
     const html = renderToStaticMarkup(React.createElement(AiChoice, { mode: "first-run", onModel() {}, onDone() {}, bridge: fakeNative({ managed_offer: new Promise(() => {}) }).bridge }));
-    expect(html).toMatch(/<button type="button" class="ai-card" aria-disabled="true">.*Checking whether it&#x27;s open for sign-up…/u);
-    expect(html).not.toMatch(/class="ai-card" disabled/u);
+    expect(html).toMatch(/<button type="button" class="ai-card ai-card-row" aria-disabled="true">.*Checking whether it&#x27;s open for sign-up…/u);
+    expect(html).not.toMatch(/class="ai-card ai-card-row" disabled/u);
+    // Shut, it says neither "Easiest" nor what pressing would do: it can't be bought (issue 65).
+    expect(html).not.toMatch(/Easiest|Get Ozzie/u);
   });
 
   it("makes No AI for now a real answer: native sets no route first, then it is reported; and drops the eyebrow in Settings", async () => {
@@ -582,7 +873,14 @@ describe("S6: how should Ozzie use AI?", () => {
     await mount(base(), "settings");
     expect(seen()).not.toContain("One more choice (optional)");
     expect(seen()).toContain("Everything else in Ozzie works without AI.");
-    expect(button("No AI for now")!.textContent).toBe("No AI for nowFree. Everything else in Ozzie keeps working.");
+    expect(seen()).toContain("Everything else in Ozzie works without AI. With AI you can also:");
+    expect(listed()).toEqual(WHY);
+    expect(button("No AI for now")!.textContent).toBe("No AI for nowFree. Everything else in Ozzie keeps working.Choose›");
+    expect(button("Free: your church's own AI")!.textContent).toBe(OWN_CARD);
+    expect(ozzieCard().textContent).toMatch(/^Easiest: Ozzie's AI\$19 a month for about 400 answers\..*Get Ozzie's AI›$/u);
+    // Settings has no "add AI later" line (that is where AI is added), and its way back in place of Decide later.
+    expect(seen()).not.toContain(CHOICE.small);
+    expect(button("Decide later")).toBeNull();
     expect(button("Back")).not.toBeNull();
   });
 
@@ -605,16 +903,16 @@ describe("S6: how should Ozzie use AI?", () => {
     expect(nodes().some(n => n.getAttribute?.("role") === "dialog")).toBe(true);
     await act(async () => { reactProps(sheet)!.onKeyDown!({ key: "Escape", stopPropagation() {} }); });
     expect(nodes().some(n => n.getAttribute?.("role") === "dialog")).toBe(false);
-    expect(seen()).toContain("How should Ozzie use AI?");
+    expect(seen()).toContain("Ozzie can do more with AI");
   });
 });
 
 describe("S7–S8: a key from an AI company", () => {
-  const toCompany = async () => { await press("Your church's own AI"); await press("A key from an AI company"); };
+  const toCompany = async () => { await press("Free: your church's own AI"); await press("A key from an AI company"); };
 
   it("walks to the companies with Back on every screen, nothing chosen, and the company's three steps", async () => {
     const s = await mount(base({ open_help_page: null }));
-    await press("Your church's own AI");
+    await press("Free: your church's own AI");
     expect(seen()).toContain("Your church's own AI");
     expect(button("A key from an AI company")!.textContent).toBe("A key from an AI companyYou pay the company directly, usually a few dollars a month or less. Answers are quick and good.");
     expect(button("Back")).not.toBeNull();
@@ -809,7 +1107,7 @@ describe("S7–S8: a key from an AI company", () => {
 });
 
 describe("S9: AI on this Mac", () => {
-  const toMac = async () => { await press("Your church's own AI"); await press("AI on this Mac"); };
+  const toMac = async () => { await press("Free: your church's own AI"); await press("AI on this Mac"); };
 
   it("lists the models with the one for this Mac marked and chosen to begin with, and checks before using one", async () => {
     const s = await mount(base({ local_ai_check: { verdict: "answers", seconds: 14, status: { configured: true, route: "local", label: "x" } } }));
@@ -1016,7 +1314,7 @@ describe("S9: AI on this Mac", () => {
 });
 
 describe("S9: a model that runs elsewhere is never listed (2026-11-19)", () => {
-  const toMac = async () => { await press("Your church's own AI"); await press("AI on this Mac"); };
+  const toMac = async () => { await press("Free: your church's own AI"); await press("AI on this Mac"); };
   it("lists only models on this Mac and says once why the others aren't there, in Ollama's and LM Studio's words", async () => {
     expect(MAC.elsewhere("ollama", 1)).toBe("One model in Ollama runs on Ollama's servers, not on this Mac, so Ozzie doesn't list it.");
     expect(MAC.elsewhere("ollama", 3)).toBe("3 models in Ollama run on Ollama's servers, not on this Mac, so Ozzie doesn't list them.");
@@ -1049,7 +1347,7 @@ describe("S9: a model that runs elsewhere is never listed (2026-11-19)", () => {
 });
 
 describe("S9: models Ozzie downloads and sets up itself (owner's request, 2026-11-18)", () => {
-  const toMac = async () => { await press("Your church's own AI"); await press("AI on this Mac"); };
+  const toMac = async () => { await press("Free: your church's own AI"); await press("AI on this Mac"); };
   /**
    * Native's three rows on a 16 GB Mac: the medium one suits it; the large one is more than half its memory; the small
    * one isn't offered (it never finished a lookup question in Ozzie's tests, 2026-11-18), so it isn't shown.
@@ -1186,6 +1484,39 @@ describe("S9: models Ozzie downloads and sets up itself (owner's request, 2026-1
     // Even when the Stop landed after the download finished: the person pressed it, so Today stays quiet.
     expect(MacEndedLine({ progress: { ...stopped, phase: "setting-up", done_bytes: stopped.total_bytes }, onOpen: () => {}, onClose: () => {} })).toBeNull();
     expect(MacEndedLine({ progress: { ...stopped, end: "stalled" }, onOpen: () => {}, onClose: () => {} })).not.toBeNull();
+  });
+
+  it("on Genesis alone (no way to open AI on this Mac), Today keeps only the lines true without their button (review L1)", () => {
+    const html = (el: React.ReactElement | null) => el ? renderToStaticMarkup(el) : null;
+    const done = { model: "qwen3:8b", phase: "checking" as ModelPhase, done_bytes: 5_225_388_164, total_bytes: 5_225_388_164, end: "done" as const,
+      check: { verdict: "answers" as const } } as never;
+    const failed = { model: "qwen3:8b", phase: "downloading" as ModelPhase, done_bytes: 10, total_bytes: 5_225_388_164, end: "stalled" as const, check: null };
+    // With its button: both lines, and Open AI on this Mac on the one that points there.
+    expect(html(MacEndedLine({ progress: failed, onOpen: () => {}, onClose: () => {} }))).toContain("Open AI on this Mac");
+    // Without: the finished line, true as it stands, with Close only; the one that says to open its screen is left out.
+    const ok = html(MacEndedLine({ progress: done, onOpen: null, onClose: () => {} }))!;
+    expect(ok).toContain("is downloaded and set up, and it answered Ozzie&#x27;s check.");
+    expect(ok).not.toContain("Open AI on this Mac");
+    expect(ok).toContain("Close");
+    expect(MacEndedLine({ progress: failed, onOpen: null, onClose: () => {} })).toBeNull();
+    const ollama = (end: OllamaEnd) => ({ phase: "opening" as OllamaPhase, done_bytes: 1, total_bytes: 1, end });
+    const ready = html(OllamaEndedLine({ progress: ollama("ready"), onOpen: null, onClose: () => {} }))!;
+    expect(ready).toContain("Ollama is installed and open.");
+    expect(ready).not.toContain("Open AI on this Mac");
+    for (const end of ["offline", "stalled", "not-signed", "already-installed", "cant-install"] as const) {
+      expect(OllamaEndedLine({ progress: ollama(end), onOpen: null, onClose: () => {} }), end).toBeNull();
+      expect(OllamaEndedLine({ progress: ollama(end), onOpen: () => {}, onClose: () => {} }), end).not.toBeNull();
+    }
+    // App passes no way to open them on Genesis alone.
+    const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
+    expect(app).toContain("onOpen={onGenesis ? null : () => { setMacEnded(null); openAiAt({ at: \"mac\" }); }} />}");
+    expect(app).toContain("onOpen={onGenesis ? null : () => { setOllamaEnded(null); openAiAt({ at: \"mac\" }); }} />}");
+    // The AI screens over the page lead nowhere near the choice on Genesis alone, and Check my setup's See my plan and
+    // Connect again do what they say, never Change (review of fd8e735e, L2, L4).
+    expect(app).toContain("start={aiStart} noChoice={onGenesis}");
+    // A browser that won't open lands on Settings' AI help, which has See my plan too (review of c7670df8, L1).
+    expect(app).toContain("onSeePlan={() => { void onboarding.openHelpPage(\"ozzie-account\").catch(() => { setChecking(false); setPage(\"connection\"); setSettingsAt(\"ai-title\"); }); }}");
+    expect(app).toContain("onReconnectAi={() => openAiAt({ at: \"ozzie\", reconnect: true })}");
   });
 
   it("says how each download ended in its own words, and why one couldn't start", async () => {
@@ -1403,7 +1734,7 @@ describe("S9: models Ozzie downloads and sets up itself (owner's request, 2026-1
 });
 
 describe("S9c: Ozzie gets Ollama itself (owner's request, 2026-11-18; decision 25)", () => {
-  const toMac = async () => { await press("Your church's own AI"); await press("AI on this Mac"); };
+  const toMac = async () => { await press("Free: your church's own AI"); await press("AI on this Mac"); };
   const nobody = (name: string) => ({ app: name, installed: false, running: false, models: [] });
   /** A 16 GB Mac with nothing on it: the offer to get Ollama. */
   const NOTHING = { ...FOUND, recommended: "qwen3:8b", recommended_size_bytes: 5_225_388_164, apps: [nobody("ollama"), nobody("lm-studio")], free_bytes: null, catalogue: [] };
@@ -1761,9 +2092,9 @@ describe("S10: Ozzie's AI", () => {
 
   it("with the service's day not known yet, its way on reads as a sentence: Next: open Services (walk-through, 2026-11-18)", async () => {
     const s = await mount(base({ managed_connect: PAID, set_model_route: ROUTE }), "first-run", UNKNOWN_WORDS);
-    // The choice's own words with no day known: "your questions about your service".
-    expect(seen()).toContain("answer your questions about your services, and look at who could help with a role.");
-    await press("Ozzie's AI");
+    // The choice's own words don't depend on the day (owner's examples, issue 65).
+    expect(seen()).toContain("Everything you just saw works without AI. With AI you can also:");
+    await pressOzzie();
     await press("Pay $19 a month in my browser");
     expect(button("Next: open Your service")).toBeNull();
     await press("Next: open Services");
@@ -1772,7 +2103,7 @@ describe("S10: Ozzie's AI", () => {
 
   it("explains the price from the offer, then waits, then says it's on", async () => {
     const s = await mount(base({ managed_connect: PAID, set_model_route: ROUTE }));
-    await press("Ozzie's AI");
+    await pressOzzie();
     const text = seen();
     expect(text).toContain("AI that's ready to use, with nothing to set up.");
     expect(text).toContain("Personal · $19 a month");
@@ -1800,7 +2131,7 @@ describe("S10: Ozzie's AI", () => {
     vi.useFakeTimers();
     let paidNow = false;
     const s = await mount(base({ managed_connect: NONE, set_model_route: ROUTE, managed_account_now: () => paidNow ? PAID : NONE }));
-    await press("Ozzie's AI"); await press("Pay $19 a month in my browser");
+    await pressOzzie(); await press("Pay $19 a month in my browser");
     expect(seen()).toContain("Payment received. Turning on Ozzie's AI…");
     const { act } = await import("react");
     await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
@@ -1823,7 +2154,7 @@ describe("S10: Ozzie's AI", () => {
     vi.useFakeTimers();
     let paidNow = false;
     const s = await mount(base({ managed_connect: NONE, set_model_route: ROUTE, managed_account_now: () => paidNow ? PAID : NONE }));
-    await press("Ozzie's AI"); await press("Pay $19 a month in my browser");
+    await pressOzzie(); await press("Pay $19 a month in my browser");
     expect(seen()).toContain("Payment received. Turning on Ozzie's AI…");
     s.onModel.mockClear();
     await press("Open Services (Ozzie keeps checking)");
@@ -1846,7 +2177,7 @@ describe("S10: Ozzie's AI", () => {
   it("waits up to an hour with a calm line after 55 minutes, says to choose Connect this Mac after paying, never cancels on Escape, and Cancel says what is still true", async () => {
     vi.useFakeTimers();
     const s = await mount(base({ managed_connect: new Promise(() => {}), managed_connect_cancel: null }));
-    await press("Ozzie's AI"); await press("Pay $19 a month in my browser");
+    await pressOzzie(); await press("Pay $19 a month in my browser");
     expect(seen()).toContain("Waiting for you in your browser");
     expect(seen()).toContain("Type your email, then the code Ozzie's website emails you.");
     expect(seen()).toContain("Finish in your browser: after paying, choose Connect this Mac.");
@@ -1866,13 +2197,13 @@ describe("S10: Ozzie's AI", () => {
     expect(seen()).toContain("This Mac isn't connected to Ozzie's AI.");
     expect(seen()).not.toContain("No payment was taken");
     await press("Choose another way");
-    expect(seen()).toContain("How should Ozzie use AI?");
+    expect(seen()).toContain("Ozzie can do more with AI");
   });
 
   it("Open the page again re-opens the waiting attempt's own page, never a second connect; a new one only when none waits", async () => {
     let reopen: unknown = null;
     const s = await mount(base({ managed_connect: new Promise(() => {}), managed_connect_reopen: () => { if (reopen) throw reopen; return null; } }));
-    await press("Ozzie's AI"); await press("Pay $19 a month in my browser");
+    await pressOzzie(); await press("Pay $19 a month in my browser");
     await press("Open the page again");
     const commands = () => s.calls.map(c => c.command);
     expect(commands().filter(c => c === "managed_connect")).toHaveLength(1);
@@ -1892,7 +2223,7 @@ describe("S10: Ozzie's AI", () => {
     // again opens the connect page again, where an account that already has Personal only chooses Connect this Mac.
     let tries = 0;
     const s = await mount(base({ managed_connect: () => { tries += 1; if (tries === 1) throw "not-finished"; return PAID; }, set_model_route: ROUTE }));
-    await press("Ozzie's AI"); await press("Pay $19 a month in my browser");
+    await pressOzzie(); await press("Pay $19 a month in my browser");
     expect(seen()).toContain("Ozzie stopped waiting after an hour. If you finished paying, wait until your account page shows Personal, then press Try again and choose Connect this Mac. You won't be charged again.");
     await press("Try again");
     // A new attempt with the plan, never Open the page again for the ended one; then on, with no new screen in between.
@@ -1920,12 +2251,12 @@ describe("S10: Ozzie's AI", () => {
     const fake = fakeNative(base({ managed_connect: () => { connects += 1; if (connects > 1) throw "busy"; return running; }, set_model_route: ROUTE,
       managed_connect_reopen: null }));
     await mountAgain(fake);
-    await press("Ozzie's AI"); await press("Pay $19 a month in my browser");
+    await pressOzzie(); await press("Pay $19 a month in my browser");
     expect(seen()).toContain("Waiting for you in your browser");
     // The person goes to another page; Ozzie still waits for the browser.
     await unmount!(); unmount = null;
     await mountAgain(fake);
-    await press("Ozzie's AI"); await press("Pay $19 a month in my browser");
+    await pressOzzie(); await press("Pay $19 a month in my browser");
     expect(connects).toBe(1);
     expect(seen()).toContain("Waiting for you in your browser");
     expect(seen()).toContain(OZZIE.stillWaiting);
@@ -1948,7 +2279,7 @@ describe("S10: Ozzie's AI", () => {
     let paidNow = false;
     const s = await mount(base({ managed_connect: () => { throw "busy"; }, managed_connect_reopen: null, managed_connect_cancel: null, set_model_route: ROUTE,
       managed_account_now: () => paidNow ? PAID : NONE }));
-    await press("Ozzie's AI"); await press("Pay $19 a month in my browser");
+    await pressOzzie(); await press("Pay $19 a month in my browser");
     expect(seen()).toContain("Waiting for you in your browser");
     expect(seen()).toContain("Ozzie is still waiting for you in your browser.");
     expect(button("Try again")).toBeNull();
@@ -1965,7 +2296,7 @@ describe("S10: Ozzie's AI", () => {
     await unmount!(); unmount = null;
     // Cancel stops the wait that is running.
     const t = await mount(base({ managed_connect: () => { throw "busy"; }, managed_connect_cancel: null, managed_account_now: NONE }));
-    await press("Ozzie's AI"); await press("Pay $19 a month in my browser");
+    await pressOzzie(); await press("Pay $19 a month in my browser");
     await press("Cancel");
     expect(t.calls.some(c => c.command === "managed_connect_cancel")).toBe(true);
     expect(seen()).toContain("This Mac isn't connected to Ozzie's AI.");
@@ -1975,7 +2306,7 @@ describe("S10: Ozzie's AI", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let reads = 0;
     const s = await mount(base({ managed_connect: () => { throw "busy"; }, managed_account_now: () => { reads += 1; return NONE; } }));
-    await press("Ozzie's AI"); await press("Pay $19 a month in my browser");
+    await pressOzzie(); await press("Pay $19 a month in my browser");
     expect(seen()).toContain(OZZIE.stillWaiting);
     const { act } = await import("react");
     await act(async () => { await vi.advanceTimersByTimeAsync(54 * 60_000); });
@@ -1998,7 +2329,7 @@ describe("S10: Ozzie's AI", () => {
     let paidNow = false;
     const s = await mount(base({ managed_connect: () => { throw "busy"; }, managed_connect_reopen: () => { throw "no-attempt"; }, set_model_route: ROUTE,
       managed_account_now: () => paidNow ? PAID : NONE }));
-    await press("Ozzie's AI"); await press("Pay $19 a month in my browser");
+    await pressOzzie(); await press("Pay $19 a month in my browser");
     await press("Open the page again");
     await settle();
     expect(seen()).toContain(paidSaid("expired"));
@@ -2012,7 +2343,7 @@ describe("S10: Ozzie's AI", () => {
     paidNow = true;
     const t = await mount(base({ managed_connect: () => { throw "busy"; }, managed_connect_reopen: () => { throw "no-attempt"; }, set_model_route: ROUTE,
       managed_account_now: () => paidNow ? PAID : NONE }));
-    await press("Ozzie's AI"); await press("Pay $19 a month in my browser");
+    await pressOzzie(); await press("Pay $19 a month in my browser");
     await press("Open the page again");
     await settle();
     expect(seen()).toContain("Ozzie's AI is on.");
@@ -2023,7 +2354,7 @@ describe("S10: Ozzie's AI", () => {
     // `busy` is no ending: it is a wait still running, shown as one (review M2, above).
     for (const code of [...PAID_ENDS.filter(e => e !== "unreachable" && e !== "busy"), "something the server wrote: card_declined"]) {
       const s = await mount(base({ managed_connect: () => { throw code; } }));
-      await press("Ozzie's AI"); await press("Pay $19 a month in my browser");
+      await pressOzzie(); await press("Pay $19 a month in my browser");
       const end = ((PAID_ENDS as string[]).includes(code) ? code : "unreachable") as PaidEnd;
       expect(seen(), code).toContain(paidSaid(end));
       expect(seen()).not.toContain("card_declined");
@@ -2031,7 +2362,7 @@ describe("S10: Ozzie's AI", () => {
       expect(button("Choose another way"), code).not.toBeNull();
       allFullSize();
       await press("Choose another way");
-      expect(seen()).toContain("How should Ozzie use AI?");
+      expect(seen()).toContain("Ozzie can do more with AI");
       expect(s.onDone).not.toHaveBeenCalled();
       await unmount!(); unmount = null;
     }
@@ -2056,9 +2387,8 @@ describe("S10: a Mac that still holds its connection to Ozzie's AI (live, 2026-1
   const LOCAL = { configured: true, route: "local", label: "AI model on this Mac (qwen3:8b)", setup: "ready", managed: "connected", account: PAID, local_app: "ollama", checked_at_ms: 1 };
   const MANAGED = { configured: true, route: "managed", label: "x", setup: "ready", managed: "connected", account: PAID };
   const NO_ROUTE = { configured: false, route: "none", label: "No AI model set up", setup: "no-route", managed: "connected", account: PAID };
-  const ozzieCard = () => buttons().find(b => /ai-card/u.test(b.getAttribute?.("class") ?? "") && b.textContent.startsWith("Ozzie's AI"))!;
   /** Every word of the sales screen and its browser trip: none of them is said to a Mac that holds the connection. */
-  const PITCH = ["$19", "Pay ", "Stripe", "Personal ·", "sign in with your email", "Ready to use, nothing to set up", "in my browser"];
+  const PITCH = ["$19", "Pay ", "pay on ozzie.church", "Easiest", "Get Ozzie's AI", "Stripe", "Personal ·", "sign in with your email", "Ready to use, nothing to set up", "in my browser"];
   /** Nothing on the way back goes to the browser, connects, disconnects or asks for a payment. */
   const NO_TRIP = ["managed_connect", "managed_connect_reopen", "managed_connect_cancel", "managed_disconnect", "open_help_page"];
   const mountSettingsWith = async (replies: Record<string, unknown>) => {
@@ -2078,10 +2408,10 @@ describe("S10: a Mac that still holds its connection to Ozzie's AI (live, 2026-1
       let route: Record<string, unknown> = LOCAL;
       const s = await mount(base({ model_status: () => route, set_model_route: (a: Record<string, unknown>) => { if (a.route === "managed") route = MANAGED; return route; } }), mode);
       // The card says so in plain words in place of the price; AI on this Mac's card is the one in use.
-      expect(ozzieCard().textContent).toBe("Ozzie's AIYou already have Ozzie's AI on this Mac.");
+      expect(ozzieCard().textContent).toBe("Ozzie's AIYou already have Ozzie's AI on this Mac.Use it›");
       expect(ozzieCard().getAttribute?.("aria-disabled") ?? null).toBeNull();
-      expect(seen()).toContain("Your church's own AIIn use now");
-      await press("Ozzie's AI");
+      expect(seen()).toContain("Free: your church's own AIIn use now");
+      await pressOzzie();
       expect(seen()).toContain("You already have Ozzie's AI on this Mac. Switching back to it charges nothing.");
       for (const word of PITCH) expect(seen(), `${mode} ${word}`).not.toContain(word);
       expect(button("Back")).not.toBeNull();
@@ -2117,8 +2447,8 @@ describe("S10: a Mac that still holds its connection to Ozzie's AI (live, 2026-1
     expect(seen()).toContain("This Mac is still connected to Ozzie's AI. To use it again, choose Change, then Ozzie's AI.");
     expect(button("Disconnect this Mac from Ozzie's AI")).not.toBeNull();
     await press("Change");
-    expect(ozzieCard().textContent).toBe("Ozzie's AIYou already have Ozzie's AI on this Mac.");
-    await press("Ozzie's AI");
+    expect(ozzieCard().textContent).toBe("Ozzie's AIYou already have Ozzie's AI on this Mac.Use it›");
+    await pressOzzie();
     for (const word of PITCH) expect(seen(), word).not.toContain(word);
     await press("Use Ozzie's AI again");
     await press("Back to Settings");
@@ -2130,8 +2460,9 @@ describe("S10: a Mac that still holds its connection to Ozzie's AI (live, 2026-1
 
   it("with Ozzie's AI in use, its card and screen say this Mac has it and offer keeping it, never the price", async () => {
     const s = await mount(base({ model_status: MANAGED, set_model_route: MANAGED }), "settings");
+    // In use: "In use now" says it, with no action (review L2).
     expect(ozzieCard().textContent).toBe("Ozzie's AIIn use nowYou already have Ozzie's AI on this Mac.");
-    await press("Ozzie's AI");
+    await pressOzzie();
     expect(seen()).toContain("You already have Ozzie's AI on this Mac.");
     expect(seen()).not.toContain("Switching back");
     for (const word of PITCH) expect(seen(), word).not.toContain(word);
@@ -2145,8 +2476,8 @@ describe("S10: a Mac that still holds its connection to Ozzie's AI (live, 2026-1
       let route: Record<string, unknown> = LOCAL;
       const s = await mount(base({ managed_offer: offer, model_status: () => route, set_model_route: () => (route = MANAGED) }), "settings");
       expect(ozzieCard().getAttribute?.("aria-disabled") ?? null).toBeNull();
-      expect(ozzieCard().textContent).toBe("Ozzie's AIYou already have Ozzie's AI on this Mac.");
-      await press("Ozzie's AI");
+      expect(ozzieCard().textContent).toBe("Ozzie's AIYou already have Ozzie's AI on this Mac.Use it›");
+      await pressOzzie();
       await press("Use Ozzie's AI again");
       expect(seen()).toContain("Ozzie's AI is in use on this Mac.");
       expect(s.calls.some(c => c.command === "managed_connect")).toBe(false);
@@ -2158,8 +2489,8 @@ describe("S10: a Mac that still holds its connection to Ozzie's AI (live, 2026-1
     const unread = { ...LOCAL, account: null };
     let route: Record<string, unknown> = unread;
     await mount(base({ model_status: () => route, set_model_route: () => (route = { ...MANAGED, account: null }) }), "settings");
-    expect(ozzieCard().textContent).toBe("Ozzie's AIYou already have Ozzie's AI on this Mac.");
-    await press("Ozzie's AI");
+    expect(ozzieCard().textContent).toBe("Ozzie's AIYou already have Ozzie's AI on this Mac.Use it›");
+    await pressOzzie();
     await press("Use Ozzie's AI again");
     expect(seen()).toContain("Ozzie's AI is in use on this Mac.");
     expect(seen()).toContain("This Mac is connected. Ozzie couldn't check this month's answers just now.");
@@ -2169,8 +2500,8 @@ describe("S10: a Mac that still holds its connection to Ozzie's AI (live, 2026-1
     const fresh = { configured: true, route: "local", label: "AI model on this Mac (qwen3:8b)", setup: "ready", managed: "not-connected", account: null };
     for (const model_status of [undefined, fresh, { ...LOCAL, account: ENDED }]) {
       const s = await mount(base({ ...(model_status ? { model_status } : {}), managed_connect: PAID, set_model_route: MANAGED }), "first-run");
-      expect(ozzieCard().textContent).toBe("Ozzie's AIReady to use, nothing to set up. $19 a month for about 400 answers. Cancel any time.");
-      await press("Ozzie's AI");
+      expect(ozzieCard().textContent).toBe("Easiest: Ozzie's AI$19 a month for about 400 answers. Nothing to set up: pay on ozzie.church, then come back here. Cancel any time.Get Ozzie's AI›");
+      await pressOzzie();
       expect(seen()).toContain("AI that's ready to use, with nothing to set up.");
       expect(seen()).toContain("Personal · $19 a month");
       expect(seen()).toContain("You'll sign in with your email (no password) and pay on Stripe's page. Paying means you agree to the terms.");
@@ -2189,9 +2520,9 @@ describe("S10: a Mac that still holds its connection to Ozzie's AI (live, 2026-1
     const refused = { ...LOCAL, managed: "reconnect", account: null };
     for (const offer of [OFFER_OPEN, { open: false, reason: "closed" }, { open: false, reason: "unreachable" }]) {
       const s = await mount(base({ managed_offer: offer, model_status: refused, managed_connect: PAID, set_model_route: MANAGED }), "settings");
-      expect(ozzieCard().textContent).toBe("Ozzie's AIThis Mac's connection has ended. Connect it again; a plan you already have isn't charged again.");
+      expect(ozzieCard().textContent).toBe("Ozzie's AIThis Mac's connection has ended. Connect it again; a plan you already have isn't charged again.Connect again›");
       expect(ozzieCard().getAttribute?.("aria-disabled") ?? null).toBeNull();
-      await press("Ozzie's AI");
+      await pressOzzie();
       expect(seen()).toContain(OZZIE.reconnect);
       for (const word of ["$19", "Pay ", "Stripe"]) expect(seen(), word).not.toContain(word);
       await press("Connect this Mac again in my browser");
@@ -2207,7 +2538,7 @@ describe("S10: a Mac that still holds its connection to Ozzie's AI (live, 2026-1
       // Held when the screen opened; by the press, the reading says otherwise: the route is never touched.
       let current: Record<string, unknown> = LOCAL;
       const s = await mount(base({ model_status: () => current, set_model_route: MANAGED }), "settings");
-      await press("Ozzie's AI");
+      await pressOzzie();
       current = after;
       await press("Use Ozzie's AI again");
       expect(s.calls.some(c => c.command === "set_model_route"), says).toBe(false);
@@ -2219,14 +2550,14 @@ describe("S10: a Mac that still holds its connection to Ozzie's AI (live, 2026-1
     }
     // The moment between the reading and the save: the saved route's own status is checked too.
     let s = await mount(base({ model_status: LOCAL, set_model_route: { configured: false, route: "managed", label: "x", setup: "reconnect", managed: "reconnect", account: null } }), "settings");
-    await press("Ozzie's AI");
+    await pressOzzie();
     await press("Use Ozzie's AI again");
     expect(seen()).not.toContain("Ozzie's AI is in use on this Mac.");
     expect(seen()).toContain(OZZIE.reconnect);
     expect(button("Connect this Mac again in my browser")).not.toBeNull();
     await unmount!(); unmount = null;
     s = await mount(base({ model_status: LOCAL, set_model_route: { ...MANAGED, account: ENDED } }), "settings");
-    await press("Ozzie's AI");
+    await pressOzzie();
     await press("Use Ozzie's AI again");
     expect(seen()).not.toContain("Ozzie's AI is in use on this Mac.");
     expect(seen()).toContain("Personal · $19 a month");
@@ -2244,7 +2575,7 @@ describe("S10: a Mac that still holds its connection to Ozzie's AI (live, 2026-1
     const { act } = await import("react");
     await act(async () => { release(LOCAL); });
     await settle();
-    expect(ozzieCard().textContent).toBe("Ozzie's AIYou already have Ozzie's AI on this Mac.");
+    expect(ozzieCard().textContent).toBe("Ozzie's AIYou already have Ozzie's AI on this Mac.Use it›");
     await unmount!(); unmount = null;
     // S10 opened straight from Settings (its Check, Start Ozzie's AI) before the reading: Back and Not now only.
     const later = new Promise(() => {});
@@ -2264,8 +2595,8 @@ describe("S10: a Mac that still holds its connection to Ozzie's AI (live, 2026-1
   it("says a paused plan before the press and after it, calmly, never as part of the success (review L3)", async () => {
     const PAUSED = { ...PAID, used_steps: 1500, warning: "paused", answers_left: 0 };
     await mount(base({ model_status: { ...LOCAL, account: PAUSED }, set_model_route: { ...MANAGED, account: PAUSED } }), "settings");
-    expect(ozzieCard().textContent).toBe("Ozzie's AIYou already have Ozzie's AI on this Mac.");
-    await press("Ozzie's AI");
+    expect(ozzieCard().textContent).toBe("Ozzie's AIYou already have Ozzie's AI on this Mac.Use it›");
+    await pressOzzie();
     const pausedLine = "Ozzie's AI is paused until December 18: this month's answers are used. Everything else in Ozzie still works.";
     expect(seen()).toContain(pausedLine);
     await press("Use Ozzie's AI again");
@@ -2277,7 +2608,7 @@ describe("S10: a Mac that still holds its connection to Ozzie's AI (live, 2026-1
   it("waits visibly while the press reads the status and saves the route, and can't be pressed twice (review L5)", async () => {
     let save: (s: unknown) => void = () => {};
     const s = await mount(base({ model_status: LOCAL, set_model_route: () => new Promise(r => { save = r; }) }), "settings");
-    await press("Ozzie's AI");
+    await pressOzzie();
     await press("Use Ozzie's AI again");
     expect(seen()).toContain("Checking this Mac's connection to Ozzie's AI…");
     expect(isDisabled(button("Use Ozzie's AI again")!)).toBe(true);
@@ -2452,7 +2783,7 @@ describe("the AI line and Settings", () => {
     expect(button("Remove my key from this Mac")).toBeNull();
     // A new key in use, then No AI for now: that key is on this Mac again, so the way to remove it is back.
     await press("Change");
-    await press("Your church's own AI"); await press("A key from an AI company"); await press("ChatGPT (OpenAI)");
+    await press("Free: your church's own AI"); await press("A key from an AI company"); await press("ChatGPT (OpenAI)");
     await press("Paste my key");
     await press("Back to Settings");
     expect(seen()).toContain("AI: ChatGPT, your key");
@@ -2485,7 +2816,7 @@ describe("the AI line and Settings", () => {
     await mountSettings({ model_status: () => route, own_key_providers: PROVIDERS, managed_offer: { open: false }, own_key_forget: null,
       own_key_enter: () => { route = CLAUDE; return { verdict: "works", status: CLAUDE }; } });
     await press("Change");
-    await press("Your church's own AI"); await press("A key from an AI company"); await press("Claude (Anthropic)");
+    await press("Free: your church's own AI"); await press("A key from an AI company"); await press("Claude (Anthropic)");
     await press("Paste my key");
     await press("Back to Settings");
     expect(seen()).toContain("Your OpenAI key is still kept on this Mac. You can remove it in Settings.");
@@ -2603,7 +2934,7 @@ describe("the AI line and Settings", () => {
     await mountSettings({ model_status: { configured: false, route: "none", label: "No AI model set up", setup: "no-route" }, managed_offer: { open: false } });
     expect(seen()).toContain("AI: none");
     await press("Change");
-    expect(seen()).toContain("How should Ozzie use AI?");
+    expect(seen()).toContain("Ozzie can do more with AI");
     expect(button("Ozzie's AI")!.getAttribute?.("aria-disabled")).toBe("true");
   });
 });
@@ -2635,12 +2966,12 @@ describe("every AI screen's words", () => {
     const screens: string[] = [];
     await mount(base({ open_help_page: null, own_key_enter: { verdict: "refused" } }));
     screens.push(seen());
-    await press("Your church's own AI"); screens.push(seen());
+    await press("Free: your church's own AI"); screens.push(seen());
     await press("A key from an AI company"); screens.push(seen());
     await press("Gemini (Google)"); screens.push(seen());
     await press("Paste my key"); screens.push(seen());
     await press("Back"); await press("Back"); await press("AI on this Mac"); screens.push(seen());
-    await press("Back"); await press("Back"); await press("Ozzie's AI"); screens.push(seen());
+    await press("Back"); await press("Back"); await pressOzzie(); screens.push(seen());
     for (const text of screens) expect(text).not.toMatch(FORBIDDEN);
   });
 });
@@ -2722,7 +3053,7 @@ describe("native's new key verdicts (checked against each company's docs, 2026-1
 });
 
 describe("review F3: a kind of Google key Ozzie's address doesn't take", () => {
-  const toCompany = async () => { await press("Your church's own AI"); await press("A key from an AI company"); };
+  const toCompany = async () => { await press("Free: your church's own AI"); await press("A key from an AI company"); };
   it("offers the company list and AI on this Mac, and nothing about making a new key", async () => {
     await mount(base({ own_key_paste: { verdict: "auth-conflict", provider: "gemini" } }));
     await toCompany(); await press("Gemini (Google)"); await press("Paste my key");
@@ -2794,7 +3125,7 @@ describe("review 2026-11-18: a check overtaken by another choice, sign-in tokens
 });
 
 describe("live in the release app, 2026-11-18: a kept key, the Ask panel over the AI screens", () => {
-  const toCompanies = async () => { await press("Your church's own AI"); await press("A key from an AI company"); };
+  const toCompanies = async () => { await press("Free: your church's own AI"); await press("A key from an AI company"); };
   const WORKS = { verdict: "works", provider: "anthropic", looks_like: null, status: { configured: true, route: "own", label: "Claude", provider: "anthropic" } };
   const cards = () => buttons().filter(b => /ai-card/u.test(b.getAttribute?.("class") ?? "")).map(b => b.textContent);
 

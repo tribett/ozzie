@@ -2,7 +2,7 @@
 // between screens; and a write-back build gets every promise in its form B, each exactly true of that build.
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { ALL_PROMISES, allPromises, BUILD_FORM, firstScreenPromises, promise, WRITE_BACK_BUILD } from "../src/promises.js";
+import { ALL_PROMISES, allPromises, BUILD_FORM, introPromises, promise, systemPromise, WRITE_BACK_BUILD } from "../src/promises.js";
 
 const src = new URL("../src/", import.meta.url);
 const files = readdirSync(src).filter(f => /\.(ts|tsx)$/u.test(f) && f !== "promises.ts");
@@ -24,10 +24,17 @@ describe("promises", () => {
   it("this build holds the one change a person confirms (owner decision 2026-11-21), so every promise is in form B", () => {
     expect(WRITE_BACK_BUILD).toBe(true);
     expect(BUILD_FORM).toBe("B");
-    expect(firstScreenPromises()).toEqual([
+    // The three lines the first screen said until issue 64, still the reads, names and sends promises everywhere else.
+    expect([promise("reads"), promise("names"), promise("sends")]).toEqual([
       "It changes nothing in Planning Center unless you confirm that one change.",
       "The names Ozzie reads from Planning Center stay on this Mac. The AI sees stand-ins instead.",
       "It never sends a message for you. You send every note yourself.",
+    ]);
+    // First run's second screen, in the owner's words (owner decision 2026-12-01, issue 64).
+    expect(introPromises()).toEqual([
+      "It reads Planning Center. It changes nothing there, except one change you turn on and confirm.",
+      "It never sends a message for you. It can draft a note; you send it yourself.",
+      "Names stay on this Mac. If you use AI, it gets stand-ins for the names Ozzie reads, never the real ones.",
     ]);
     expect(promise("readsShort")).toBe("Changes only what you confirm.");
   });
@@ -56,12 +63,34 @@ describe("promises", () => {
     expect(b).toContain("It never sends a message for you. You send every note yourself.");
     expect(promise("readsShort", "B")).toBe("Changes only what you confirm.");
     expect(promise("connectReads", "B")).toBe("Ozzie changes nothing in Planning Center unless you confirm that one change.");
-    for (const line of [...b, ...(["readsShort", "connectReads", "still", "connectAnd", "request", "systemsRead", "chooseReads"] as const).map(n => promise(n, "B"))]) {
+    for (const line of [...b, ...introPromises("B"), ...(["readsShort", "connectReads", "still", "connectAnd", "request", "systemsRead", "chooseReads"] as const).map(n => promise(n, "B"))]) {
       expect(line).not.toMatch(/only reads|never changes anything|Reads only/u);
     }
+    // First run's second screen (owner decision 2026-12-01, issue 64).
+    expect(promise("introReads", "B")).toBe("It reads Planning Center. It changes nothing there, except one change you turn on and confirm.");
     // Never more than the one change, and only for Planning Center.
     expect(promise("systemsRead", "B")).toBe("Ozzie reads Planning Center, B1 Church, Breeze or Genesis. It changes nothing in any of them, except one change in Planning Center that you turn on and confirm.");
     expect(promise("chooseReads", "B")).toBe("It changes nothing there, except one change in Planning Center that you turn on and confirm.");
+  });
+
+  it("\"It only reads\" stays exactly true for B1 Church and Breeze: their one way in is a GET, and nothing else is let through (issue 64)", () => {
+    const dir = new URL("../../../core/church-systems/src/", import.meta.url);
+    const rust = readdirSync(dir).filter(f => f.endsWith(".rs") && !f.endsWith("_tests.rs")).map(f => ({ f, code: readFileSync(new URL(f, dir), "utf8") }));
+    // No request but a GET is built anywhere in the crate that reads B1 Church, Breeze and Genesis.
+    for (const { f, code } of rust) expect(code, f).not.toMatch(/\.(?:post|put|patch|delete)\(|Method::(?:POST|PUT|PATCH|DELETE)\b/u);
+    const http = rust.find(r => r.f === "http.rs")!.code;
+    // Its guard, run on every built request, lets a GET with no body through and refuses every other method.
+    const guard = http.slice(http.indexOf("pub(crate) fn allowed("), http.indexOf("fn send("));
+    expect(guard).toMatch(/match built\.method\(\)\.as_str\(\) \{\s*"GET" => \{/u);
+    expect(guard).toContain("built.body().is_none()");
+    expect(guard).toMatch(/_ => false,\s*\};\s*if ok \{ Ok\(\(\)\) \} else \{ Err\(ReadError::Refused\) \}/u);
+    // And no other native code talks to their hosts: the AI settings name them only to refuse them as an AI address.
+    const elsewhere = [new URL("../../../core/native-auth/src/", import.meta.url), new URL("../src-tauri/src/", import.meta.url)]
+      .flatMap(d => readdirSync(d).filter(f => f.endsWith(".rs") && !f.endsWith("_tests.rs")).map(f => ({ f, code: readFileSync(new URL(f, d), "utf8") })))
+      .filter(({ code }) => /breezechms|churchapps|b1\.church/u.test(code)).map(({ f }) => f);
+    expect(elsewhere).toEqual(["model.rs"]);
+    expect(systemPromise("introReads", "B1 Church")).toBe("It only reads. It never changes B1 Church.");
+    expect(systemPromise("introReads", "Breeze")).toBe("It only reads. It never changes Breeze.");
   });
 
   it("form A stays exactly true: while this build says it only reads, nothing in it can write to Planning Center (review M12)", () => {

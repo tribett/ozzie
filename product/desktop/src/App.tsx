@@ -313,11 +313,11 @@ export function App() {
   // "Change" on the AI line, Finish setting up and Check my setup open the AI screen (S6) over the page; Check my setup has its own view.
   const [aiChoosing, setAiChoosing] = useState(false);
   const [checking, setChecking] = useState(false);
-  // Each opening starts afresh at "How should Ozzie use AI?", at the top, also while those screens are already open (a
+  // Each opening starts afresh at "Ozzie can do more with AI", at the top, also while those screens are already open (a
   // key guide's "It works." included: live, 2026-11-18). Starting afresh lets go of a check still running, which native
   // may still finish by saving its route, so the AI in use is read again here and on leaving (review L5).
   const [aiOpened, setAiOpened] = useState(0);
-  // Where the screens open: "How should Ozzie use AI?", or AI on this Mac from Today's line about a download (review M-1).
+  // Where the screens open: "Ozzie can do more with AI", or AI on this Mac from Today's line about a download (review M-1).
   const [aiStart, setAiStart] = useState<AiStep>({ at: "choose" });
   const openAiAt = (start: AiStep) => { setChecking(false); setAiStart(start); setAiChoosing(true); setAiOpened(n => n + 1); readModel(); };
   // Handed to buttons as their click handler: never takes the click as where to start.
@@ -1197,7 +1197,9 @@ export function App() {
   };
   // A church on another system: no service to choose here (first run chose it) and none of Planning Center's extras; it
   // waits for its system's next service as Planning Center's waits for the next plan.
+  // On Genesis alone nothing uses AI, so "Choose how Ozzie uses AI" is never asked (owner, 2026-12-01).
   const finishFacts = offPc ? { ...pcFinishFacts, service: { deferred: false, watching: true }, kids: { looking: false, answered: false },
+    ...(onGenesis ? { ai: { left: false, chosen: false } } : {}),
     plan: { waiting: Boolean(onSystem && systemWaiting), found: false, service: onSystem && sys.connection?.system !== "b1" ? sys.connection?.service_name ?? null : null,
       unclear: Boolean(onSystem && systemWaiting && systemUnclear) }, more: { offered: false, done: false } } : pcFinishFacts;
 
@@ -1516,6 +1518,14 @@ export function App() {
   // AI and Ask wait only while setup is on screen without a result: once a person leaves setup (Not now, the sidebar, the
   // example), they can reach both even if no result ever comes (re-check Low).
   const askShown = resultSeen || setup === null;
+  // Kept on this Mac once a real church's first result has been seen, on any system (never the example): a Mac set up
+  // before never sees first run's three first screens again, even after a Disconnect (issue 64).
+  useEffect(() => { if (resultSeen && !fictional && !setupMemo.get().resultSeen) setupMemo.set({ resultSeen: true }); }, [resultSeen, fictional, setupMemo]);
+  // One answer, for every system's first run, to "was this Mac set up before?" (issue 64, third review M3): a first result
+  // kept as seen, a saved check of any system, a Planning Center church kept in Settings, Genesis's first result, or a
+  // church connected now. Such a Mac never sees the three first screens, whatever system it is on now.
+  const setUpBefore = setupMemo.get().resultSeen || recordings.length > 0 || Boolean(org) || sys.savedChecks.length > 0
+    || Boolean(sys.state.genesis?.result_seen) || Boolean(sys.state.connection);
   /** Opens first run where it fits now: the browser step from Today, the first unmet fact elsewhere (the service once connected). */
   const openSetup = (at?: FirstRunScreen) => { setSetupKey(k => k + 1); setSetup(at ?? setupFor() ?? (onGenesis ? "first" : "service")); };
   // The saved checks of the church on another system, deleted from this Mac (Settings' Delete saved checks, a disconnect).
@@ -1974,8 +1984,9 @@ export function App() {
           <p className="quiet-note"><Icon name="lock" small /><span className="nav-label">{changesShownOn ? SIDEBAR_ON
             : `${promise("readsShort", offPc ? "A" : BUILD_FORM)} The names Ozzie reads stay on this Mac.`}</span></p>
           <p className="small side-org">{churchLine}</p>
-          {/* AI and Ask wait for the first result: before it, nothing should pull a person off the one step that matters. */}
-          {askShown && <div className="small side-ai"><AiLine status={modelStatus} small onChange={chooseAi} /></div>}
+          {/* AI and Ask wait for the first result: before it, nothing should pull a person off the one step that matters. On
+              Genesis alone nothing uses AI, so no AI line at all (owner, 2026-12-01; ai-words.ts CHOICE.genesis). */}
+          {askShown && !onGenesis && <div className="small side-ai"><AiLine status={modelStatus} small onChange={chooseAi} /></div>}
         </div>
         </div>
         {askShown && <button type="button" ref={askEntry} className="btn btn-secondary ask-entry" aria-expanded={askOpen} aria-controls="ask-panel"
@@ -1985,28 +1996,26 @@ export function App() {
         {showSetup && choosing && <ChooseSystem onChoose={to => { sys.setState({ ...sys.state, main: to }); setSetupKey(k => k + 1); setSetup("first"); }}
           onExample={() => { setupMemo.set({ exampleSeen: true }); leaveSetup("sunday"); showExample(); }} />}
         {showSetup && !choosing && onSystem && <SystemFirstRun key={setupKey} state={sys.state} onState={sys.setState} start={setup === "service" ? "service" : "connect"}
-          read={c => sys.check(c)} result={systemResult} day={day} aiOffered={setupMemo.get().aiOffered} nowMs={Date.parse(now)} bridge={churchSystems}
+          read={c => sys.check(c)} result={systemResult} day={day} aiOffered={setupMemo.get().aiOffered} setUpBefore={setUpBefore} nowMs={Date.parse(now)} bridge={churchSystems}
           renderAi={done => <AiChoice mode="first-run" onModel={setModelReady} onDone={how => { setupMemo.set({ aiOffered: true, ...(how ? { aiAnswer: how } : {}) }); done(how); }}
             onCheckSetup={() => { done(); setChecking(true); }} />}
           onLeave={to => leaveSetup(to)} onChooseAgain={() => { setChoseAgain(true); sys.setState({ ...sys.state, main: null, connection: null, choosing: true }); setSetupKey(k => k + 1); setSetup("first"); }}
           onExample={() => { setupMemo.set({ exampleSeen: true }); leaveSetup("sunday"); showExample(); }} refusal={refusalLine(onSystem, sys.refusal)} />}
-        {showSetup && !choosing && onGenesis && <GenesisFirstRun key={setupKey} state={sys.state} onState={sys.setState} nowMs={Date.parse(now)} aiOffered={setupMemo.get().aiOffered}
+        {showSetup && !choosing && onGenesis && <GenesisFirstRun key={setupKey} state={sys.state} onState={sys.setState} nowMs={Date.parse(now)}
           read={at => genesis.read("manual", at)} intervalMinutes={automatic.prefs.intervalMinutes}
           shown={{ capture: genesis.capture, view: genesis.view, busy: genesis.busy, problem: genesis.problem }}
-          renderAi={done => <AiChoice mode="first-run" onModel={setModelReady} onDone={how => { setupMemo.set({ aiOffered: true, ...(how ? { aiAnswer: how } : {}) }); done(); }}
-            onCheckSetup={() => { done(); setChecking(true); }} />}
           onLeave={to => leaveSetup(to)}
           onChooseAgain={() => { setChoseAgain(true); sys.setState({ ...sys.state, main: null, choosing: true }); setSetupKey(k => k + 1); setSetup("first"); }}
           onExample={() => { setupMemo.set({ exampleSeen: true }); leaveSetup("sunday"); showExample(); }} />}
         {showSetup && !choosing && !onSystem && !onGenesis && <FirstRun key={setupKey} start={setup} status={status} settings={settings} onSettings={setSettings} onStatus={setStatus}
           onWatching={(plan, zone, service) => { watchedDay.set(plan.id, plan.sort_date, plan.times, zone, service); setWatchVersion(v => v + 1); }}
-          read={firstRead} result={firstResult} again={recordings.length > 0} rules={hasRules} intervalMinutes={automatic.prefs.intervalMinutes} nowMs={Date.parse(now)} memory={setupMemo}
+          read={firstRead} result={firstResult} again={recordings.length > 0} setUpBefore={setUpBefore} rules={hasRules} intervalMinutes={automatic.prefs.intervalMinutes} nowMs={Date.parse(now)} memory={setupMemo}
           cards={openCards} onDiscardCards={discardCards} onLeave={to => leaveSetup(to)} onDeferred={() => setServiceDeferred(true)}
           renderAi={done => <AiChoice mode="first-run" onModel={setModelReady} onDone={how => done(how)} onCheckSetup={() => { done(); setChecking(true); }} />}
           onExample={() => { leaveSetup("sunday"); showExample(); }} onDisconnectTried={() => setDisconnectTries(n => n + 1)}
           onChooseAgain={() => { setChoseAgain(true); sys.setState({ ...sys.state, main: null, choosing: true }); setSetupKey(k => k + 1); setSetup("first"); }} />}
         {!showSetup && fictional && <ExampleBand onLeave={leaveExample} onSetUp={() => { leaveExample(); openSetup(); }} />}
-        {!showSetup && aiChoosing && <div className="col"><AiFlow key={aiOpened} mode="settings" onModel={setModelReady} start={aiStart}
+        {!showSetup && aiChoosing && <div className="col"><AiFlow key={aiOpened} mode="settings" onModel={setModelReady} start={aiStart} noChoice={onGenesis}
           backTo={backToName(page, day)}
           onDone={how => { if (how !== "later") setupMemo.set({ aiOffered: true, aiAnswer: how }); setAiChoosing(false); readModel(); if (page === "connection") setSettingsAt("ai-title"); }}
           onCheckSetup={() => { setAiChoosing(false); setChecking(true); }} /></div>}
@@ -2015,15 +2024,19 @@ export function App() {
             planDate={offPc ? undefined : (ofWatched?.plan.date ?? watchedDay.get(settings.planId)?.sort_date?.slice(0, 10)) || undefined}
             onConnect={() => { setChecking(false); openSetup(offPc || nothingChosen ? "first" : "browser"); }} onChooseService={() => { setChecking(false); openSetup("service"); }}
             onChangeAi={openAi} onOpenNotices={() => { void onboarding.openNoticeSettings().catch(() => { setChecking(false); setPage("connection"); }); }}
+            // See my plan opens the account page; if the browser won't open, Settings opens at its AI help, which has it too.
+            onSeePlan={() => { void onboarding.openHelpPage("ozzie-account").catch(() => { setChecking(false); setPage("connection"); setSettingsAt("ai-title"); }); }}
+            onReconnectAi={() => openAiAt({ at: "ozzie", reconnect: true })}
             onTurnOnStart={() => answerStart(true)} onPhone={() => { setChecking(false); setPage("connection"); }} onCheckAgain={readModel} zone={macZone()} />
         </div>}
         {!showSetup && !aiChoosing && !checking && !deciding && <>
         {switchQuestion && page !== "connection" && <SwitchWaiting question={switchQuestion} onOpen={() => setPage("connection")} />}
         {page === "today" && <UpdateLine state={updateState} nowMs={Date.parse(now)} cards={openCards} />}
+        {/* On Genesis alone nothing opens the AI screens: only a line still true without its button (owner, 2026-12-01). */}
         {page === "today" && macEnded && <MacEndedLine progress={macEnded} onClose={() => setMacEnded(null)}
-          onOpen={() => { setMacEnded(null); openAiAt({ at: "mac" }); }} />}
+          onOpen={onGenesis ? null : () => { setMacEnded(null); openAiAt({ at: "mac" }); }} />}
         {page === "today" && ollamaEnded && <OllamaEndedLine progress={ollamaEnded} onClose={() => setOllamaEnded(null)}
-          onOpen={() => { setOllamaEnded(null); openAiAt({ at: "mac" }); }} />}
+          onOpen={onGenesis ? null : () => { setOllamaEnded(null); openAiAt({ at: "mac" }); }} />}
         {/* The fictional example is the whole of Today while it's on: its invented Sunday and email, and none of this Mac's
             own jobs, events or the regular check, so nothing of the church's sits under the example's band (audit item 2). */}
         {/* Today counts and names every service watched, as the Services page does (services-merge.ts). */}

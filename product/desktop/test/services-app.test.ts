@@ -180,7 +180,7 @@ async function oneService(scopes?: string) {
   native.pick = pickReply(SUNDAY_MORNING);
   const app = await launch();
   if (dom.seen().includes("What does your church use?")) await press(app, "Planning Center");
-  await press(app, "Connect Planning Center");
+  await press(app, "Next"); await press(app, "Next"); await press(app, "Get started");
   if (dom.button("Open Planning Center in my browser")) await press(app, "Open Planning Center in my browser");
   native.status = { ...CONNECTED, ...(scopes ? { scopes } : {}) };
   await waitFor(app, "Next: choose how Ozzie uses AI");

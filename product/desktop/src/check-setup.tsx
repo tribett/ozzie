@@ -12,7 +12,9 @@ import { churchName, needsSignIn, type ConnectionStatus } from "./connection.js"
 import { onboarding, type NoticePermission, type OnboardingBridge, type SetupCheck } from "./onboarding-bridge.js";
 import { autostart as macAutostart, type Autostart } from "./background.js";
 import { buildVariant } from "./build-variant.js";
-import type { ModelStatus } from "./model.js";
+import { noPlan, type ModelStatus } from "./model.js";
+import { accountOk } from "./ai-ozzie.js";
+import { CHOICE } from "./ai-words.js";
 import {
   buildReport, type AiCode, type AiCompany, type AiRoute, type NoticesCode, type PlanningCenterCode, type ReportInput, type RowCodes, type ServiceCode, type StartCode,
 } from "./setup-report.js";
@@ -60,12 +62,14 @@ export interface CheckFacts { check: SetupCheck | null; notices: NoticePermissio
 
 export type RowId = "planning-center" | "service" | "ai" | "notices" | "start" | "phone";
 export type FixId = "connect" | "connect-again" | "retry" | "choose-service" | "choose-other" | "change-ai" | "check-key" | "open-local" | "see-plan"
-  | "open-notices" | "turn-on-start" | "phone";
+  | "open-notices" | "turn-on-start" | "phone" | "reconnect-ai";
 export interface SetupRow { id: RowId; label: string; code: string; verdict: string; fix: FixId | null; ok: boolean }
 export const FIX_LABEL: Record<FixId, string> = {
   connect: "Connect Planning Center", "connect-again": "Connect again", retry: "Try again", "choose-service": "Choose a service",
   "choose-other": "Choose a different one", "change-ai": "Change", "check-key": "Check the key", "open-local": "Open Ollama", "see-plan": "See my plan",
   "open-notices": "Open Notifications settings", "turn-on-start": "Turn it on", phone: "Open phone settings",
+  // Ozzie's AI's connection ended (Genesis alone, where Change isn't offered): its own way back, in the same words.
+  "reconnect-ai": "Connect again",
 };
 export const UNKNOWN = "Couldn't check just now";
 
@@ -156,9 +160,7 @@ export function setupRows(facts: CheckFacts, k: SetupKnown, opts: { date?: strin
   const label = aiName(route, company);
   const until = k.aiPausedUntil ?? null;
   const firm = company ? COMPANY[company] : "The AI company";
-  rows.push({
-    id: "ai", label: "AI", code: ai, ok: ai === "ready" || ai === "none",
-    verdict: ai === "ready" ? `${label}${k.aiAnsweredAtMs ? ` · answered at ${time(k.aiAnsweredAtMs, opts.zone)}` : " · set up"}`
+  const verdict = ai === "ready" ? `${label}${k.aiAnsweredAtMs ? ` · answered at ${time(k.aiAnsweredAtMs, opts.zone)}` : " · set up"}`
       : ai === "none" ? "No AI (everything else works)"
       : ai === "no-key" ? `${firm} has no key saved on this Mac`
       : ai === "key-refused" ? `${firm} didn't accept the key`
@@ -168,9 +170,16 @@ export function setupRows(facts: CheckFacts, k: SetupKnown, opts: { date?: strin
       : ai === "paused" ? `${label}: ${until ? `paused until ${until}` : "paused for now"}`
       : ai === "not-connected" ? "Ozzie's AI isn't connected on this Mac"
       : ai === "reconnect" ? "Ozzie's AI needs you to connect again"
-      : ai === "not-answering" ? "AI on this Mac isn't answering" : UNKNOWN,
-    fix: ai === "no-key" || ai === "key-refused" ? "check-key" : ai === "not-answering" ? "open-local" : ai === "paused" ? "see-plan" : ai === "unknown" ? null : "change-ai",
-  });
+      : ai === "not-answering" ? "AI on this Mac isn't answering" : UNKNOWN;
+  const aiFix: FixId | null = ai === "no-key" || ai === "key-refused" ? "check-key" : ai === "not-answering" ? "open-local" : ai === "paused" ? "see-plan" : ai === "unknown" ? null : "change-ai";
+  // A church on Genesis alone: nothing uses AI, so the row is fine and offers no way to choose (owner, 2026-12-01). With
+  // nothing of AI's held it says so; with something held (a route, Ozzie's AI's connection, a plan) it says what that is,
+  // and a plan keeps See my plan (review H1).
+  const plan = Boolean(k.ai && accountOk(k.ai.account) && !noPlan(k.ai.account));
+  const held = Boolean(k.ai && (k.ai.route !== "none" || k.ai.managed === "connected" || k.ai.managed === "reconnect")) || plan;
+  if (k.system?.id === "genesis") rows.push(held ? { id: "ai", label: "AI", code: ai, ok: true, verdict, fix: ai === "reconnect" ? "reconnect-ai" : plan ? "see-plan" : null }
+    : { id: "ai", label: "AI", code: "none", ok: true, fix: null, verdict: CHOICE.genesis });
+  else rows.push({ id: "ai", label: "AI", code: ai, ok: ai === "ready" || ai === "none", verdict, fix: aiFix });
   // Notices
   const notices: NoticesCode = c && known(c.notices) ? c.notices : facts.notices;
   rows.push({
@@ -229,6 +238,8 @@ export interface CheckMySetupProps {
   onOpenLocal?: (() => void) | undefined;
   /** Ozzie's AI plan page; Change when not given. */
   onSeePlan?: (() => void) | undefined;
+  /** Connect this Mac to Ozzie's AI again (S10a), for a connection ozzie.church ended. */
+  onReconnectAi?: (() => void) | undefined;
   /** "Check again" also asks the page to read its own statuses again (connection, AI). */
   onCheckAgain?: (() => void) | undefined;
   /** The native side (tests pass a fake: test/onboarding-fakes.ts). */
@@ -248,7 +259,7 @@ export const COPIED = "Copied. The report has codes only: no names, keys or chur
 export const COPY_FAILED = "Ozzie couldn't copy the report just now. Try again.";
 
 export function CheckMySetup({ known: k, serviceTypeId, planId, planDate, onConnect, onChooseService, onChangeAi, onOpenNotices, onTurnOnStart, onPhone, onCheckKey, onOpenLocal,
-  onSeePlan, onCheckAgain, bridge = onboarding, autostart = macAutostart, copy, zone, clock = Date.now }: CheckMySetupProps) {
+  onSeePlan, onReconnectAi, onCheckAgain, bridge = onboarding, autostart = macAutostart, copy, zone, clock = Date.now }: CheckMySetupProps) {
   const { date } = useDay();
   const id = useId();
   const [facts, setFacts] = useState<CheckFacts | null>(null);
@@ -280,12 +291,14 @@ export function CheckMySetup({ known: k, serviceTypeId, planId, planDate, onConn
   const handlers: Record<FixId, (() => void) | undefined> = {
     connect: onConnect, "connect-again": onConnect, retry: () => { onCheckAgain?.(); void run(); }, "choose-service": onChooseService, "choose-other": onChooseService,
     "change-ai": onChangeAi, "check-key": onCheckKey, "open-local": onOpenLocal, "see-plan": onSeePlan, "open-notices": onOpenNotices, "turn-on-start": onTurnOnStart, phone: onPhone,
+    "reconnect-ai": onReconnectAi,
   };
-  const fixOf = (fix: FixId): { label: string; go: () => void } => {
+  const fixOf = (fix: FixId): { label: string; go: () => void } | null => {
     const go = handlers[fix];
     // Connecting another system names it ("Connect B1 Church").
     const label = fix === "connect" && k.system ? `Connect ${k.system.name}` : FIX_LABEL[fix];
-    return go ? { label, go } : { label: FIX_LABEL["change-ai"], go: onChangeAi };
+    // A fix with no way here falls back to Change, except on Genesis alone, where nothing leads to the AI choice.
+    return go ? { label, go } : k.system?.id === "genesis" ? null : { label: FIX_LABEL["change-ai"], go: onChangeAi };
   };
   const copyReport = async () => {
     if (!facts) return;

@@ -1,0 +1,31 @@
+/* "Move Ozzie to your Applications folder" (install-gate.tsx): one calm, centred column like first run's, at most 560px;
+   title 28px in the display face, body 16px; one primary button (full width when narrow) and a quiet Not now with a 44px
+   hit area. Light and dark from Hearth's tokens. */
+.oz .ig { height: 100%; overflow-y: auto; display: grid; place-items: center; padding: 32px 24px 48px; }
+.oz .ig-screen { width: 100%; max-width: 560px; display: flex; flex-direction: column; gap: 18px; }
+.oz.dark .ig-tile img { filter: invert(1) hue-rotate(180deg); }
+.oz .ig-picture { display: flex; align-items: center; gap: 14px; margin-bottom: 4px; }
+.oz .ig-tile { display: inline-grid; place-items: center; height: 56px; padding: 0 16px; border-radius: 14px; background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow); }
+.oz .ig-tile img { height: 26px; width: auto; }
+.oz .ig-tile-text { font: 600 var(--t-md)/1 var(--f-ui); color: var(--ink); }
+/* The arrow from Ozzie to Applications, as on the disk image's window. */
+.oz .ig-arrow { position: relative; width: 56px; height: 0; border-top: 4px solid var(--accent); border-radius: 2px; margin-right: 8px; }
+.oz .ig-arrow::after { content: ""; position: absolute; right: -10px; top: -10px; border-left: 12px solid var(--accent); border-top: 8px solid transparent; border-bottom: 8px solid transparent; }
+.oz .ig-title { font: 500 28px/1.25 var(--f-display); letter-spacing: -.005em; color: var(--ink); text-wrap: balance; }
+.oz .ig-title:focus { outline: none; }
+.oz .ig-title:focus-visible { outline: 3px solid var(--focus); outline-offset: 4px; border-radius: 4px; }
+.oz .ig-body { font-size: var(--t-md); line-height: 1.5; color: var(--ink-2); max-width: 34em; }
+.oz .ig-note { font-size: var(--t-md); line-height: 1.5; color: var(--ink-2); }
+.oz .ig-problem { color: var(--ink); background: var(--attn-tint); border-radius: 12px; padding: 14px 16px; }
+.oz .ig-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding-top: 4px; }
+.oz .ig-primary { min-width: 260px; }
+.oz .ig-link { background: none; border: 0; padding: 0 4px; min-height: var(--h-btn); font: 600 var(--t-md)/1.2 var(--f-ui); color: var(--accent-ink);
+  text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; cursor: pointer; }
+.oz .ig-link:hover { text-decoration-thickness: 2px; }
+.oz .ig-link:disabled { color: var(--ink-3); cursor: default; }
+@media (max-width: 480px) { .oz .ig-primary { width: 100%; min-width: 0; } }
+@media (prefers-contrast: more) { .oz .ig-tile { border-color: var(--control); } }
+/* The status and alert regions are always there, so a screen reader hears what is put in them; empty, they take no room. */
+.oz .ig-note:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.oz .ig-note:focus { outline: none; }
+.oz .ig-note:focus-visible { outline: 3px solid var(--focus); outline-offset: 4px; }

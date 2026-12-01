@@ -7,7 +7,7 @@ import type { ModelStatus } from "./model.js";
 import "./ai-screens.css";
 
 /**
- * Opens "How should Ozzie use AI?" over the page (App's `openAi`), for every place that needs AI when none works: Ask,
+ * Opens "Ozzie can do more with AI" over the page (App's `openAi`), for every place that needs AI when none works: Ask,
  * rewording a note, the who-could-help look. Null outside the app (a page drawn alone): no button promises it.
  */
 export const ChooseAiContext = createContext<(() => void) | null>(null);

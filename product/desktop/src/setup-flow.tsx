@@ -1,5 +1,5 @@
-// First run (onboarding spec §1–§2, decisions 1, 11, 14): the first screen, the step before the browser, waiting for
-// Allow, back with "Connected to {church}", then the service and its result; the AI screen once after that. It replaces
+// First run (onboarding spec §1–§2, decisions 1, 11, 14; issue 64): the three first screens, the step before the browser,
+// waiting for Allow, back with "Connected to {church}", then the service and its result; the AI screen once after that. It replaces
 // the five-step guided setup. Which screen shows is decided from facts (first-run-state.ts) and from what the person
 // pressed; it is never a trap: Back on the browser step, Cancel while waiting, "Not now" wherever a step can wait, and
 // the sidebar leaves it without forgetting it. Escape closes only sheets; it never cancels a sign-in or a check.
@@ -13,7 +13,7 @@ import { onboarding, type OnboardingBridge, type PlanOption } from "./onboarding
 import {
   attemptOf, connectFailure, firstRunScreen, isConnected, isPending, RESUME_LINE, setupMemory as defaultMemory, type AiAnswer, type Failure, type FirstRunScreen,
 } from "./first-run-state.js";
-import { BrowserStep, ConnectedBanner, FirstScreen, NotMyChurchSheet, PromisesSheet, WaitingStep } from "./first-run-screens.js";
+import { BrowserStep, ConnectedBanner, IntroScreen, NotMyChurchSheet, PromisesSheet, WaitingStep, type IntroAt } from "./first-run-screens.js";
 import { YourService, type ResultView } from "./your-service.js";
 import { ConnectForm, SwitchQuestionPanel, useConnectionControl } from "./planning-center-forms.js";
 
@@ -33,7 +33,9 @@ const atFrom = (start: FirstRunScreen): At => start === "waiting" ? "browser" : 
 const clock = (ms: number) => new Date(ms).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
 
 export function FirstRun({ status, settings, onSettings, onStatus, start, read, result, rules, intervalMinutes, nowMs, onExample, onLeave, onDeferred, onWatching, renderAi,
-  bridge = onboarding, memory = defaultMemory(), builtIn: builtInProp, cards = 0, onDiscardCards, again = false, onDisconnectTried, onChooseAgain }: {
+  bridge = onboarding, memory = defaultMemory(), builtIn: builtInProp, cards = 0, onDiscardCards, again = false, onDisconnectTried, onChooseAgain, setUpBefore = false }: {
+  /** This Mac was set up before, on any system (App's `setUpBefore`): no three first screens. */
+  setUpBefore?: boolean;
   /** Back to "What does your church use?" from the first screen, while Planning Center isn't connected. */
   onChooseAgain?: (() => void) | undefined;
   status: ConnectionStatus | null; settings: Settings; onSettings: (s: Settings) => void; onStatus: (s: ConnectionStatus) => void;
@@ -69,7 +71,12 @@ export function FirstRun({ status, settings, onSettings, onStatus, start, read, 
    */
   onDisconnectTried?: (() => void) | undefined;
 }) {
-  const [at, setAt] = useState<At>(atFrom(start));
+  // A Mac that has been set up before (a church kept in Settings, a saved check, or a first result seen on any system)
+  // never sees the three first screens again: where they would open, it goes straight to the step before the browser
+  // (issue 64). Choosing AI alone (from the example, Settings) isn't being set up.
+  const [returning] = useState(() => setUpBefore || again || Boolean(settings.organization) || memory.get().resultSeen);
+  const [at, setAt] = useState<At>(start === "first" && returning ? "browser" : atFrom(start));
+  const [intro, setIntro] = useState<IntroAt>(0);
   const [promises, setPromises] = useState(false);
   const [notMine, setNotMine] = useState(false);
   const [working, setWorking] = useState(false);
@@ -163,7 +170,7 @@ export function FirstRun({ status, settings, onSettings, onStatus, start, read, 
   }
   if (at === "first" && !failure) {
     return <>
-      <FirstScreen onConnect={() => setAt("browser")} onExample={() => { memory.set({ exampleSeen: true }); onExample(); }} onPromises={() => setPromises(true)}
+      <IntroScreen aiAnswered={memory.get().aiOffered || !renderAi} at={intro} onAt={setIntro} onStart={() => setAt("browser")} onExample={() => { memory.set({ exampleSeen: true }); onExample(); }} onPromises={() => setPromises(true)}
         // Only for a Mac that has never been a Planning Center church: one that was (a church kept in Settings, or any
         // status but "not connected") changes system in Settings, which also lets Planning Center go (review M1).
         // A sign-in started by mistake and then cancelled or left to expire saved nothing: still a Mac that never was one.
@@ -174,7 +181,9 @@ export function FirstRun({ status, settings, onSettings, onStatus, start, read, 
   const selfBuilt = builtIn === false
     ? <ConnectForm status={status} settings={settings} onSettings={onSettings} control={control} firstRun cards={cards} onDiscardCards={onDiscardCards} onDisconnectTried={onDisconnectTried} /> : undefined;
   return <BrowserStep failure={failure} resume={!triedHere && resume ? RESUME_LINE[resume] : null} offline={offline} working={working || builtIn === null}
-    onOpen={() => { void open(); }} onBack={() => { setThrown(null); setAttempted(false); setAt("first"); }} onNotNow={() => onLeave("today")} selfBuilt={selfBuilt} again={again} />;
+    // Back: the last of the three first screens, or Today for a Mac set up before (it doesn't see them again).
+    onOpen={() => { void open(); }} onBack={() => { setThrown(null); setAttempted(false); if (returning) onLeave("today"); else { setIntro(2); setAt("first"); } }}
+    onNotNow={() => onLeave("today")} selfBuilt={selfBuilt} again={again} />;
 }
 
 /** Whether first run opens by itself at launch, and where (spec §0.3): null once connected, watching and a result seen. */

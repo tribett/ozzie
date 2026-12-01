@@ -129,7 +129,7 @@ async function connected(model = false) {
   native.model = model;
   const app = await launch();
   if (dom.seen().includes("What does your church use?")) await press(app, "Planning Center");
-  await press(app, "Connect Planning Center");
+  await press(app, "Next"); await press(app, "Next"); await press(app, "Get started");
   if (dom.button("Open Planning Center in my browser")) await press(app, "Open Planning Center in my browser");
   native.status = CONNECTED;
   await waitFor(app, "Next: choose how Ozzie uses AI");
@@ -317,6 +317,8 @@ describe("Find beside the example church", () => {
   it("finds the example's own people and findings, and offers no check of a church", async () => {
     const app = await launch();
     if (dom.seen().includes("What does your church use?")) await press(app, "Planning Center");
+    // The example is offered on the last of the three first screens (issue 64).
+    await press(app, "Next"); await press(app, "Next");
     await press(app, "See an example church first");
     await waitFor(app, "Example church, not real.");
     await cmdK(app);

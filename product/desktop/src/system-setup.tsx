@@ -16,7 +16,7 @@ import {
   type OtherSystem, type ServiceChoice, type SystemConnection,
 } from "./church-system.js";
 import { buildVariant, TEST_COPY_NO_PLANNING_CENTER, TEST_COPY_USE_KEY } from "./build-variant.js";
-import { FIRST_RUN, Sheet, StepHead, useTitleFocus } from "./first-run-screens.js";
+import { FIRST_RUN, IntroScreen, Sheet, StepHead, useTitleFocus, type IntroAt } from "./first-run-screens.js";
 import { Icon } from "./icons.js";
 import { eyeLine, pageRef } from "./day-phrases.js";
 import { roleFactsOf, rolesUnchecked } from "./sunday-page.js";
@@ -623,8 +623,10 @@ export function systemFirstRunAt(state: ChurchSystemState, resultSeen: boolean):
  * First run for a church on B1 Church or Breeze: connect (step 1 of 2), then the service and its first result (step 2
  * of 2), then the AI screen once. Back from connecting goes to "What does your church use?".
  */
-export function SystemFirstRun({ state, onState, start, read, result, day, aiOffered, renderAi, onLeave, onChooseAgain, nowMs, bridge, onExample, refusal = null }: {
+export function SystemFirstRun({ state, onState, start, read, result, day, aiOffered, renderAi, onLeave, onChooseAgain, nowMs, bridge, onExample, refusal = null, setUpBefore = false }: {
   onExample?: (() => void) | undefined; refusal?: string | null;
+  /** This Mac was set up before, on any system (App's `setUpBefore`): no three first screens. */
+  setUpBefore?: boolean;
   state: ChurchSystemState; onState: (next: ChurchSystemState) => void; start: "connect" | "service";
   read: (connection: SystemConnection) => Promise<string>; result: SystemResultView | null; day: DayWords; aiOffered: boolean;
   renderAi?: ((done: (how?: "chosen" | "none" | "later") => void) => ReactNode) | undefined;
@@ -635,11 +637,18 @@ export function SystemFirstRun({ state, onState, start, read, result, day, aiOff
     letGo?: (c: LetGo) => Promise<boolean> };
 }) {
   const system = state.main === "b1" || state.main === "breeze" ? state.main : null;
-  const [at, setAt] = useState<"connect" | "service" | "ai">(state.connection ? start : "connect");
+  // The three first screens (issue 64), in this system's words, before its connect step: while no church is connected
+  // here and this Mac was never set up before on any system, so a Mac set up before never sees them again.
+  const shows = !setUpBefore && !state.connection;
+  const [at, setAt] = useState<"intro" | "connect" | "service" | "ai">(state.connection ? start : shows ? "intro" : "connect");
+  const [intro, setIntro] = useState<IntroAt>(0);
   const [justConnected, setJustConnected] = useState(false);
   if (!system) return null;
   const connection = state.connection;
   if (at === "ai" && renderAi) return <>{renderAi(() => onLeave("sunday"))}</>;
+  if (at === "intro" && !connection) {
+    return <IntroScreen system={system} aiAnswered={aiOffered || !renderAi} at={intro} onAt={setIntro} onStart={() => setAt("connect")} onExample={() => onExample?.()} onChooseAgain={onChooseAgain} />;
+  }
   if (at === "connect" || !connection) {
     return <SystemConnect system={system} step="Step 1 of 2" again={Boolean(connection)} connect={(address, how) => bridge.connect(system, address, how)}
       onConnected={(church, address) => {
@@ -652,7 +661,9 @@ export function SystemFirstRun({ state, onState, start, read, result, day, aiOff
           result_seen: same?.result_seen ?? false, ...(same?.untyped_series ? { untyped_series: true as const } : {}) } });
         setJustConnected(true); setAt("service");
       }}
-      onBack={connection ? () => setAt("service") : onChooseAgain} backLabel={connection ? FIRST_RUN.back : "Use a different system"}
+      // Back: the last of the three first screens when they showed, else the choice of system as before.
+      onBack={connection ? () => setAt("service") : shows ? () => { setIntro(2); setAt("intro"); } : onChooseAgain}
+      backLabel={connection || shows ? FIRST_RUN.back : "Use a different system"}
       notNow={() => onLeave("today")} onExample={onExample} />;
   }
   const name = SYSTEMS[system].name;

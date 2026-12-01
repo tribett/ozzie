@@ -27,7 +27,8 @@ describe("App's onboarding wiring", () => {
     // A Mac that pressed "Use a different system" and quit before choosing opens at the choice (polish 2026-11-21, item 7).
     expect(app).toContain("const setupFor = (): FirstRunScreen | null => onSystem ? systemSetup : onGenesis ? genesisSetup\n"
       + "    : sys.state.main === null && sys.state.choosing && !isConnected(status) ? \"first\" : firstRunScreen(facts);");
-    expect(app).toMatch(/\{askShown && <div className="small side-ai"><AiLine /u);
+    // On Genesis alone nothing uses AI: no AI line (owner, 2026-12-01).
+    expect(app).toMatch(/\{askShown && !onGenesis && <div className="small side-ai"><AiLine /u);
     expect(app).toMatch(/\{askShown && <button type="button" ref=\{askEntry\}/u);
     expect(app).toContain("const askShown = resultSeen || setup === null;");
     // The page links stay: they are setup's escape, never a trap (spec §0.3).

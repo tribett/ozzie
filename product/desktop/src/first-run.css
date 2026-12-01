@@ -33,6 +33,19 @@
 .oz .fr-fold > p { font-size: var(--t-sm); color: var(--ink-2); line-height: 1.55; margin-top: 8px; max-width: 34em; }
 .oz .fr-self { display: flex; flex-direction: column; gap: 12px; padding: 16px; border: 1px solid var(--line); border-radius: 12px; }
 
+/* S1's three screens (issue 64): where you are in words with three short bars beside them, a larger first line, and each
+   screen easing in, still when Reduce motion is on. */
+.oz .fr-intro { animation: fr-in .22s ease-out; }
+@keyframes fr-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.oz .fr-intro-step { display: inline-flex; align-items: center; gap: 10px; margin-bottom: -8px; }
+.oz .fr-bars { display: inline-flex; gap: 4px; }
+.oz .fr-bars > span { width: 22px; height: 4px; border-radius: 2px; background: var(--line-strong); }
+.oz .fr-bars > span.is-done { background: var(--accent); }
+.oz .fr-lede { font-size: var(--t-lg); color: var(--ink); line-height: 1.5; max-width: 34em; text-wrap: pretty; }
+.oz .fr-next-steps { gap: 12px; }
+.oz .fr-next-steps li { padding-left: 4px; line-height: 1.5; }
+.oz .fr-next-steps li::marker { font-weight: 700; color: var(--accent-ink); }
+
 /* S2's picture: Ozzie, a link, Planning Center. */
 .oz .fr-picture { display: flex; align-items: center; gap: 12px; }
 .oz .fr-tile { display: inline-grid; place-items: center; height: 56px; padding: 0 16px; border-radius: 14px; background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow); }
@@ -111,8 +124,10 @@
   .oz .fr-service, .oz .fr-tile, .oz .fr-sheet { border-width: 2px; border-color: var(--ink-2); }
   .oz .fr-link { text-decoration-thickness: 2px; }
   .oz .fr-small { color: var(--ink-2); }
+  .oz .fr-bars > span { background: var(--ink-3); }
+  .oz .fr-bars > span.is-done { background: var(--accent-ink); }
 }
-@media (prefers-reduced-motion: reduce) { .oz .fr-fold > summary .ic { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .oz .fr-fold > summary .ic { transition: none; } .oz .fr-intro { animation: none; } }
 
 /* The sidebar's "Setting up" entry while setup is unfinished: first, and marked out (review M11). */
 .oz .nav-setup { background: var(--accent-tint); color: var(--accent-ink); font-weight: 700; }

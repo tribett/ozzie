@@ -191,7 +191,8 @@ describe("church-added lists and notes never reach a model, a notice, Siri or th
   // the page. Three modules use the DOM in ways that read no text, pinned here line for line.
   it("no module outside the page side reads the page's text or names its classes; the three DOM uses that read no text are pinned", () => {
     const pinned = [
-      "product/desktop/src/main.tsx: createRoot(document.getElementById(\"root\")!).render(<React.StrictMode><App /></React.StrictMode>);",
+      // Mounting the app, inside "Move Ozzie to your Applications folder" (install-gate.tsx, issue 63).
+      "product/desktop/src/main.tsx: createRoot(document.getElementById(\"root\")!).render(<React.StrictMode><InstallGate><App /></InstallGate></React.StrictMode>);",
       "product/desktop/src/rules-page.tsx: document.getElementById(`procedure-${focus}`)?.scrollIntoView?.({ block: \"start\" });",
       "product/desktop/src/cards-page.tsx: document.body.append(area);",
     ];

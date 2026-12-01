@@ -1,16 +1,21 @@
 // First run's state, from facts rather than a "closed" flag (onboarding spec §0.3). Setup opens at the first unmet fact:
 // not connected (the first screen, or the browser step after an attempt that didn't finish), a sign-in under way
 // (waiting for Allow), connected but no service watched or no result seen yet (the service step). Once a result has been
-// seen, setup never opens by itself again. This Mac keeps only three facts about setup, never anything about the church.
+// seen, setup never opens by itself again. This Mac keeps only a few facts about setup, never anything about the church.
 // Every Planning Center outcome becomes one fixed sentence chosen by a closed code; native text is never shown (§0.4).
 import { parseOrganizationDiagnostic, type ConnectionStatus } from "./connection.js";
 
 export type Attempt = "denied" | "expired" | "cancelled";
 /** How the AI screen ended: a way chosen, "No AI for now" (an answer), or "Decide later". */
 export type AiAnswer = "chosen" | "none" | "later";
-export interface SetupMemory { aiOffered: boolean; exampleSeen: boolean; lastAttempt: Attempt | null; aiAnswer: AiAnswer | null }
+/**
+ * `resultSeen`: a first result of a real church was on screen on this Mac, on any system (never the example church). Only
+ * this says a Mac was set up before: `aiOffered` is also set by choosing AI from the example, Settings or a download
+ * (issue 64 re-review, M2).
+ */
+export interface SetupMemory { aiOffered: boolean; exampleSeen: boolean; lastAttempt: Attempt | null; aiAnswer: AiAnswer | null; resultSeen: boolean }
 const KEY = "ozzie.setup.v2";
-const FRESH: SetupMemory = { aiOffered: false, exampleSeen: false, lastAttempt: null, aiAnswer: null };
+const FRESH: SetupMemory = { aiOffered: false, exampleSeen: false, lastAttempt: null, aiAnswer: null, resultSeen: false };
 export function readSetupMemory(raw: string | null): SetupMemory {
   try {
     const v: unknown = raw ? JSON.parse(raw) : null;
@@ -18,14 +23,20 @@ export function readSetupMemory(raw: string | null): SetupMemory {
     const r = v as Record<string, unknown>;
     const attempt = r.lastAttempt === "denied" || r.lastAttempt === "expired" || r.lastAttempt === "cancelled" ? r.lastAttempt : null;
     const answer = r.aiAnswer === "chosen" || r.aiAnswer === "none" || r.aiAnswer === "later" ? r.aiAnswer : null;
-    return { aiOffered: r.aiOffered === true, exampleSeen: r.exampleSeen === true, lastAttempt: attempt, aiAnswer: answer };
+    // Kept before 0.14 with no `resultSeen`: there `aiOffered` was set mostly by first run's AI screen after a first
+    // result, so it is taken as one seen, once (issue 64, third review L11). 0.13 also set it from an AI choice in
+    // Settings or the sidebar and from a finished on-device model download, so a 0.13 Mac that only tried the example
+    // and chose AI there skips the three screens (fourth review L13; accepted: no 0.13 field tells the cases apart, and
+    // that Mac saw the old welcome screen). The next save writes the key.
+    const seen = "resultSeen" in r ? r.resultSeen === true : r.aiOffered === true;
+    return { aiOffered: r.aiOffered === true, exampleSeen: r.exampleSeen === true, lastAttempt: attempt, aiAnswer: answer, resultSeen: seen };
   } catch { return { ...FRESH }; }
 }
 type Store = Pick<Storage, "getItem" | "setItem">;
 const browser = (): Store | null => { try { return typeof localStorage === "undefined" ? null : localStorage; } catch { return null; } };
 /**
- * `ozzie.setup.v2`: whether the AI screen was offered and how it ended, whether the example was seen, and how the last
- * sign-in ended. Never anything about the church.
+ * `ozzie.setup.v2`: whether the AI screen was offered and how it ended, whether the example was seen, how the last
+ * sign-in ended, and whether a first result was ever seen. Never anything about the church.
  */
 export function setupMemory(store: Store | null = browser()) {
   const get = (): SetupMemory => { try { return readSetupMemory(store?.getItem(KEY) ?? null); } catch { return { ...FRESH }; } };
@@ -33,7 +44,7 @@ export function setupMemory(store: Store | null = browser()) {
     get,
     set(patch: Partial<SetupMemory>) {
       const next = { ...get(), ...patch };
-      try { store?.setItem(KEY, JSON.stringify({ aiOffered: next.aiOffered, exampleSeen: next.exampleSeen, lastAttempt: next.lastAttempt, aiAnswer: next.aiAnswer })); } catch { /* per-device convenience only */ }
+      try { store?.setItem(KEY, JSON.stringify({ aiOffered: next.aiOffered, exampleSeen: next.exampleSeen, lastAttempt: next.lastAttempt, aiAnswer: next.aiAnswer, resultSeen: next.resultSeen })); } catch { /* per-device convenience only */ }
       return next;
     },
   };

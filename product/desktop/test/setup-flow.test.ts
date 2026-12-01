@@ -1,14 +1,15 @@
-// First run's screens (onboarding spec §2): the first screen's one sentence, three promises and one button; every promise
-// one tap away; the step before the browser; waiting for Allow; back with "Connected to {church}"; each Planning Center
+// First run's screens (onboarding spec §2): the three first screens in the owner's words (issue 64); every promise one tap
+// away; the step before the browser; waiting for Allow; back with "Connected to {church}"; each Planning Center
 // failure in its fixed words. Rendered without native code (the Tauri bridge never answers here). Fictional data only.
+import { readFileSync } from "node:fs";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(() => new Promise(() => {})) }));
 import { FirstRun } from "../src/setup-flow.js";
-import { BrowserStep, ConnectedBanner, FIRST_RUN, FirstScreen, NotMyChurchSheet, PromisesSheet, WaitingStep } from "../src/first-run-screens.js";
+import { BrowserStep, ConnectedBanner, FIRST_RUN, INTRO, IntroScreen, NotMyChurchSheet, PromisesSheet, WaitingStep, type IntroAt } from "../src/first-run-screens.js";
 import { connectFailure, FAILURE_TEXT, RESUME_LINE, setupMemory } from "../src/first-run-state.js";
-import { allPromises, firstScreenPromises, promise } from "../src/promises.js";
+import { allPromises, introPromises, promise } from "../src/promises.js";
 import type { ConnectionStatus } from "../src/connection.js";
 import { App, backToName } from "../src/App.js";
 import { dayWords, SUNDAY_WORDS, UNKNOWN_WORDS } from "../src/day-words.js";
@@ -23,27 +24,108 @@ const firstRun = (over: Partial<React.ComponentProps<typeof FirstRun>> = {}) => 
   builtIn: true, memory: memoryOf(null), ...over,
 }));
 
-describe("the first screen (S1)", () => {
-  it("one sentence, three promises, one button, and a quiet way to see an example first", () => {
+const intro = (at: IntroAt, over: Partial<React.ComponentProps<typeof IntroScreen>> = {}) => renderToStaticMarkup(React.createElement(IntroScreen, {
+  at, onAt: none, onStart: none, onExample: none, onPromises: none, ...over,
+}));
+
+describe("the three first screens (S1, owner decision 2026-12-01, issue 64)", () => {
+  it("first run opens on the first of them, in the owner's words", () => {
     const t = text(firstRun());
-    expect(t).toContain("Ozzie reads your church's Planning Center and tells you what needs you before your next service.");
-    for (const line of firstScreenPromises()) expect(t).toContain(line);
-    expect(t).toContain(promise("reads"));
-    expect(promise("reads")).toBe("It changes nothing in Planning Center unless you confirm that one change.");
-    expect(t).toContain("Connect Planning Center");
-    expect(t).toContain("See an example church first");
-    expect(t).toContain("Read all of Ozzie's promises");
-    expect(t).toContain("Free and open source.");
-    // Exactly one primary.
-    expect(firstRun().match(/btn-primary/gu)).toHaveLength(1);
+    expect(t).toContain("1 of 3: Ozzie helps you get ready for Sunday");
+    expect(t).toContain("Each week Ozzie reads your church's Planning Center and tells you what needs you before your next service: a role still open, someone who said no, a kids team short of people, a volunteer who's away that week.");
+    expect(t).not.toContain("What Ozzie does, and never does");
+    expect(t).not.toContain("Get started");
   });
 
-  it("has no step counter, no name field and no Skip for now", () => {
-    const html = firstRun();
-    expect(text(html)).not.toMatch(/Step \d of|step \d of/u);
-    expect(html).not.toContain("<input");
-    expect(text(html)).not.toContain("Skip for now");
-    expect(text(html)).not.toContain("Your name");
+  it("each screen says exactly the approved words, with one primary button", () => {
+    const one = text(intro(0));
+    expect(one).toContain("Ozzie helps you get ready for Sunday");
+    expect(one).toContain(INTRO.body["planning-center"]);
+    expect(INTRO.body["planning-center"]).toBe("Each week Ozzie reads your church's Planning Center and tells you what needs you before your next service: a role still open, someone who said no, a kids team short of people, a volunteer who's away that week.");
+    const two = text(intro(1));
+    expect(two).toContain("What Ozzie does, and never does");
+    for (const line of [
+      "It reads Planning Center. It changes nothing there, except one change you turn on and confirm.",
+      "It never sends a message for you. It can draft a note; you send it yourself.",
+      "Names stay on this Mac. If you use AI, it gets stand-ins for the names Ozzie reads, never the real ones.",
+      "People decide and people go.",
+    ]) expect(two).toContain(line);
+    // The check-marked lines are promises.ts's own, in order.
+    expect(introPromises()).toEqual(["It reads Planning Center. It changes nothing there, except one change you turn on and confirm.",
+      "It never sends a message for you. It can draft a note; you send it yourself.", "Names stay on this Mac. If you use AI, it gets stand-ins for the names Ozzie reads, never the real ones."]);
+    expect(intro(1).match(/<li>/gu)).toHaveLength(3);
+    const three = text(intro(2));
+    expect(three).toContain("What happens next");
+    expect(three).toContain("Choose whether Ozzie uses AI. It works without it.");
+    expect(three).toContain("Sign in to Planning Center in your browser, then come back here.");
+    expect(three).toContain("See your next service: who's confirmed and what's still open.");
+    expect(three).toContain("It takes a few minutes.");
+    // Numbered 1, 2, 3 by the list itself, in the order first run goes: sign in, the service, then the AI screen.
+    expect(intro(2)).toMatch(/<ol[^>]*><li>Sign in to Planning Center in your browser, then come back here\.<\/li><li>See your next service: who&#x27;s confirmed and what&#x27;s still open\.<\/li><li>Choose whether Ozzie uses AI\. It works without it\.<\/li><\/ol>/u);
+    for (const at of [0, 1, 2] as const) expect(intro(at).match(/btn-primary/gu)).toHaveLength(1);
+  });
+
+  it("B1 Church and Breeze each see the three screens in their own approved words (owner decision 2026-12-01, issue 64)", () => {
+    const b1 = [0, 1, 2].map(at => text(intro(at as IntroAt, { system: "b1", onPromises: undefined }))).join(" ");
+    expect(b1).toContain("Ozzie helps you get ready for Sunday");
+    expect(b1).toContain("Each week Ozzie reads your church's B1 Church and tells you what needs you before your next service: a role still open, someone who said no, a kids team short of people, a volunteer who's away that week.");
+    expect(introPromises(undefined, "B1 Church")).toEqual(["It only reads. It never changes B1 Church.",
+      "It never sends a message for you. It can draft a note; you send it yourself.", "Names stay on this Mac. If you use AI, it gets stand-ins for the names Ozzie reads, never the real ones."]);
+    for (const line of introPromises(undefined, "B1 Church")) expect(b1).toContain(line);
+    expect(b1).toContain("People decide and people go.");
+    expect(intro(2, { system: "b1" })).toMatch(/<ol[^>]*><li>Sign in to B1 Church: paste your church&#x27;s key here\.<\/li><li>See your next service: who&#x27;s confirmed and what&#x27;s still open\.<\/li><li>Choose whether Ozzie uses AI\. It works without it\.<\/li><\/ol>/u);
+    expect(b1).toContain("It takes a few minutes.");
+    const breeze = [0, 1, 2].map(at => text(intro(at as IntroAt, { system: "breeze", onPromises: undefined }))).join(" ");
+    expect(breeze).toContain("Each week Ozzie reads your church's Breeze and tells you what needs you before your next service: a role still open, someone who said no, a kids role short of people.");
+    expect(introPromises(undefined, "Breeze")[0]).toBe("It only reads. It never changes Breeze.");
+    for (const line of introPromises(undefined, "Breeze")) expect(breeze).toContain(line);
+    expect(intro(2, { system: "breeze" })).toMatch(/<ol[^>]*><li>Connect Breeze: paste your church&#x27;s key here\.<\/li><li>See your next service/u);
+    // Breeze has no blockout dates (SYSTEMS.breeze.blockouts), so its sentence never says someone is away.
+    expect(breeze).not.toContain("away that week");
+    // Neither says Planning Center, its one change, or its promises sheet (which lists Planning Center's reads).
+    for (const t of [b1, breeze]) {
+      expect(t).not.toMatch(/Planning Center|turn on and confirm|Read all of Ozzie's promises/u);
+    }
+  });
+
+  it("the names line is about the names Ozzie reads, never every name (NM4)", () => {
+    // A name a person types into a question that isn't on the roster can reach the AI, so the line claims only what Ozzie
+    // reads, in both forms and for every system.
+    for (const line of [promise("introNames", "A"), promise("introNames", "B"), introPromises(undefined, "B1 Church")[2]]) {
+      expect(line).toBe("Names stay on this Mac. If you use AI, it gets stand-ins for the names Ozzie reads, never the real ones.");
+      expect(line).toContain("stand-ins for the names Ozzie reads");
+      expect(line).not.toMatch(/stand-in names|never real ones|never a name|no names?\b|any name/u);
+    }
+  });
+
+  it("Next on the first two, Get started and the example on the last, Back on all but the first", () => {
+    const buttons = (html: string) => [...html.matchAll(/<button[^>]*>([^<]*)<\/button>/gu)].map(m => m[1]!.replace(/&#x27;/gu, "'"));
+    expect(buttons(intro(0))).toEqual(["Next"]);
+    expect(buttons(intro(1))).toEqual(["Next", "Back", "Read all of Ozzie's promises"]);
+    expect(buttons(intro(2))).toEqual(["Get started", "Back", "See an example church first"]);
+    // Someone who chose Planning Center by mistake can go back to the choice from the first.
+    expect(buttons(intro(0, { onChooseAgain: none }))).toEqual(["Next", "Use a different system"]);
+  });
+
+  it("a step indicator in words, said with each title; no name field and no Skip for now", () => {
+    for (const at of [0, 1, 2] as const) {
+      const html = intro(at);
+      // Seen as words with three bars, heard once, as part of the title the focus moves to.
+      expect(html).toContain(`<span class="sr-only">${at + 1} of 3: </span>`);
+      expect(html).toMatch(new RegExp(`<p class="eyebrow fr-intro-step" aria-hidden="true"><span class="fr-bars" aria-hidden="true">(<span[^>]*></span>){3}</span>${at + 1} of 3</p>`, "u"));
+      expect(html.match(/class="is-done"/gu)).toHaveLength(at + 1);
+      expect(html).toContain('tabindex="-1"');
+      expect(html).not.toContain("<input");
+      expect(text(html)).not.toContain("Skip for now");
+      // Not the browser step's own counter, which comes next.
+      expect(text(html)).not.toMatch(/Step \d of/u);
+    }
+  });
+
+  it("each screen eases in, and stays still when Reduce motion is on", () => {
+    const css = readFileSync(new URL("../src/first-run.css", import.meta.url), "utf8");
+    expect(css).toContain(".oz .fr-intro { animation: fr-in .22s ease-out; }");
+    expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\) \{[^\n]*\.oz \.fr-intro \{ animation: none; \}/u);
   });
 
   it("every promise is one tap away, and the sheet says how to leave it", () => {
@@ -168,16 +250,19 @@ describe("the app", () => {
     const html = renderToStaticMarkup(React.createElement(App));
     expect(html).toContain("Visitor cards");
     expect(html).toContain("Settings");
-    expect(html).not.toContain(FIRST_RUN.title.replace(/'/gu, "&#x27;"));
+    expect(html).not.toContain(INTRO.titles[0]);
     // A brand-new Mac shows the first screen at once, with no flash of Today before it (0.3.0 live click-through);
     // a Mac with a church saved shows Today straight away (relaunch.test.ts).
     expect(html).not.toContain("What needs you today");
   });
 
   it("before connecting, no screen assumes the church meets on Sunday: Ozzie can't know its day yet (walk-through, 2026-11-18)", () => {
-    expect(FIRST_RUN.title).toBe("Ozzie reads your church's Planning Center and tells you what needs you before your next service.");
+    // Except the first screen's title, in the owner's words of 2026-12-01 (issue 64); its sentence says "your next service".
+    expect(INTRO.titles[0]).toBe("Ozzie helps you get ready for Sunday");
+    expect(text(intro(0)).replace(INTRO.titles[0], "")).not.toMatch(/Sunday/u);
     const before = [
-      React.createElement(FirstScreen, { onConnect: none, onExample: none, onPromises: none }),
+      React.createElement(IntroScreen, { at: 1, onAt: none, onStart: none, onExample: none, onPromises: none }),
+      React.createElement(IntroScreen, { at: 2, onAt: none, onStart: none, onExample: none, onPromises: none }),
       React.createElement(PromisesSheet, { onClose: none }),
       React.createElement(BrowserStep, { failure: null, resume: null, offline: false, working: false, onOpen: none, onBack: none, onNotNow: none }),
       React.createElement(BrowserStep, { failure: null, resume: null, offline: false, working: false, onOpen: none, onBack: none, onNotNow: none, again: true }),
@@ -198,8 +283,7 @@ describe("the app", () => {
     expect(backToName("automatic", SUNDAY_WORDS)).toBe("Keeping watch");
   });
 
-  it("the first screen never lists a step counter or the old five steps", () => {
-    const t = text(renderToStaticMarkup(React.createElement(FirstScreen, { onConnect: none, onExample: none, onPromises: none })));
-    expect(t).not.toMatch(/AI help \(optional\)|Automatic checks and quiet hours|Choose the Sunday to check/u);
+  it("the first screens never list the old five steps", () => {
+    for (const at of [0, 1, 2] as const) expect(text(intro(at))).not.toMatch(/AI help \(optional\)|Automatic checks and quiet hours|Choose the Sunday to check/u);
   });
 });

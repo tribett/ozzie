@@ -122,7 +122,7 @@ describe("before native's setup_check is built: what the page knows, and Couldn'
 });
 
 describe("the page", () => {
-  async function mount(replies: Record<string, unknown>, k: SetupKnown = KNOWN, wrap?: (e: React.ReactElement) => React.ReactElement) {
+  async function mount(replies: Record<string, unknown>, k: SetupKnown = KNOWN, wrap?: (e: React.ReactElement) => React.ReactElement, extra: Record<string, unknown> = {}) {
     const { act } = await import("react");
     const { createRoot } = await import("react-dom/client");
     const native = fakeNative(replies);
@@ -136,6 +136,7 @@ describe("the page", () => {
       copy: async (t: string) => { clipboard.push(t); },
       onConnect: () => pressed.push("connect"), onChooseService: () => pressed.push("service"), onChangeAi: () => pressed.push("ai"),
       onOpenNotices: () => pressed.push("notices"), onTurnOnStart: () => pressed.push("start"), onPhone: () => pressed.push("phone"), onCheckAgain: () => pressed.push("again"),
+      ...extra,
     });
     await act(async () => { root.render(wrap ? wrap(page) : page); });
     await act(async () => { await new Promise(r => setTimeout(r, 0)); });
@@ -161,6 +162,28 @@ describe("the page", () => {
     await m.press("Check again");
     expect(m.pressed.at(-1)).toBe("again");
     expect(m.native.calls.filter(c => c.command === "setup_check")).toHaveLength(2);
+    await m.unmount();
+  });
+
+  it("on Genesis alone, the AI row's fix is See my plan or Connect again, and never falls back to Change (review of fd8e735e, L4)", async () => {
+    const PLAN = { plan: "personal", allowance_steps: 1500, used_steps: 375, period_ends: "2026-12-18T00:00:00Z", warning: null, checked_at_ms: 0, offline: false, answers_left: 300 };
+    const genesis = (ai: ModelStatus): SetupKnown => ({ connection: null, watched: null, ai, system: { name: "Genesis", church: null, connected: true, id: "genesis" } });
+    let m = await mount({ notification_permission: "allowed" }, genesis({ configured: true, route: "managed", label: "x", setup: "ready", managed: "connected", account: PLAN }), undefined,
+      { onSeePlan: () => m.pressed.push("plan") });
+    await m.press("See my plan");
+    expect(m.pressed).toEqual(["plan"]);
+    expect(dom.button("Change")).toBeNull();
+    await m.unmount();
+    m = await mount({ notification_permission: "allowed" }, genesis({ configured: false, route: "managed", label: "x", setup: "reconnect", managed: "reconnect", account: null }), undefined,
+      { onReconnectAi: () => m.pressed.push("reconnect") });
+    expect(dom.seen()).toContain("Ozzie's AI needs you to connect again");
+    await m.press("Connect again");
+    expect(m.pressed).toEqual(["reconnect"]);
+    await m.unmount();
+    // A fix with no handler here is left out, never Change (which leads to the AI choice).
+    m = await mount({ notification_permission: "allowed" }, genesis({ configured: true, route: "managed", label: "x", setup: "ready", managed: "connected", account: PLAN }));
+    expect(dom.button("Change")).toBeNull();
+    expect(dom.button("See my plan")).toBeNull();
     await m.unmount();
   });
 

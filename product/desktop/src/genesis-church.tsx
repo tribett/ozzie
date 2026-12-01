@@ -3,8 +3,8 @@
 // (the next four weeks of events, how many attended the ones just past, how many times each form was filled in, the
 // groups), says "worth a look" only for a form filled in more times than at the last check, reads Genesis on opening
 // and on the person's interval while Ozzie is open, and answers Ask from what it read, on this Mac. Genesis gives no
-// one's name; the church's own words for events, forms and groups stay on this Mac. Read-only, like every system.
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+// one's name; the church's own words for events, forms and groups stay on this Mac. Genesis is only ever read.
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { exampleSystem } from "../../../core/src/example.js";
 import { exampleNow } from "./example-now.js";
 import {
@@ -144,11 +144,12 @@ export function genesisExample(): { capture: SystemCapture; view: GenesisView } 
 
 /**
  * First run for a church on Genesis: connect (its key, never an address), the church's time zone (Genesis gives none),
- * then the first read and its result.
+ * then the first read and its result, and on to its Services page. No AI screen: nothing for a church on Genesis alone
+ * uses AI (owner, 2026-12-01; ai-words.ts `CHOICE.genesis`).
  */
-export function GenesisFirstRun({ state, onState, onLeave, onChooseAgain, onExample, aiOffered, renderAi, nowMs, connect, read: readGenesis, intervalMinutes = 60, shown = null }: {
+export function GenesisFirstRun({ state, onState, onLeave, onChooseAgain, onExample, nowMs, connect, read: readGenesis, intervalMinutes = 60, shown = null }: {
   state: ChurchSystemState; onState: (next: ChurchSystemState) => void; onLeave: (to: "today" | "sunday") => void; onChooseAgain: () => void;
-  onExample?: (() => void) | undefined; aiOffered: boolean; renderAi?: ((done: () => void) => ReactNode) | undefined; nowMs: number;
+  onExample?: (() => void) | undefined; nowMs: number;
   connect?: (address: string | null, how: KeyWay) => Promise<Connected>;
   /** The read Genesis's own schedule makes (useGenesisChurch `read`): recorded for What happened, and not made again. */
   read: (at: AlsoRead) => Promise<GenesisRead>;
@@ -160,7 +161,6 @@ export function GenesisFirstRun({ state, onState, onLeave, onChooseAgain, onExam
   shown?: { capture: SystemCapture | null; view: GenesisView | null; busy: boolean; problem: string } | null;
 }) {
   const a = state.genesis;
-  const [at, setAt] = useState<"steps" | "ai">("steps");
   const [phase, setPhase] = useState<{ at: "idle" } | { at: "reading"; started: number } | { at: "problem"; text: string } | { at: "result"; view: GenesisView; capture: SystemCapture }>({ at: "idle" });
   const title = useTitleFocus<HTMLHeadingElement>(`${a ? "a" : "-"}${a?.zone ? "z" : "-"}${phase.at}`);
   const read = (next: AlsoRead) => {
@@ -179,11 +179,10 @@ export function GenesisFirstRun({ state, onState, onLeave, onChooseAgain, onExam
     ? scheduled.capture && scheduled.view ? { at: "result", view: scheduled.view, capture: scheduled.capture }
       : scheduled.problem ? { at: "problem", text: scheduled.problem } : { at: "reading", started: nowMs }
     : phase;
-  if (at === "ai" && renderAi) return <>{renderAi(() => onLeave("sunday"))}</>;
   if (!a) return <SystemConnect system="genesis" step="Step 1 of 2" connect={connect ?? ((address, how) => churchSystems.connect("genesis", address, how))}
     onConnected={church => onState({ ...state, genesis: { system: "genesis", church_id: church.id, church_name: church.name, zone: null } })}
     onBack={onChooseAgain} backLabel="Use a different system" notNow={() => onLeave("today")} onExample={onExample} />;
-  const finish = (to: "ai" | "sunday") => { onState({ ...state, genesis: { ...a, result_seen: true } }); if (to === "ai" && renderAi) setAt("ai"); else onLeave("sunday"); };
+  const finish = () => { onState({ ...state, genesis: { ...a, result_seen: true } }); onLeave("sunday"); };
   const elapsed = shownPhase.at === "reading" ? Math.max(0, Math.floor((nowMs - shownPhase.started) / 1000)) : 0;
   return <section className="fr" aria-labelledby="fr-title">
     <StepHead step="Step 2 of 2" titleRef={title}>{a.zone ? "What Ozzie read from Genesis" : "Which time zone does your church meet in?"}</StepHead>
@@ -199,8 +198,7 @@ export function GenesisFirstRun({ state, onState, onLeave, onChooseAgain, onExam
       <p className="fr-answer">{genesisSummary(shownPhase.view).replace(/^./u, c => c.toUpperCase())}.</p>
       <p className="fr-note">{GENESIS_NO_SCHEDULES} It shows what Genesis does share, and tells you when a form has been filled in again.</p>
       <p className="fr-note">Ozzie reads Genesis when it opens and at least {everyWords(intervalMinutes)} while it's open. Nothing in Genesis changes.</p>
-      <div className="fr-actions"><button type="button" className="btn btn-primary fr-primary" onClick={() => finish(aiOffered ? "sunday" : "ai")}>
-        {aiOffered ? OPEN_SERVICES : "Next: choose how Ozzie uses AI"}</button></div>
+      <div className="fr-actions"><button type="button" className="btn btn-primary fr-primary" onClick={finish}>{OPEN_SERVICES}</button></div>
     </div>}
   </section>;
 }

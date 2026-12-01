@@ -153,7 +153,8 @@ describe("where the name is asked for and the mark is shown", () => {
       read: () => new Promise<never>(() => {}), result: null, rules: false, intervalMinutes: 60, nowMs: 0, onExample() {}, onLeave() {}, onDeferred() {}, builtIn: true,
     })));
     expect(t).not.toContain("Your name");
-    expect(t).toContain("Connect Planning Center");
+    // On first run's first screen (issue 64).
+    expect(t).toContain("Ozzie helps you get ready for Sunday");
   });
 
   it("Today says it on the Sunday card, with Undo", () => {

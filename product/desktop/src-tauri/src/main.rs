@@ -64,6 +64,8 @@ mod planning_center_pages;
 mod shortcuts;
 // New versions of Ozzie from the public release, installed only on the person's click.
 mod updater;
+// "Move Ozzie to your Applications folder": asked first when Ozzie was opened from its disk image, Downloads or elsewhere.
+mod install_place;
 // View › Bigger Text, Smaller Text and Actual Size: the page's zoom, kept across launches (accessibility audit B1).
 mod text_size;
 // The test copy of Ozzie, a build variant for click-throughs (docs/build/test-copy.md, private repository): off unless
@@ -1897,6 +1899,8 @@ fn main() {
             // What a quit left of getting Ollama (a partial download, an unpacked copy) is removed at every start.
             ollama_setup::startup(app.handle());
             changes::setup(app.handle());
+            // Where this copy runs is learned off the main thread first; the updater never waits for it.
+            install_place::setup(app);
             updater::setup(app);
             phone_notice::setup(app);
             text_size::setup(app);
@@ -2071,6 +2075,8 @@ fn main() {
             updater::update_check,
             updater::update_set_automatic,
             updater::update_install,
+            install_place::install_place,
+            install_place::install_place_move,
             text_size::text_size_step
         ])
         .on_page_load(|window, _| {

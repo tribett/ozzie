@@ -145,8 +145,8 @@ pub enum Place {
     App,
     /// Not inside an app bundle (a developer build run from its build folder): never replaced.
     NotAnApp,
-    /// macOS is running this copy from a temporary, read-only place because it was opened where it
-    /// was downloaded: it must be moved to Applications first.
+    /// This copy runs from a disk image, or macOS runs it from a temporary place because it was opened
+    /// where it was downloaded (install_place.rs): it must be moved to Applications first.
     MoveToApplications,
 }
 /// The app bundle that holds `exe` (`<bundle>.app/Contents/MacOS/<exe>`), if Ozzie may replace it.
@@ -337,10 +337,9 @@ fn here() -> (Place, Option<PathBuf>) {
     if ozzie_native_auth::variant::IS_TEST_COPY {
         return (Place::NotAnApp, None);
     }
-    match std::env::current_exe() {
-        Ok(exe) => bundle_of(&exe),
-        Err(_) => (Place::NotAnApp, None),
-    }
+    // The same facts the page asks from (install_place.rs): a copy on a disk image or run by macOS from a temporary place
+    // is never replaced where it is.
+    crate::install_place::update_place_now()
 }
 fn emit(app: &tauri::AppHandle) {
     let view = app.state::<Updates>().view(&current_version(app));

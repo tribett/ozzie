@@ -1,6 +1,6 @@
-// The whole first run on a fake native side (onboarding spec §7 lane T): S1 → S5e in 3 clicks for a church with one
-// service (Connect Planning Center · Open Planning Center in my browser · Allow, in the browser), 4 with two services (the
-// pick). The browser's Allow is the status native reports next; the read returns the fictional church's recorded check.
+// The whole first run on a fake native side (onboarding spec §7 lane T): S1 → S5e in 5 clicks for a church with one
+// service (Next · Next · Get started on the three first screens, issue 64 · Open Planning Center in my browser · Allow, in
+// the browser), 6 with two services (the pick). The browser's Allow is the status native reports next; the read returns the fictional church's recorded check.
 // Fictional data only; nothing native runs.
 import React from "react";
 import { describe, expect, it, vi } from "vitest";
@@ -64,7 +64,7 @@ async function run(services: unknown[]) {
       status, settings, onSettings: setSettings, onStatus: s => setStatus(s), start: "first", bridge: fake.bridge, memory, builtIn: true,
       read: async () => { const c = { ...nov22Capture(), plan_id: settings.planId || "92902197" }; setResult(resultOf(c)); return c; },
       result, rules: false, intervalMinutes: 60, nowMs: Date.parse("2026-11-20T15:00:00Z"), onExample() {}, onLeave: left, onDeferred() {},
-      renderAi: done => React.createElement("div", null, React.createElement("p", null, "How should Ozzie use AI?"),
+      renderAi: done => React.createElement("div", null, React.createElement("p", null, "Ozzie can do more with AI"),
         React.createElement("button", { type: "button", onClick: () => done("none") }, "No AI for now")),
     });
   }
@@ -88,10 +88,10 @@ async function run(services: unknown[]) {
 }
 
 describe("first run, end to end on a fake native side", () => {
-  it("one service: S1 → S5e in 3 clicks, with no decision before the result", async () => {
+  it("one service: S1 → S5e in 5 clicks, with no decision before the result", async () => {
     const r = await run([SUNDAY_MORNING]);
-    expect(r.seen()).toContain("Ozzie reads your church's Planning Center and tells you what needs you before your next service.");
-    await r.click("Connect Planning Center");
+    expect(r.seen()).toContain("Ozzie helps you get ready for Sunday");
+    await r.click("Next"); await r.click("Next"); await r.click("Get started");
     expect(r.seen()).toContain("Next, allow Ozzie to read your Planning Center");
     await r.click("Open Planning Center in my browser");
     expect(r.seen()).toContain("Waiting for you to choose Allow in your browser");
@@ -102,12 +102,12 @@ describe("first run, end to end on a fake native side", () => {
     expect(t).toContain("Are your services covered?");
     expect(t).toMatch(/\d+ things? needs? a decision for Sunday, November 22\.|Everything Ozzie checks is covered for Sunday, November 22\./u);
     expect(t).toContain("Next: choose how Ozzie uses AI");
-    expect(r.clicks()).toBe(3);
+    expect(r.clicks()).toBe(5);
     // Connected: nothing about the attempt is kept any more.
     expect(JSON.parse(r.kept.get("ozzie.setup.v2")!).lastAttempt).toBeNull();
     // Then the AI screen, once, and afterwards the service's own page.
     await r.click("Next: choose how Ozzie uses AI");
-    expect(r.seen()).toContain("How should Ozzie use AI?");
+    expect(r.seen()).toContain("Ozzie can do more with AI");
     // Shown is offered (spec S6), and "No AI for now" is kept as the answer, so Today doesn't ask again (review M1, M12).
     expect(JSON.parse(r.kept.get("ozzie.setup.v2")!)).toMatchObject({ aiOffered: true, aiAnswer: null });
     await r.click("No AI for now");
@@ -118,7 +118,7 @@ describe("first run, end to end on a fake native side", () => {
 
   it("two services: one more click, the pick", async () => {
     const r = await run([SATURDAY_NIGHT, SUNDAY_MORNING]);
-    await r.click("Connect Planning Center");
+    await r.click("Next"); await r.click("Next"); await r.click("Get started");
     await r.click("Open Planning Center in my browser");
     await r.allow();
     expect(r.seen()).toContain("Which service should Ozzie watch?");
@@ -126,7 +126,7 @@ describe("first run, end to end on a fake native side", () => {
     await r.click("Sunday Morning");
     expect(r.seen()).toContain("Are your services covered?");
     expect(r.seen()).toContain("Next: choose how Ozzie uses AI");
-    expect(r.clicks()).toBe(4);
+    expect(r.clicks()).toBe(6);
     await r.unmount();
   });
 
@@ -139,14 +139,17 @@ describe("first run, end to end on a fake native side", () => {
     const escape = () => { for (const h of [...keys]) h({ key: "Escape", stopPropagation() {}, preventDefault() {} }); };
     const r = await run([SUNDAY_MORNING]);
     escape();
-    expect(r.seen()).toContain("Ozzie reads your church's Planning Center");
+    expect(r.seen()).toContain("Ozzie helps you get ready for Sunday");
+    await r.click("Next");
+    escape();
+    expect(r.seen()).toContain("What Ozzie does, and never does");
     await r.click("Read all of Ozzie's promises");
     expect(r.seen()).toContain("What Ozzie does, and what it never does");
     const { act } = await import("react");
     await act(async () => { escape(); });
     expect(r.seen()).not.toContain("What Ozzie does, and what it never does");
-    expect(r.seen()).toContain("Ozzie reads your church's Planning Center");
-    await r.click("Connect Planning Center");
+    expect(r.seen()).toContain("What Ozzie does, and never does");
+    await r.click("Next"); await r.click("Get started");
     await r.click("Open Planning Center in my browser");
     await act(async () => { escape(); });
     expect(r.seen()).toContain("Waiting for you to choose Allow in your browser");
@@ -158,7 +161,7 @@ describe("first run, end to end on a fake native side", () => {
 
   it("Cancel while waiting goes back a step, says nothing was connected, and never ends setup", async () => {
     const r = await run([SUNDAY_MORNING]);
-    await r.click("Connect Planning Center");
+    await r.click("Next"); await r.click("Next"); await r.click("Get started");
     await r.click("Open Planning Center in my browser");
     await r.click("Cancel");
     expect(r.seen()).toContain("Next, allow Ozzie to read your Planning Center");

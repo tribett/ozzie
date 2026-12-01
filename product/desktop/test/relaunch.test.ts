@@ -154,7 +154,7 @@ async function firstRun(ai: "No AI for now" | "Decide later") {
   native.pick = pickReply(SUNDAY_MORNING);
   const app = await launch();
   await choosePlanningCenter(app);
-  await press(app, "Connect Planning Center");
+  await press(app, "Next"); await press(app, "Next"); await press(app, "Get started");
   if (dom.button("Open Planning Center in my browser")) await press(app, "Open Planning Center in my browser");
   native.status = { ...CONNECTED };
   await waitFor(app, "Next: choose how Ozzie uses AI");
@@ -198,7 +198,7 @@ describe("the sidebar's Setting up entry and the screen agree (0.3.0 live click-
     const app = await launch();
     expect(dom.seen()).toContain("Setting up");
     await choosePlanningCenter(app);
-  await press(app, "Connect Planning Center");
+  await press(app, "Next"); await press(app, "Next"); await press(app, "Get started");
     if (dom.button("Open Planning Center in my browser")) await press(app, "Open Planning Center in my browser");
     native.status = { ...CONNECTED };
     await waitFor(app, "Next: choose how Ozzie uses AI");
@@ -246,7 +246,7 @@ describe("a relaunch after first run (0.3.0 live click-through: setup reopened a
     native.pick = pickReply(NOTHING_PLANNED);
     const app = await launch();
     await choosePlanningCenter(app);
-  await press(app, "Connect Planning Center");
+  await press(app, "Next"); await press(app, "Next"); await press(app, "Get started");
     if (dom.button("Open Planning Center in my browser")) await press(app, "Open Planning Center in my browser");
     native.status = { ...CONNECTED };
     await waitFor(app, "Go to Today");

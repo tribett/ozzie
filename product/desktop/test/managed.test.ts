@@ -199,7 +199,7 @@ describe("Ozzie's AI: native commands and the words wherever AI was asked for", 
     }
   });
 
-  it("a reword with no AI says so calmly, keeps the draft, and offers the one step to How should Ozzie use AI? (walk-through, 2026-11-18)", async () => {
+  it("a reword with no AI says so calmly, keeps the draft, and offers the one step to Ozzie can do more with AI (walk-through, 2026-11-18)", async () => {
     // AI was on when the note opened (the chips show) and isn't by the time a chip is pressed: native says not-configured.
     const fake = fakeNative({ model_status: { configured: false, route: "none", label: "No AI model set up", setup: "no-route" }, reword_draft: () => { throw "not-configured"; } });
     native.invoke = fake.invoke as never;

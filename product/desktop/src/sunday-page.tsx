@@ -532,7 +532,7 @@ export function AskedNote({ line, focusOnMount = false, onUndone }: { line: Aske
     <button type="button" className="btn btn-quiet btn-sm" onClick={() => { onUndone?.(); line.undo(); announce(UNMARKED); }}>Undo</button></p>;
 }
 
-const REWORD_LABEL: Record<Rewording, string> = { warmer: "Warmer", shorter: "Shorter", casual: "More casual", formal: "More formal" };
+export const REWORD_LABEL: Record<Rewording, string> = { warmer: "Warmer", shorter: "Shorter", casual: "More casual", formal: "More formal" };
 
 /** A note asking one person on the team (exported for tests): its To line and its addressee come from the same id. */
 export function Draft({ finding, person, names, sender, sunday, canReword, onClose, people = null, mark = null, show }: {

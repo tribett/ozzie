@@ -158,6 +158,13 @@ describe("the people on the plans", () => {
 });
 
 describe("Settings, Church rules, lists, visitor cards and safe actions", () => {
+  it("offers Choose how Ozzie uses AI on every system but Genesis alone, where nothing uses AI (owner, 2026-12-01)", () => {
+    const ai = (system: MainSystem) => findItems(base({}, system)).some(i => i.id === "do:ai");
+    expect((["planning-center", "b1", "breeze"] as const).map(ai)).toEqual([true, true, true]);
+    expect(ai("genesis")).toBe(false);
+    expect(titlesIn(base({}, "genesis"), "ai")).not.toContain("Choose how Ozzie uses AI");
+  });
+
   it("finds Settings' sections by plain-English words, title matches first", () => {
     const input = base();
     expect(titlesIn(input, "quiet hours", "settings")).toEqual(["What Ozzie runs and notices"]);

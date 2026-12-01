@@ -48,6 +48,24 @@ const BOTH = {
     // Neutral on a fresh Mac (no system assumed), and never suggesting a change could reach B1 Church, Breeze or Genesis.
     B: "Ozzie reads Planning Center, B1 Church, Breeze or Genesis. It changes nothing in any of them, except one change in Planning Center that you turn on and confirm.",
   },
+  /**
+   * First run's second screen, "What Ozzie does, and never does" (owner decision 2026-12-01, issue 64: the owner's own
+   * words). Form A, for a build with no write-back, is the reads promise as every other screen says it.
+   */
+  introReads: {
+    A: "It only reads. It never changes anything in Planning Center.",
+    B: "It reads Planning Center. It changes nothing there, except one change you turn on and confirm.",
+  },
+  introSends: {
+    A: "It never sends a message for you. It can draft a note; you send it yourself.",
+    B: "It never sends a message for you. It can draft a note; you send it yourself.",
+  },
+  // Exactly true: about the names Ozzie reads; a name a person types into a question itself isn't caught (NM4). It names
+  // no system, so a church on B1 Church or Breeze says it too.
+  introNames: {
+    A: "Names stay on this Mac. If you use AI, it gets stand-ins for the names Ozzie reads, never the real ones.",
+    B: "Names stay on this Mac. If you use AI, it gets stand-ins for the names Ozzie reads, never the real ones.",
+  },
   /** "What does your church use?": what Ozzie does with the system chosen. */
   chooseReads: {
     A: "It only reads: it never changes anything there.",
@@ -65,13 +83,20 @@ export const ALL_PROMISES: readonly string[] = Object.values(BOTH).flatMap(p => 
  * The same promises for a church on another system (B1 Church, Breeze, Genesis), named for it. Only form A: Ozzie has no
  * way to change anything in another system.
  */
-export const systemPromise = (name: "reads" | "names" | "connectReads", system: string): string =>
+export const systemPromise = (name: "reads" | "names" | "connectReads" | "introReads", system: string): string =>
   name === "reads" ? `It only reads. It never changes anything in ${system}.`
+    // First run's second screen for B1 Church or Breeze (owner decision 2026-12-01, issue 64).
+    : name === "introReads" ? `It only reads. It never changes ${system}.`
     : name === "names" ? `The names Ozzie reads from ${system} stay on this Mac. The AI sees stand-ins instead.`
       : `Ozzie only reads. It can't change anything in ${system}.`;
 
-/** S1's three lines, in order: reads, names, sends. */
-export const firstScreenPromises = (form: PromiseForm = BUILD_FORM) => [promise("reads", form), promise("names", form), promise("sends", form)];
+/**
+ * First run's second screen, its three lines in order: reads, sends, names (owner decision 2026-12-01, issue 64). For a
+ * church on B1 Church or Breeze (`system`, its name), the reads line names it in form A: Ozzie can't change anything there.
+ */
+export const introPromises = (form: PromiseForm = BUILD_FORM, system?: string) => system
+  ? [systemPromise("introReads", system), promise("introSends", "A"), promise("introNames", "A")]
+  : [promise("introReads", form), promise("introSends", form), promise("introNames", form)];
 
 /** S1b, "What Ozzie does, and what it never does": the four promises, then the rest. */
 export const allPromises = (form: PromiseForm = BUILD_FORM) => [

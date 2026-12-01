@@ -3,6 +3,7 @@
 // company wrote is ever shown. `{Day}` in the spec is the watched service's real day (day-words.tsx `useDay`).
 import type { Company, DownloadRefusal, KeyProvider, KeyVerdict, LocalAdvice, LocalApp, LocalVerdict, ModelEnd, ModelPhase, ModelRemoved, ModelSize, OllamaEnd,
   OllamaPhase, OllamaRefusal, OllamaReveal, OtherAi, PaidEnd, Provider } from "./onboarding-bridge.js";
+import type { SystemWords } from "./church-system.js";
 import { answersLeft, calendarDay, monthLimitText, NO_PLAN_TEXT, noPlan, paused, pausedLine, pausedWhen, resetDay, type ManagedAccount, type ModelStatus } from "./model.js";
 
 /** The three companies Ozzie knows, by their product and company names (spec S8a's cards). */
@@ -42,7 +43,7 @@ export const AI = {
 
 /**
  * Where something needs AI and no AI works (Ask, the who-could-help look; rewording's own words are model.ts
- * `REWORD_NEEDS_AI`): one sentence and one step on, to "How should Ozzie use AI?" (walk-through, 2026-11-18).
+ * `REWORD_NEEDS_AI`): one sentence and one step on, to S6, "Ozzie can do more with AI" (walk-through, 2026-11-18).
  */
 export const NEEDS_AI = {
   button: "Choose how Ozzie uses AI",
@@ -51,18 +52,47 @@ export const NEEDS_AI = {
   look: "Asking Ozzie to look at who could help needs AI, but everything else in Ozzie works without it.",
 } as const;
 
-// ---- S6 How should Ozzie use AI? ---------------------------------------------------------------------------------
+// ---- S6 Ozzie can do more with AI --------------------------------------------------------------------------------
 
+/**
+ * S6's examples of what AI adds (owner decision 2026-12-01, issue 65), only those true for the church's system: Ask's
+ * questions, a note reworded, and the look at who could help with an open role.
+ */
+export type AiExample = "ask" | "askNoTeam" | "reword" | "look";
 export const CHOICE = {
-  eyebrow: "One more choice (optional)",
-  title: "How should Ozzie use AI?",
-  // Questions about "your services", as Ask says them (owner decision 2026-11-19), whatever day they are on.
-  body: (services = "your services") => `Everything you just saw works without AI. AI can also reword a note, answer your questions about ${services}, and look at who could help with a role. Choose one, or leave it for now.`,
-  /** In Settings there is no "just saw": the same offer, said of Ozzie as a whole. */
-  bodySettings: (services = "your services") => `Everything else in Ozzie works without AI. AI can reword a note, answer your questions about ${services}, and look at who could help with a role.`,
+  eyebrow: "Optional",
+  title: "Ozzie can do more with AI",
+  lead: "Everything you just saw works without AI.",
+  /** In Settings there is no "just saw": the same examples, said of Ozzie as a whole. */
+  leadSettings: "Everything else in Ozzie works without AI.",
+  withAi: "With AI you can also:",
+  examples: {
+    ask: "Ask in your own words: “Who could cover Greeter this Sunday?” or “Who hasn't answered yet?”",
+    /** Breeze ties no team to its roles, so "who could cover" can't be answered: questions it can (owner, 2026-12-01). */
+    askNoTeam: "Ask in your own words: “Who is scheduled?” or “Who hasn't answered yet?”",
+    /** The four ways a note is reworded (sunday-page.tsx REWORD_LABEL; owner, 2026-12-01). */
+    reword: "Have a note reworded: warmer, shorter, more casual or more formal.",
+    look: "Ask Ozzie to look at who could help with an open role.",
+  } satisfies Record<AiExample, string>,
+  /**
+   * Exactly true (NM4): a name a person types into a question isn't caught, so the claim is about the names Ozzie reads
+   * (owner, 2026-12-01).
+   */
+  names: "The AI never sees the names Ozzie reads. It gets stand-ins, and Ozzie puts the names back on this Mac.",
   ozzie: "Ozzie's AI",
+  /** Card 1's title only while it can be bought (its line is the price): never "Easiest" for a card that can't be. */
+  ozzieEasiest: "Easiest: Ozzie's AI",
+  /**
+   * Each card's action shows on its right and ends its button's name (owner, 2026-12-01). Card 1's: "Get Ozzie's AI" with
+   * "Easiest" while it can be bought, "Use it" while this Mac holds it, "Connect again" once ozzie.church refused this
+   * Mac's connection; none while it can't be chosen.
+   */
+  ozzieGo: "Get Ozzie's AI",
+  ozzieUse: "Use it",
+  ozzieAgain: "Connect again",
   /** Card 1's cost line from the server's offer: never a hard-coded price. */
-  ozzieCost: (price: string, answers: string) => `Ready to use, nothing to set up. ${price} for ${lowerFirst(answers).replace(/ a month$/u, "")}. Cancel any time.`,
+  ozzieCost: (price: string, answers: string) =>
+    `${price} for ${lowerFirst(answers).replace(/ a month$/u, "")}. Nothing to set up: pay on ozzie.church, then come back here. Cancel any time.`,
   ozzieClosed: "Not open for sign-up yet. The free ways work today.",
   /** The offer couldn't be read: Ozzie doesn't say sign-up is closed (review L9). */
   ozzieUnreachable: "Can't check just now. The free ways work today.",
@@ -75,18 +105,39 @@ export const CHOICE = {
   ozzieHeld: "You already have Ozzie's AI on this Mac.",
   /** Card 1 when ozzie.church refused this Mac's connection (status `reconnect`): connecting again, never the price. */
   ozzieReconnect: "This Mac's connection has ended. Connect it again; a plan you already have isn't charged again.",
-  own: "Your church's own AI",
-  ownCost: "Ozzie charges nothing. Pay an AI company a few dollars yourself, or use free AI on this Mac.",
+  own: "Free: your church's own AI",
+  ownGo: "Set it up",
+  /** Card 2's action while the church's own AI (a key or AI on this Mac) is the way in use. */
+  ownChange: "Change it",
+  ownCost: "Ozzie charges nothing. Make a key at ChatGPT, Claude or Gemini in a few minutes (you pay them, usually a few dollars a month or less), or use free AI on this Mac.",
   none: "No AI for now",
+  noneGo: "Choose",
   noneCost: "Free. Everything you just saw keeps working.",
   noneCostSettings: "Free. Everything else in Ozzie keeps working.",
-  small: "You can change this any time in Settings.",
+  small: "You can add AI any time in Settings.",
   /** On the card (and the next screen's card) of the way Ozzie uses AI now; none before a way works (live, 2026-11-19). */
   inUse: "In use now",
   /** First run's quiet way out: not an answer, so "Finish setting up" keeps the choice (review M1). */
   later: "Decide later",
   noneFailed: "Ozzie couldn't turn AI off just now. Nothing changed. Try again.",
+  /**
+   * A church whose only system is Genesis (owner, 2026-12-01): Ask answers it on this Mac and nothing else uses AI, so
+   * there's no AI screen, no "Choose how Ozzie uses AI", and Settings' AI section says only this.
+   */
+  genesis: "For a church on Genesis, nothing in Ozzie uses AI yet, so there's nothing to set up.",
 } as const;
+/**
+ * The examples S6 lists for the church's system, leaving out any that isn't true there (issue 65). Breeze ties no team to
+ * its roles (`noTeam`): Ask can't say who could cover a role, and the service page has no look at who could help
+ * (App.tsx passes none for Breeze). Genesis shares no volunteer schedules: no roles, notes or looks, so none of these;
+ * and Ask answers Genesis questions on this Mac with no AI (ask-panel.tsx `answerHere`). A church on Genesis alone never
+ * sees these screens (`CHOICE.genesis`); the empty list only keeps a stray opening true.
+ * Planning Center, B1 Church, and a Mac that hasn't chosen yet (Planning Center's words): all three.
+ */
+export function aiExamples(w: Pick<SystemWords, "system" | "noTeam">): readonly AiExample[] {
+  if (w.system === "genesis") return [];
+  return w.noTeam ? ["askNoTeam", "reword"] : ["ask", "reword", "look"];
+}
 const lowerFirst = (s: string) => s ? s[0]!.toLowerCase() + s.slice(1) : s;
 
 // ---- S7 Your church's own AI -------------------------------------------------------------------------------------

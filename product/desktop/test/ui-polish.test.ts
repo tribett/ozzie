@@ -195,7 +195,7 @@ describe("a heading focus moves to (audit item 4)", () => {
       status: null, settings, onSettings() {}, onStatus() {}, start: "first", read: () => new Promise<never>(() => {}), result: null, rules: false, intervalMinutes: 60,
       nowMs: 0, onExample() {}, onLeave() {}, onDeferred() {}, builtIn: true,
     }));
-    expect(html).toMatch(/<h1 id="fr-title" class="fr-title" tabindex="-1">/u);
+    expect(html).toMatch(/<h1 id="fr-title" class="fr-title(?: fr-title-step)?" tabindex="-1">/u);
     expect(readFileSync(new URL("../src/first-run.css", import.meta.url), "utf8")).toContain(".oz .fr-title:focus { outline: none; }");
     // Every control keeps its ring.
     expect(readFileSync(new URL("../src/hearth.css", import.meta.url), "utf8")).toContain(".oz :focus-visible,.oz .is-focus{outline:3px solid var(--focus);outline-offset:2px}");

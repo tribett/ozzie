@@ -9,7 +9,7 @@ import { Icon } from "./icons.js";
 import { useSystemWords } from "./church-system.js";
 import { AI, aiLine, CHOICE, LIMIT, localModel, MAC, monthDay, OLLAMA, OZZIE } from "./ai-words.js";
 import { AiPlaceContext, Ok, Problem, Quiet, Sheet, SentSheet, Status, type AiPlace } from "./ai-parts.js";
-import { AiFlow, type AiStep } from "./ai-choice.js";
+import { AiFlow, WhyAi, type AiStep } from "./ai-choice.js";
 import { AiLine } from "./ai-line.js";
 import { accountOk, holdsOzzie, OzzieAiState } from "./ai-ozzie.js";
 import { managedProblem, model, noPlan, type ModelStatus } from "./model.js";
@@ -22,14 +22,26 @@ const when = (ms: number) => new Intl.DateTimeFormat("en-US", { month: "long", d
  * AI in Settings. `preview` is accepted and ignored: first run no longer shows a preview of this section (it shows
  * AiChoice), and the prop stays only until setup-flow.tsx stops passing it.
  */
-export function AiSettings({ onChange, onAnswer, labelledBy, onCheckSetup }: {
+export function AiSettings(props: AiSettingsProps) {
+  // A church whose only system is Genesis: nothing uses AI, so nothing to choose (owner, 2026-12-01). Genesis read beside
+  // another system follows that system's words, so it never gets here.
+  return <AiSection {...props} genesisOnly={useSystemWords().system === "genesis"} />;
+}
+interface AiSettingsProps {
   onChange: (configured: boolean) => void; labelledBy?: string; onCheckSetup?: () => void; preview?: boolean;
   /**
    * A way chosen, or No AI for now, on the screens shown here: an answer, so Today's Finish setting up stops asking, as
    * it does when the same screens open over a page (walk-through, 2026-11-18). Not now ("Back") isn't one.
    */
   onAnswer?: ((how: "chosen" | "none") => void) | undefined;
-}) {
+}
+/**
+ * `genesisOnly` (a church on Genesis alone, owner 2026-12-01): no AI line, no why-AI, and no way into the AI screens. With
+ * nothing of AI's held on this Mac it says only `CHOICE.genesis`; with something held (a route, Ozzie's AI's connection or
+ * a plan, a key kept, Ollama installed by Ozzie) never that sentence, but what manages it, in its usual words (review H1):
+ * See my plan, Stop paying, Disconnect, Connect again, the month's limit, Remove my key, and Ollama's note.
+ */
+function AiSection({ onChange, onAnswer, labelledBy, onCheckSetup, genesisOnly = false }: AiSettingsProps & { genesisOnly?: boolean }) {
   // The church's own system where AI help names Planning Center as where names come from; neutral before one is chosen.
   const say = useSystemWords().say;
   const bridge = onboarding;
@@ -64,26 +76,28 @@ export function AiSettings({ onChange, onAnswer, labelledBy, onCheckSetup }: {
   // How many keys removing would take now (native `own_key_count`, from the Keychain's list alone, the very keys
   // `remove_own_key` deletes; review L-4): none hides the removal while no AI is chosen. null: native couldn't count.
   const [kept, setKept] = useState<number | null>(null);
+  const [keptRead, setKeptRead] = useState(false);
   useEffect(() => {
     if (!status) return;
     let live = true;
     void bridge.savedKeys().then(next => { if (live) setSaved(known => next ?? known); });
-    void bridge.keptKeys().then(next => { if (live) setKept(next); });
+    void bridge.keptKeys().then(next => { if (live) { setKept(next); setKeptRead(true); } }, () => { if (live) setKeptRead(true); });
     return () => { live = false; };
   }, [bridge, status]);
   const many = (saved?.length ?? 0) > 1 || (kept ?? 0) > 1;
   // When Ozzie installed the Ollama that is in Applications now (native `ollama_install_history`): said, with how to remove
   // it, whichever way AI is used. Ozzie doesn't remove another company's app itself. null: it didn't, or native can't say.
   const [ollamaAt, setOllamaAt] = useState<number | null>(null);
+  const [ollamaRead, setOllamaRead] = useState(false);
   useEffect(() => {
     let live = true;
-    void bridge.ollamaHistory().then(h => { if (live) setOllamaAt(h?.installed_at_ms ?? null); });
+    void bridge.ollamaHistory().then(h => { if (live) { setOllamaAt(h?.installed_at_ms ?? null); setOllamaRead(true); } }, () => { if (live) setOllamaRead(true); });
     return () => { live = false; };
   }, [bridge, step]);
   const place: AiPlace = { bridge, mode: "settings", onCheckSetup, focus: false };
 
   if (step) return <div className="ai-settings" role="group" aria-labelledby={labelledBy}>
-    <AiFlow mode="settings" bridge={bridge} start={step} onCheckSetup={onCheckSetup} onModel={c => changed.current(c)} onDone={how => {
+    <AiFlow mode="settings" bridge={bridge} start={step} noChoice={genesisOnly} onCheckSetup={onCheckSetup} onModel={c => changed.current(c)} onDone={how => {
       const before = status;
       setStep(null);
       if (how !== "later") onAnswer?.(how);
@@ -138,12 +152,27 @@ export function AiSettings({ onChange, onAnswer, labelledBy, onCheckSetup }: {
     model.disconnect().then(s => { shown(s); setNote(paying ? OZZIE.disconnectedPlan : OZZIE.disconnected); setPlanLink(paying); }, e => setProblem(managedProblem(e)));
   };
   const resets = status ? monthDay(status) : null;
+  // Genesis alone: anything of AI's this Mac still holds. Read only once every reading is in (a count native couldn't
+  // make counts as a key kept, as the removal link below does), so the sentence never shows and then turns to controls.
+  const read = loaded === "ok" && keptRead && ollamaRead;
+  // Not held (reviews of fd8e735e M1, c7670df8 L3): Ozzie's AI chosen with no connection and no plan (after Disconnect),
+  // and AI on this Mac whatever its state (nothing of Ozzie's to manage there); a key kept and Ollama installed by Ozzie
+  // still count.
+  const paying = Boolean(status && accountOk(status.account) && !noPlan(status.account));
+  const lapsedOzzie = status?.route === "managed" && status.managed !== "connected" && status.managed !== "reconnect" && !paying;
+  const idleLocal = status?.route === "local";
+  const holds = !status ? false : (status.route !== "none" && !lapsedOzzie && !idleLocal) || status.managed === "connected" || status.managed === "reconnect"
+    || paying || (!keyGone && kept !== 0) || ollamaAt !== null
+    // What was just done here is still said (disconnected, with See my plan; a key removed) until the section opens again.
+    || note !== "" || keyStays || planLink || problem !== "";
+  if (genesisOnly && read && !holds) return <div className="ai ai-now ai-settings" role="group" aria-labelledby={labelledBy}><p className="ai-body">{CHOICE.genesis}</p></div>;
+  const manage = genesisOnly;
   return <AiPlaceContext.Provider value={place}><div className="ai ai-now ai-settings" role="group" aria-labelledby={labelledBy}>
-    {loaded === "loading" && <Status text={AI.loading} />}
+    {(loaded === "loading" || (genesisOnly && loaded === "ok" && !read)) && <Status text={AI.loading} />}
     {loaded === "failed" && <Problem text={AI.statusFailed} />}
-    {loaded === "ok" && <AiLine status={status} onChange={fix} />}
+    {loaded === "ok" && !manage && <AiLine status={status} onChange={fix} />}
     {route === "none" && <>
-      <p className="ai-body">{CHOICE.bodySettings()}</p>
+      {!manage && <WhyAi lead={CHOICE.leadSettings} />}
       {/* A key may stay on this Mac after No AI for now: it can be removed from here too, while one is kept. */}
       {!keyGone && kept !== 0 && <div className="ai-actions"><Quiet onClick={() => setRemoving(true)}>{many ? LIMIT.removeMany : LIMIT.remove}</Quiet></div>}
     </>}
@@ -152,7 +181,7 @@ export function AiSettings({ onChange, onAnswer, labelledBy, onCheckSetup }: {
       {status.setup === "month-limit" && <Problem text={LIMIT.paused(resets)}>
         <button type="button" className="btn btn-primary" onClick={() => setLimit(String(status.month?.limit ?? 1000))}>{LIMIT.change}</button>
       </Problem>}
-      {(status.setup === "no-key" || status.setup === "own-key-not-bound") && <Problem text={status.setup === "no-key" ? LIMIT.noKey(provider) : LIMIT.oldKey}>
+      {!manage && (status.setup === "no-key" || status.setup === "own-key-not-bound") && <Problem text={status.setup === "no-key" ? LIMIT.noKey(provider) : LIMIT.oldKey}>
         <button type="button" className="btn btn-primary" onClick={() => open({ at: "key", provider })}>{LIMIT.addKey}</button>
       </Problem>}
       {limit !== null ? <div className="ai-fields">
@@ -173,21 +202,30 @@ export function AiSettings({ onChange, onAnswer, labelledBy, onCheckSetup }: {
       <details className="ai-more"><summary><Icon name="chev" small />{AI.howTitle}</summary><p className="ai-small">{AI.how}</p></details>
     </>}
     {route === "local" && status?.not_offered && <p className="ai-body">{MAC.notOfferedInUse(localModel(status.label))}</p>}
-    {route === "local" && status?.setup === "not-on-this-mac" && <Problem text={LIMIT.localElsewhere(localModel(status.label), status.local_app ?? null)}>
+    {!manage && route === "local" && status?.setup === "not-on-this-mac" && <Problem text={LIMIT.localElsewhere(localModel(status.label), status.local_app ?? null)}>
       <button type="button" className="btn btn-primary" onClick={() => open({ at: "mac" })}>{LIMIT.chooseLocal}</button>
     </Problem>}
     {route === "local" && status && status.setup !== "not-on-this-mac" && (status.setup === "not-checked" || !status.configured
-      ? <Problem text={LIMIT.localNotChecked} calm><button type="button" className="btn btn-primary" onClick={() => open({ at: "mac" })}>{LIMIT.checkLocal}</button></Problem>
+      ? manage ? null : <Problem text={LIMIT.localNotChecked} calm><button type="button" className="btn btn-primary" onClick={() => open({ at: "mac" })}>{LIMIT.checkLocal}</button></Problem>
       : typeof status.checked_at_ms === "number" && Number.isFinite(status.checked_at_ms) ? <Ok lines={[LIMIT.localChecked(when(status.checked_at_ms), status.local_app ?? null)]} /> : null)}
     {/* LM Studio can run its models on another of the person's computers (LM Link), which Ozzie can't see: said plainly. */}
     {route === "local" && status?.local_app === "lm-studio" && status.setup !== "not-on-this-mac" && <p className="ai-body">{MAC.lmLink}</p>}
-    {route === "managed" && status && <OzzieAiState status={status} onStart={() => open({ at: "ozzie" })} onReconnect={() => open({ at: "ozzie", reconnect: true })}
-      onAnother={() => open({ at: "choose" })} onChanged={shown} />}
+    {route === "managed" && status && !(manage && lapsedOzzie) && <OzzieAiState status={status} onStart={manage ? null : () => open({ at: "ozzie" })}
+      onReconnect={() => open({ at: "ozzie", reconnect: true })} onAnother={manage ? null : () => open({ at: "choose" })} onChanged={shown}
+      onDisconnected={was => { setNote(was ? OZZIE.disconnectedPlan : OZZIE.disconnected); setPlanLink(was); }} />}
     {heldOzzie && <>
       {/* "Use it again" only where using it again is offered: never to an account known to have no plan (review L4). */}
-      {holdsOzzie(status) && <p className="ai-small">{OZZIE.heldSettings}</p>}
-      <div className="ai-actions"><Quiet onClick={disconnectHeld}>{OZZIE.disconnectHeld}</Quiet></div>
+      {/* Its "choose Change" isn't here on Genesis alone. */}
+      {!manage && holdsOzzie(status) && <p className="ai-small">{OZZIE.heldSettings}</p>}
+      <div className="ai-actions">
+        {/* Genesis alone: the plan this Mac holds is reached straight from here (review of fd8e735e, L3). */}
+        {manage && paying && !planLink && <button type="button" className="btn btn-secondary" onClick={seePlan}>{OZZIE.seePlan}</button>}
+        <Quiet onClick={disconnectHeld}>{OZZIE.disconnectHeld}</Quiet>
+      </div>
     </>}
+    {/* Genesis alone: a key kept while another way is chosen is still removed from here (it counts as held). */}
+    {manage && route !== null && route !== "none" && route !== "own" && !keyGone && kept !== 0 && <div className="ai-actions">
+      <Quiet onClick={() => setRemoving(true)}>{many ? LIMIT.removeMany : LIMIT.remove}</Quiet></div>}
     {problem && <Problem text={problem} />}
     {loaded === "ok" && ollamaAt !== null && <details className="ai-more"><summary><Icon name="chev" small />{OLLAMA.settingsTitle}</summary>
       <p className="ai-small">{OLLAMA.settingsBody(new Intl.DateTimeFormat("en-US", { month: "long", day: "numeric", year: "numeric" }).format(new Date(ollamaAt)))}</p>
@@ -196,7 +234,7 @@ export function AiSettings({ onChange, onAnswer, labelledBy, onCheckSetup }: {
     </details>}
     <Status text={keyStays ? LIMIT.noneOwn(many) : note} />
     {planLink && <div className="ai-actions"><button type="button" className="btn btn-secondary" onClick={seePlan}>{OZZIE.seePlan}</button></div>}
-    {loaded !== "loading" && <div className="ai-head">
+    {loaded !== "loading" && !manage && <div className="ai-head">
       <p className="ai-small">{say(AI.namesLine)}</p>
       <Quiet onClick={() => setSent(true)}>{AI.seeSent}</Quiet>
     </div>}

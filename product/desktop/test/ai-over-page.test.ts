@@ -1,5 +1,5 @@
 // The AI screens opened over a page: the sidebar's "AI: … Change" and Today's Finish setting up (live in the release app,
-// 2026-11-18). Every Change shows "How should Ozzie use AI?" from its top, even while a key guide is open, and the button
+// 2026-11-18). Every Change shows "Ozzie can do more with AI" from its top, even while a key guide is open, and the button
 // after a working key names the page it really goes back to: "Back to Today", at Today's top, or "Back to Settings", at
 // Settings' AI help section. The whole app on a fake native side; fictional data only, and no key: the fake native side
 // answers the key check with "works", as native does after taking a key in its own window.
@@ -85,7 +85,7 @@ const nodes = () => all(dom.root as unknown as El);
 const tagged = (tag: string) => nodes().find(n => n.tagName === tag)!;
 const tick = () => new Promise(r => setTimeout(r, 0));
 const TODAY = "What needs you today";
-const CHOOSE = "How should Ozzie use AI?";
+const CHOOSE = "Ozzie can do more with AI";
 const WORKS = "It works. Ozzie will use your Anthropic account.";
 const OWN_OPENAI = { configured: true, route: "own", label: "ChatGPT, with your key (gpt-5-mini)", setup: "ready", key_account: "own-provider:api.openai.com",
   provider: "openai", month: { used: 12, limit: 1000, resets_on: "2026-12-01" } };
@@ -143,9 +143,9 @@ async function go(app: Mounted, label: string) {
   await app.act(async () => { props.onClick({ preventDefault() {} }); await tick(); });
   await app.settle();
 }
-/** From "How should Ozzie use AI?" to Anthropic's key guide, and native's "works". */
+/** From "Ozzie can do more with AI" to Anthropic's key guide, and native's "works". */
 async function claudeWorks(app: Mounted) {
-  await press(app, "Your church's own AI");
+  await press(app, "Free: your church's own AI");
   await press(app, "A key from an AI company");
   await press(app, "Claude (Anthropic)");
   await press(app, "Paste my key");
@@ -172,7 +172,7 @@ function measured(top: number) {
 const inPage = (label: string) => all(main()).find(n => n.tagName === "BUTTON" && n.textContent === label) ?? null;
 
 describe("Change on the sidebar's AI line (live, 2026-11-18)", () => {
-  it("always shows How should Ozzie use AI? from its top, even with a key guide open after It works.", async () => {
+  it("always shows Ozzie can do more with AI from its top, even with a key guide open after It works.", async () => {
     const app = await launch();
     main().scrollTop = 600;
     await sidebarChange(app);
@@ -186,7 +186,7 @@ describe("Change on the sidebar's AI line (live, 2026-11-18)", () => {
     expect(dom.seen()).not.toContain("Use Claude's company, Anthropic");
     expect(main().scrollTop).toBe(0);
     // And again from a screen further in.
-    await press(app, "Your church's own AI");
+    await press(app, "Free: your church's own AI");
     await press(app, "A key from an AI company");
     await sidebarChange(app);
     expect(dom.seen()).toContain(CHOOSE);
@@ -347,7 +347,7 @@ describe("the AI line in the sidebar stays true while the AI screens open and cl
     native.check = new Promise(resolve => { answer = resolve; });
     const app = await launch();
     await sidebarChange(app);
-    await press(app, "Your church's own AI");
+    await press(app, "Free: your church's own AI");
     await press(app, "AI on this Mac");
     await press(app, "Check that it answers");
     expect(dom.seen()).toContain("Asking qwen3:8b a test question.");
@@ -368,7 +368,7 @@ describe("the AI line in the sidebar stays true while the AI screens open and cl
     native.enter = new Promise(resolve => { answer = resolve; });
     const app = await launch();
     await sidebarChange(app);
-    await press(app, "Your church's own AI");
+    await press(app, "Free: your church's own AI");
     await press(app, "A key from an AI company");
     await press(app, "Claude (Anthropic)");
     await press(app, "Paste my key");
@@ -434,7 +434,7 @@ describe("a download and set-up that ends after its screen was left (review M-1,
   }
   async function downloadThenLeave(app: Mounted) {
     await sidebarChange(app);
-    await press(app, "Your church's own AI");
+    await press(app, "Free: your church's own AI");
     await press(app, "AI on this Mac");
     expect(dom.seen()).toContain("Medium, 5.2 GB");
     await press(app, "Download and set up");
@@ -494,7 +494,7 @@ describe("a download and set-up that ends after its screen was left (review M-1,
     native.find = FOUND;
     const app = await launch();
     await sidebarChange(app);
-    await press(app, "Your church's own AI");
+    await press(app, "Free: your church's own AI");
     await press(app, "AI on this Mac");
     await press(app, "Download and set up");
     native.model = { ...LOCAL };
@@ -517,7 +517,7 @@ describe("getting Ollama that ends after its screen was left (2026-11-19)", () =
   }
   async function getThenLeave(app: Mounted) {
     await sidebarChange(app);
-    await press(app, "Your church's own AI");
+    await press(app, "Free: your church's own AI");
     await press(app, "AI on this Mac");
     await press(app, "Download Ollama and set it up");
     await emit(app, at("downloading"));
@@ -560,7 +560,7 @@ describe("getting Ollama that ends after its screen was left (2026-11-19)", () =
     expect(main().textContent).not.toContain("The download is stopped");
     expect(inPage("Open AI on this Mac")).toBeNull();
     await sidebarChange(app);
-    await press(app, "Your church's own AI");
+    await press(app, "Free: your church's own AI");
     await press(app, "AI on this Mac");
     await press(app, "Download Ollama and set it up");
     await emit(app, at("downloading", "offline"));
@@ -588,7 +588,7 @@ describe("on AI on this Mac, choosing or downloading never changes the AI in use
     };
     const app = await launch();
     await sidebarChange(app);
-    await press(app, "Your church's own AI");
+    await press(app, "Free: your church's own AI");
     await press(app, "AI on this Mac");
     const changes = () => native.sent.filter(c => /^(set_|own_key_(enter|paste|use_kept|check_again|remove)|remove_own_key|local_ai_check|managed_connect)/u.test(c));
     // Choosing rows: each of the three, and the person's own model, then back.

@@ -33,6 +33,9 @@ vi.mock("@tauri-apps/api/core", () => ({
       case "set_no_ai": return { configured: false, route: "none", label: "", setup: "no-route" };
       case "own_key_providers": return [];
       case "managed_offer": return { open: false, reason: "closed" };
+      // No key kept and no Ollama installed by Ozzie: a Mac with nothing of AI's on it.
+      case "own_key_count": return 0;
+      case "ollama_install_history": return null;
       // The church systems' commands (src-tauri/src/church_systems.rs), with fictional answers.
       case "church_system_connect": {
         const outcome = native.connect.shift() ?? "works";
@@ -130,6 +133,10 @@ describe("a brand-new Mac on B1 Church", () => {
     const app = await launch();
     await app.waitFor("What does your church use?");
     await app.press("B1 Church");
+    // The three first screens in B1 Church's words come first (issue 64).
+    expect(dom.seen()).toContain("1 of 3: Ozzie helps you get ready for Sunday");
+    expect(dom.seen()).toContain("Each week Ozzie reads your church's B1 Church");
+    await app.press("Next"); await app.press("Next"); await app.press("Get started");
     expect(dom.seen()).toContain("Connect B1 Church");
     expect(dom.seen()).toContain("Ozzie reads your church's B1 Church account from api.churchapps.org.");
     await app.type("fr-system-address", "cedarhollow.b1.church");
@@ -160,10 +167,10 @@ describe("a fresh Mac that hasn't chosen what its church uses (round 5)", () => 
     const app = await launch();
     await app.waitFor("What does your church use?");
     await app.press("Planning Center");
-    await app.waitFor("Connect Planning Center");
+    await app.waitFor("Ozzie helps you get ready for Sunday");
     await app.press("Use a different system");
     await app.waitFor("What does your church use?");
-    expect(dom.seen()).not.toContain("Connect Planning Center");
+    expect(dom.seen()).not.toContain("Ozzie helps you get ready for Sunday");
     expect(dom.seen()).toContain("No church system connected yet");
   }, 60_000);
 
@@ -211,7 +218,9 @@ describe("a church that uses only Genesis (round 5)", () => {
     const app = await launch();
     await app.waitFor("What does your church use?");
     await app.press("Genesis");
+    // Genesis keeps its own path: straight to its connect step, never the three first screens (issue 64).
     expect(dom.seen()).toContain("Connect Genesis");
+    expect(dom.seen()).not.toMatch(/\d of 3: |Ozzie helps you get ready for Sunday|What happens next/u);
     expect(dom.seen()).toContain("tick Read for Groups, Events and Forms only");
     await app.press("Paste my key");
     expect(native.calls.filter(([c]) => c === "church_system_connect").map(([, a]) => a)).toEqual([{ system: "genesis", address: null, how: "paste" }]);
@@ -220,9 +229,15 @@ describe("a church that uses only Genesis (round 5)", () => {
     await app.waitFor("3 events in the next four weeks, 2 forms, 3 groups.");
     expect(dom.seen()).toContain("Genesis doesn't share volunteer schedules, so Ozzie can't check whether a service is covered.");
     expect(dom.seen()).not.toContain("Planning Center not connected");
-    await app.press("Next: choose how Ozzie uses AI");
+    // On Genesis alone nothing uses AI: first run goes straight on, never to the AI screen (owner, 2026-12-01).
+    expect(dom.seen()).not.toContain("Next: choose how Ozzie uses AI");
+    await app.press("Open Services");
+    expect(dom.seen()).not.toContain("Ozzie can do more with AI");
     await app.go("Today");
     await app.waitFor("From Genesis: 3 events in the next four weeks, 2 forms, 3 groups.");
+    // Nor anywhere after: no Finish setting up item, no AI line in the sidebar.
+    expect(dom.seen()).not.toContain("Choose how Ozzie uses AI");
+    expect(dom.seen()).not.toMatch(/\bAI: /u);
     expect(dom.seen()).not.toMatch(/Nothing on [^.]* needs a decision|hasn't been checked yet/u);
     expect(dom.seen()).toContain("Genesis: Cedar Hollow Fellowship");
     // Review of e9cbd97d, H1: a connected Genesis church is never asked to connect, and its own reads are what runs.
@@ -276,6 +291,9 @@ describe("a church that uses only Genesis (round 5)", () => {
     expect(native.calls.filter(([c, a]) => c === "ledger_admit" && (a as { kind?: string }).kind === "check")).toHaveLength(1);
     await app.go("Settings");
     expect(dom.seen()).toContain("Connected to Cedar Hollow Fellowship in Genesis.");
+    // AI help says only that nothing uses AI: no cards, no way to choose (owner, 2026-12-01).
+    expect(dom.seen()).toContain("For a church on Genesis, nothing in Ozzie uses AI yet, so there's nothing to set up.");
+    expect(dom.seen()).not.toMatch(/Ozzie can do more with AI|With AI you can also|Choose how Ozzie uses AI|No AI for now/u);
     expect(dom.seen()).not.toContain("Also read Genesis");
     // What Ozzie runs and notices: the same sentence about jobs (M2).
     expect(dom.seen()).toContain("Keep services covered and the morning briefing work with Planning Center, B1 Church and Breeze. Genesis shares no volunteer schedules, so no job reads it.");
@@ -352,11 +370,34 @@ describe("a church that uses only Genesis (round 5)", () => {
   }, 60_000);
 });
 
+describe("choosing AI from the example church isn't being set up (issue 64 re-review, M2)", () => {
+  for (const [system, words] of [["Planning Center", "Each week Ozzie reads your church's Planning Center"], ["B1 Church", "Each week Ozzie reads your church's B1 Church"]] as const) {
+    it(`the example, No AI for now, then Set up my church: ${system} still opens on the three first screens`, async () => {
+      const app = await launch();
+      await app.waitFor("What does your church use?");
+      await app.press("See an example church first");
+      await app.waitFor("Example church, not real.");
+      // The AI line in the sidebar, as anyone looking at the example can press it.
+      await app.press("Change");
+      await app.waitFor("Ozzie can do more with AI");
+      await app.press("No AI for now");
+      expect(JSON.parse(storage.getItem("ozzie.setup.v2")!)).toMatchObject({ aiOffered: true, aiAnswer: "none", resultSeen: false });
+      await app.press("Set up my church");
+      await app.waitFor("What does your church use?");
+      await app.press(system);
+      await app.waitFor(words);
+      expect(dom.seen()).toContain("1 of 3: Ozzie helps you get ready for Sunday");
+    }, 90_000);
+  }
+});
+
 describe("each system's fictional example church", () => {
   it("B1 Church's connect screen offers its own example, said as fictional, in B1 Church's words", async () => {
     const app = await launch();
     await app.waitFor("What does your church use?");
     await app.press("B1 Church");
+    // Offered on the last of the three first screens (issue 64), and on the connect step after it.
+    await app.press("Next"); await app.press("Next");
     await app.press("See an example church first");
     await app.waitFor("Fictional example data");
     const t = dom.seen();
@@ -376,6 +417,34 @@ describe("a Mac set up on B1 Church, opened again", () => {
       : { system, church_id: "juniperstreet", church_name: "Juniper Street Church", address: "juniperstreet", service_id: "88120031", service_day: "2026-11-22",
         service_name: null, zone: null, result_seen: true },
   }));
+
+  it("updating from 0.13 (no resultSeen kept): a connected B1 Mac keeps that a result was seen, and after its church goes, no three first screens (issue 64, L12)", async () => {
+    // 0.13's own shape, from a Mac whose AI screen was never offered (so nothing is read into the old aiOffered).
+    kept.set("ozzie.setup.v2", JSON.stringify({ aiOffered: false, exampleSeen: false, lastAttempt: null, aiAnswer: null }));
+    seed("b1");
+    const app = await launch();
+    await app.waitFor("B1 Church: Cedar Hollow Fellowship");
+    expect(JSON.parse(storage.getItem("ozzie.setup.v2")!)).toMatchObject({ resultSeen: true });
+    for (const title of ["Ozzie helps you get ready for Sunday", "What happens next"]) expect(dom.seen()).not.toContain(title);
+    // The church let go (a Disconnect), then Ozzie opened again: its connect step, never the three first screens.
+    await unmount?.(); unmount = null;
+    vi.resetModules();
+    kept.set("ozzie.church-system.v1", JSON.stringify({ main: "b1", genesis: null, connection: null }));
+    const again = await launch();
+    await again.waitFor("Connect B1 Church");
+    expect(dom.seen()).not.toContain("Ozzie helps you get ready for Sunday");
+  }, 90_000);
+
+  it("updating from 0.13 with a Planning Center church kept in Settings: no three first screens, and no result claimed (issue 64, L12)", async () => {
+    kept.set("ozzie.setup.v2", JSON.stringify({ aiOffered: false, exampleSeen: false, lastAttempt: null, aiAnswer: null }));
+    kept.set("ozzie.settings.v1", JSON.stringify({ clientId: "", organization: "1001", serviceTypeId: "8001", planId: "9001" }));
+    native.pcStatus = { state: "disconnected", organization: "", checked_at_ms: null, source: "", problem: null };
+    const app = await launch();
+    await app.waitFor("allow Ozzie to read your Planning Center");
+    expect(dom.seen()).not.toMatch(/Ozzie helps you get ready for Sunday|What does your church use\?/u);
+    // Nothing was seen here, so nothing is kept as seen: the church kept in Settings is what says it was set up.
+    expect(JSON.parse(storage.getItem("ozzie.setup.v2") ?? "{}")).not.toMatchObject({ resultSeen: true });
+  }, 90_000);
 
   it("reads the service once on opening and every page speaks B1 Church's name", async () => {
     seed("b1");
@@ -432,7 +501,10 @@ describe("a Mac set up on B1 Church, opened again", () => {
     kept.set("ozzie.settings.v1", JSON.stringify({ clientId: "", organization: "1001", serviceTypeId: "8001", planId: "9001" }));
     native.pcStatus = { state: "disconnected", organization: "", checked_at_ms: null, source: "", problem: null };
     const app = await launch();
+    // A Planning Center church is still kept in Settings: this Mac was set up before, so Breeze opens at its connect step
+    // (S0b), never the three first screens (issue 64, third review M3).
     await app.waitFor("Connect Breeze");
+    expect(dom.seen()).not.toContain("Ozzie helps you get ready for Sunday");
     await app.press("Use a different system");
     await app.waitFor("What does your church use?");
     expect(dom.seen()).toContain("No church system connected yet");
@@ -454,7 +526,10 @@ describe("a Mac set up on B1 Church, opened again", () => {
     expect(JSON.parse(storage.getItem("ozzie.church-system.v1")!)).toMatchObject({ main: null, choosing: true });
     // Choosing a system ends it.
     await again.press("B1 Church");
+    // This Mac keeps a saved Planning Center check: a first result was seen here, so no three first screens (issue 64).
     expect(dom.seen()).toContain("Connect B1 Church");
+    expect(dom.seen()).not.toContain("Ozzie helps you get ready for Sunday");
+    expect(JSON.parse(storage.getItem("ozzie.setup.v2")!)).toMatchObject({ resultSeen: true });
     const chosen = JSON.parse(storage.getItem("ozzie.church-system.v1")!) as Record<string, unknown>;
     expect(chosen.main).toBe("b1");
     expect(chosen).not.toHaveProperty("choosing");
@@ -572,6 +647,19 @@ describe("a Mac set up on B1 Church, opened again", () => {
     expect(dom.seen()).toContain("Moved on to Sunday, November 29 at 10:30 AM · Sunday Worship because Sunday, November 22 has passed.");
     const saved = JSON.parse(storage.getItem("ozzie.church-system.v1")!) as { connection: { service_id: string } };
     expect(saved.connection.service_id).toBe("88121030");
+  }, 60_000);
+
+  it("with Genesis read beside B1 Church, AI is offered as for B1 Church: Genesis alone is what has none (owner, 2026-12-01)", async () => {
+    kept.set("ozzie.church-system.v1", JSON.stringify({ main: "b1", connection: { system: "b1", church_id: "CHU0000cedar", church_name: "Cedar Hollow Fellowship",
+      address: "cedarhollow", service_id: "PLA0000nov29", service_day: "2026-11-29", service_name: "Nov 29, 2026", zone: "America/Chicago", result_seen: true },
+      genesis: { system: "genesis", church_id: "CHU0000cedar", church_name: "Cedar Hollow Fellowship", zone: "America/Chicago", result_seen: true } }));
+    native.capture = JSON.stringify(fictionalGenesis());
+    const app = await launch();
+    await app.go("Settings");
+    await app.waitFor("With AI you can also:");
+    expect(dom.seen()).toContain("Everything else in Ozzie works without AI. With AI you can also:");
+    expect(dom.seen()).toContain("Ask in your own words: “Who could cover Greeter this Sunday?” or “Who hasn't answered yet?”");
+    expect(dom.seen()).not.toContain("For a church on Genesis, nothing in Ozzie uses AI yet");
   }, 60_000);
 
   it("the Monday after its Sunday, with the watched plan still listed, Ozzie moves on to the next one (review H1)", async () => {

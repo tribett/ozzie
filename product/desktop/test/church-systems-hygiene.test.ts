@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(() => new Promise(() => {})) }));
 import { letChurchGo, letGoAgain, letGoStore, SystemWordsContext, systemWords, type ChurchSystemState } from "../src/church-system.js";
 import { listedToday, soonest } from "../src/system-setup.js";
-import { reportFor, setupRows, type CheckFacts, type SetupKnown } from "../src/check-setup.js";
+import { FIX_LABEL, reportFor, setupRows, type CheckFacts, type SetupKnown } from "../src/check-setup.js";
 import { FinishSettingUp, type FinishFacts } from "../src/finish-list.js";
 import type { ConnectionStatus } from "../src/connection.js";
 
@@ -90,6 +90,22 @@ describe("Check my setup for a church on B1 Church", () => {
     const rows = setupRows(facts, genesis, { zone: "America/Chicago" });
     expect(rows[0]).toMatchObject({ label: "Genesis", verdict: "Connected to Cedar Hollow Fellowship" });
     expect(rows.find(r => r.id === "service")).toMatchObject({ ok: true, fix: null, verdict: "None: Genesis doesn't share volunteer schedules, so there's no service to watch" });
+    // Nothing on Genesis alone uses AI (owner, 2026-12-01): the row is fine and offers no way to choose. With nothing held it
+    // says so; with something held it says what that is, never "nothing to set up", and a plan keeps See my plan (review H1).
+    const GENESIS = "For a church on Genesis, nothing in Ozzie uses AI yet, so there's nothing to set up.";
+    const aiRow = (ai: SetupKnown["ai"]) => setupRows(facts, { ...genesis, ai }, { zone: "America/Chicago" }).find(r => r.id === "ai");
+    const PLAN = { plan: "personal", allowance_steps: 1500, used_steps: 375, period_ends: "2026-12-18T00:00:00Z", warning: null, checked_at_ms: 0, offline: false, answers_left: 300 };
+    for (const ai of [null, { configured: false, route: "none", label: "x", setup: "no-route" }] as const) expect(aiRow(ai)).toMatchObject({ ok: true, fix: null, verdict: GENESIS });
+    expect(aiRow({ configured: true, route: "own", label: "x", setup: "no-key" })).toMatchObject({ ok: true, fix: null, verdict: "The AI company has no key saved on this Mac" });
+    expect(aiRow({ configured: true, route: "managed", label: "x", setup: "ready", managed: "connected", account: PLAN })).toMatchObject({ ok: true, fix: "see-plan" });
+    expect(aiRow({ configured: false, route: "none", label: "x", setup: "no-route", managed: "connected", account: PLAN }))
+      .toMatchObject({ ok: true, fix: "see-plan", verdict: "No AI (everything else works)" });
+    expect(aiRow({ configured: false, route: "managed", label: "x", setup: "reconnect", managed: "reconnect", account: null }))
+      .toMatchObject({ ok: true, fix: "reconnect-ai", verdict: "Ozzie's AI needs you to connect again" });
+    expect(FIX_LABEL["reconnect-ai"]).toBe("Connect again");
+    // Beside another system, Genesis is only read: the AI row is that system's, with its way to change it.
+    expect(setupRows(facts, { ...genesis, ai: { configured: false, route: "none", label: "x", setup: "no-route" }, system: { ...genesis.system!, name: "B1 Church", id: "b1" } }, { zone: "America/Chicago" }).find(r => r.id === "ai"))
+      .toMatchObject({ verdict: "No AI (everything else works)", fix: "change-ai" });
     const report = reportFor(facts, genesis, rows, Date.parse("2026-11-20T15:00:00Z"));
     expect(report).toContain("church-system: genesis\n");
     expect(report).not.toContain("Cedar Hollow");

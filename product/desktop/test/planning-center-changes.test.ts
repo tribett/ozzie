@@ -33,8 +33,8 @@ import { mayTryUndoAgain } from "../src/planning-center-changes.js";
 import { SundayPage } from "../src/sunday-page.js";
 import { ConnectionPage } from "../src/connection-page.js";
 import { ActivityPage } from "../src/activity-page.js";
-import { FIRST_RUN, FirstScreen, PromisesSheet } from "../src/first-run-screens.js";
-import { firstScreenPromises, promise } from "../src/promises.js";
+import { FIRST_RUN, IntroScreen, PromisesSheet } from "../src/first-run-screens.js";
+import { introPromises, promise } from "../src/promises.js";
 import { CONNECTION_WORDING } from "../src/connection-page.js";
 import { QuitQuestion, quitWords, useQuitGuard, type ChecksState } from "../src/quit-question.js";
 import { HELP, neverElsewhere } from "../src/harness-words.js";
@@ -720,9 +720,10 @@ describe("with changes off, every page is the same as without the feature's slot
     expect(text(renderToStaticMarkup(React.createElement(ChangeHistory, { records: [record()], names: {} })))).toContain("You added a person to Greeter on Sunday, Nov 29");
   });
   it("first run, before any church exists: the build's form B promises, and every read a change makes listed first", () => {
-    // The first screen and the promises sheet follow the build (onboarding spec §0.2): form B, true with the switch off.
-    const first = text(renderToStaticMarkup(React.createElement(FirstScreen, { onConnect: () => undefined, onExample: () => undefined, onPromises: () => undefined })));
-    for (const line of firstScreenPromises()) expect(first).toContain(line);
+    // The first screens and the promises sheet follow the build (onboarding spec §0.2): form B, true with the switch off.
+    const first = text(renderToStaticMarkup(React.createElement(IntroScreen, { at: 1, onAt: () => undefined, onStart: () => undefined, onExample: () => undefined, onPromises: () => undefined })));
+    for (const line of introPromises()) expect(first).toContain(line);
+    expect(first).toContain("It reads Planning Center. It changes nothing there, except one change you turn on and confirm.");
     expect(first).not.toMatch(/only reads|never changes anything|Reads only/u);
     const sheet = text(renderToStaticMarkup(React.createElement(PromisesSheet, { onClose: () => undefined })));
     expect(sheet).toContain("If you turn on adding people, adding someone to a kids team also reads that person's check status and end date.");

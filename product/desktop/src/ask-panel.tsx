@@ -257,7 +257,7 @@ export function AskCard({ turn, page, onOpen, plans, headRef }: {
 }
 
 /**
- * No AI works, in the panel and in a turn: one sentence and one step on, to "How should Ozzie use AI?" over the page
+ * No AI works, in the panel and in a turn: one sentence and one step on, to "Ozzie can do more with AI" over the page
  * (walk-through, 2026-11-18: "Set one up under Settings" was a dead end).
  */
 function NeedsModel() {

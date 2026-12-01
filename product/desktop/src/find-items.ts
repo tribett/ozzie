@@ -305,7 +305,8 @@ export function findItems(input: FindInput): FindItem[] {
     items.push({ id: `do:${id}`, group: "actions", title, detail, other, target: { to: "do", action: id } });
   if (input.can.check) action("check", w.checkNow, null, ["check", "refresh", "reload", "update", "read again", "check now", "sync"]);
   if (input.can.ask) action("ask", "Ask Ozzie", null, ["ask", "question", "chat"]);
-  action("ai", "Choose how Ozzie uses AI", null, ["ai", "key", "api key", "model", "claude", "openai", "ollama", "settings"]);
+  // A church on Genesis alone: nothing uses AI, so nothing to choose (owner, 2026-12-01).
+  if (w.system !== "genesis") action("ai", "Choose how Ozzie uses AI", null, ["ai", "key", "api key", "model", "claude", "openai", "ollama", "settings"]);
   action("bigger", "Make text bigger", "⌘+", ["text size", "bigger text", "larger", "zoom", "font", "read"]);
   action("smaller", "Make text smaller", "⌘−", ["text size", "smaller text", "zoom", "font"]);
   if (input.can.ask) action("how", "See how Ozzie works", "What Ozzie can do, answered on this Mac", ["help", "what can you do", "how", "explain", "see how this works"]);

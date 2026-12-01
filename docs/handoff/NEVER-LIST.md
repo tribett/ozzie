@@ -8,7 +8,8 @@ switch them off.
 
 1. Send a message to a church member. It drafts. A person sends, from their
    own email/phone/accounts. ("Send" to members does not exist in v1.)
-2. Write, outline, or prepare a sermon, devotional, or pastoral teaching.
+2. Write, outline, or prepare a sermon, devotional, or pastoral teaching, or
+   write scripture.
    No sermon surface exists. (Sharing material a pastor/leader chose is
    logistics; creating the material is not.)
 3. Simulate pastoral care, counseling, prayer, or presence. It never speaks

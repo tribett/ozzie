@@ -1,18 +1,15 @@
-// First run's screens up to the connection (onboarding spec §2: S1, S1b, S2, S3, S4's banner and the Planning Center
-// failures). Each screen is one calm decision: a title, a few plain lines, one primary button. They only draw; the shell
+// First run's screens up to the connection (onboarding spec §2: S1's three screens, S1b, S2, S3, S4's banner and the
+// Planning Center failures). Each screen is one calm decision: a title, a few plain lines, one primary button. They only draw; the shell
 // (setup-flow.tsx) decides which one shows from facts (first-run-state.ts) and does the work. Promise sentences come from
 // promises.ts only.
 import { useEffect, useRef, type ReactNode } from "react";
 import { Icon } from "./icons.js";
 import { useModal } from "./modal.js";
-import { allPromises, firstScreenPromises, promise } from "./promises.js";
+import { allPromises, introPromises, promise } from "./promises.js";
 import type { Failure } from "./first-run-state.js";
 import "./first-run.css";
 
 export const FIRST_RUN = {
-  /** Before connecting, Ozzie can't know which day the church meets, so nothing here says Sunday (walk-through, 2026-11-18). */
-  title: "Ozzie reads your church's Planning Center and tells you what needs you before your next service.",
-  connect: "Connect Planning Center",
   example: "See an example church first",
   allPromises: "Read all of Ozzie's promises",
   chooseAgain: "Use a different system",
@@ -112,23 +109,81 @@ export function Sheet({ title, onClose, children, labelId }: { title: string; on
 const Checks = ({ lines }: { lines: readonly string[] }) =>
   <ul className="fr-checks">{lines.map(line => <li key={line}><Icon name="check" small /><span>{line}</span></li>)}</ul>;
 
-/** S1: one sentence, three promises, one button, and a quiet way to look first. */
-export function FirstScreen({ onConnect, onExample, onPromises, onChooseAgain }: {
-  onConnect: () => void; onExample: () => void; onPromises: () => void;
-  /** Back to "What does your church use?", for someone who chose Planning Center by mistake; absent where there is no choice to go back to. */
+/**
+ * S1, three screens before anything is set up (owner decisions 2026-12-01, issue 64; the owner's own words): what Ozzie
+ * is for, what it does and never does, and what happens next. A church on B1 Church or Breeze sees them too, in that
+ * system's words. The promise lines come from promises.ts.
+ */
+export type IntroSystem = "planning-center" | "b1" | "breeze";
+const SYSTEM_NAME: Record<IntroSystem, string> = { "planning-center": "Planning Center", b1: "B1 Church", breeze: "Breeze" };
+export const INTRO = {
+  titles: ["Ozzie helps you get ready for Sunday", "What Ozzie does, and never does", "What happens next"],
+  /** Breeze has no blockout dates and ties kids rules to roles, so its sentence says what is true there. */
+  body: {
+    "planning-center": "Each week Ozzie reads your church's Planning Center and tells you what needs you before your next service: a role still open, someone who said no, a kids team short of people, a volunteer who's away that week.",
+    b1: "Each week Ozzie reads your church's B1 Church and tells you what needs you before your next service: a role still open, someone who said no, a kids team short of people, a volunteer who's away that week.",
+    breeze: "Each week Ozzie reads your church's Breeze and tells you what needs you before your next service: a role still open, someone who said no, a kids role short of people.",
+  } satisfies Record<IntroSystem, string>,
+  people: "People decide and people go.",
+  /** The third screen's steps, in the order first run goes: the AI screen comes after the first result (told to the owner, 2026-12-01). */
+  firstStep: {
+    "planning-center": "Sign in to Planning Center in your browser, then come back here.",
+    b1: "Sign in to B1 Church: paste your church's key here.",
+    breeze: "Connect Breeze: paste your church's key here.",
+  } satisfies Record<IntroSystem, string>,
+  laterSteps: ["See your next service: who's confirmed and what's still open.", "Choose whether Ozzie uses AI. It works without it."],
+  takes: "It takes a few minutes.",
+  /** The step indicator, in words: "Step 1 of 3" is the browser step's own counter, which comes next. */
+  of: (n: number) => `${n} of 3`,
+  next: "Next",
+  back: "Back",
+  start: "Get started",
+} as const;
+export type IntroAt = 0 | 1 | 2;
+/**
+ * The third screen's steps for a system. `aiAnswered`: the AI screen was already offered (e.g. AI chosen from the example
+ * church), so first run won't show it after the first result and the AI step is left off (integration review L1).
+ */
+export const introSteps = (system: IntroSystem, aiAnswered = false): string[] =>
+  [INTRO.firstStep[system], ...(aiAnswered ? INTRO.laterSteps.slice(0, 1) : INTRO.laterSteps)];
+
+/** Three short bars, the screens so far filled in; drawn only (the words say where you are). */
+function IntroBars({ at }: { at: IntroAt }) {
+  return <span className="fr-bars" aria-hidden="true">{INTRO.titles.map((_, i) => <span key={i} className={i <= at ? "is-done" : undefined} />)}</span>;
+}
+
+/**
+ * S1's three screens, one at a time, with Next and Back. Focus goes to each screen's title, with its place said there
+ * ("2 of 3: …"). The last screen's Get started goes on to connecting. "Read all of Ozzie's promises" is Planning Center's
+ * (its sheet lists Planning Center's reads); B1 Church and Breeze say theirs on their own connect screen.
+ */
+export function IntroScreen({ at, onAt, onStart, onExample, onPromises, onChooseAgain, system = "planning-center", aiAnswered = false }: {
+  at: IntroAt; onAt: (at: IntroAt) => void; onStart: () => void; onExample: () => void;
+  /** The AI screen was already offered, so step 3 leaves the AI step off (`introSteps`). */
+  aiAnswered?: boolean;
+  onPromises?: (() => void) | undefined;
+  /** Back to "What does your church use?", for someone who chose a system by mistake; absent where there is no choice to go back to. */
   onChooseAgain?: (() => void) | undefined;
+  system?: IntroSystem;
 }) {
-  const title = useTitleFocus<HTMLHeadingElement>("first");
-  return <section className="fr" aria-labelledby="fr-title">
-    <h1 id="fr-title" className="fr-title" tabIndex={-1} ref={title}>{FIRST_RUN.title}</h1>
-    <Checks lines={firstScreenPromises()} />
+  const title = useTitleFocus<HTMLHeadingElement>(`intro-${at}`);
+  const step = INTRO.of(at + 1);
+  const lines = introPromises(undefined, system === "planning-center" ? undefined : SYSTEM_NAME[system]);
+  return <section key={at} className="fr fr-intro" aria-labelledby="fr-title">
+    <p className="eyebrow fr-intro-step" aria-hidden="true"><IntroBars at={at} />{step}</p>
+    <h1 id="fr-title" className="fr-title fr-title-step" tabIndex={-1} ref={title}><span className="sr-only">{step}: </span>{INTRO.titles[at]}</h1>
+    {at === 0 && <p className="fr-lede">{INTRO.body[system]}</p>}
+    {at === 1 && <><Checks lines={lines} /><p className="fr-lede">{INTRO.people}</p></>}
+    {at === 2 && <><ol className="fr-steps fr-next-steps">{introSteps(system, aiAnswered).map(s => <li key={s}>{s}</li>)}</ol><p className="fr-note">{INTRO.takes}</p></>}
     <div className="fr-actions">
-      <button type="button" className="btn btn-primary fr-primary" onClick={onConnect}>{FIRST_RUN.connect}</button>
-      <button type="button" className="fr-link" onClick={onExample}>{FIRST_RUN.example}</button>
-      <button type="button" className="fr-link" onClick={onPromises}>{FIRST_RUN.allPromises}</button>
-      {onChooseAgain && <button type="button" className="fr-link" onClick={onChooseAgain}>{FIRST_RUN.chooseAgain}</button>}
+      {at < 2
+        ? <button type="button" className="btn btn-primary fr-primary" onClick={() => onAt((at + 1) as IntroAt)}>{INTRO.next}</button>
+        : <button type="button" className="btn btn-primary fr-primary" onClick={onStart}>{INTRO.start}</button>}
+      {at > 0 && <button type="button" className="fr-link" onClick={() => onAt((at - 1) as IntroAt)}>{INTRO.back}</button>}
+      {at === 1 && onPromises && <button type="button" className="fr-link" onClick={onPromises}>{FIRST_RUN.allPromises}</button>}
+      {at === 2 && <button type="button" className="fr-link" onClick={onExample}>{FIRST_RUN.example}</button>}
+      {at === 0 && onChooseAgain && <button type="button" className="fr-link" onClick={onChooseAgain}>{FIRST_RUN.chooseAgain}</button>}
     </div>
-    <p className="fr-small">{FIRST_RUN.free}</p>
   </section>;
 }
 

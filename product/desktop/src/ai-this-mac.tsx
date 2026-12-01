@@ -26,32 +26,37 @@ let screensOpen = 0;
 export const thisMacShown = () => screensOpen > 0;
 
 /** Today's one line for a job of AI on this Mac that ended while none of its screens was open (review M-1). */
-function EndedLine({ text, ok, open, onOpen, onClose }: { text: string; ok: boolean; open: boolean; onOpen: () => void; onClose: () => void }) {
+function EndedLine({ text, ok, open, onOpen, onClose }: { text: string; ok: boolean; open: boolean; onOpen: (() => void) | null; onClose: () => void }) {
   return <section className="banner mac-ended" role="status">
     <Icon name={ok ? "check" : "info"} small />
     <div className="stack-tight">
       <p>{text}</p>
       <div className="ai-actions">
-        {open && <button type="button" className="btn btn-secondary btn-sm" onClick={onOpen}>{ENDED_AWAY.open}</button>}
+        {open && onOpen && <button type="button" className="btn btn-secondary btn-sm" onClick={onOpen}>{ENDED_AWAY.open}</button>}
         <button type="button" className="btn btn-quiet btn-sm" onClick={onClose}>{ENDED_AWAY.close}</button>
       </div>
     </div>
   </section>;
 }
-/** Today's one line for a download and set-up that ended while no AI on this Mac screen was open (review M-1). */
-export function MacEndedLine({ progress, onOpen, onClose }: { progress: ModelProgress; onOpen: () => void; onClose: () => void }) {
+/**
+ * Today's one line for a download and set-up that ended while no AI on this Mac screen was open (review M-1). `onOpen`
+ * null (a church on Genesis alone, where nothing opens the AI screens): only a line that is true without its button.
+ */
+export function MacEndedLine({ progress, onOpen, onClose }: { progress: ModelProgress; onOpen: (() => void) | null; onClose: () => void }) {
   if (progress.end === null) return null;
   const said = endedAwaySaid(progress.end, progress.check?.verdict ?? null, progress.model);
-  if (!said) return null;
+  if (!said || (!onOpen && !said.ok)) return null;
   return <EndedLine text={said.text} ok={said.ok} open={!said.ok} onOpen={onOpen} onClose={onClose} />;
 }
 /**
  * Today's one line for getting Ollama, ended while no AI on this Mac screen was open (2026-11-19): the install's own
  * ending words, and the way back to AI on this Mac, which shows the model offer once Ollama answers. A Stop says nothing.
  */
-export function OllamaEndedLine({ progress, onOpen, onClose }: { progress: OllamaProgress; onOpen: () => void; onClose: () => void }) {
+export function OllamaEndedLine({ progress, onOpen, onClose }: { progress: OllamaProgress; onOpen: (() => void) | null; onClose: () => void }) {
   if (progress.end === null || progress.end === "cancelled") return null;
   const said = ollamaEndSaid(progress.end);
+  // Without its button (Genesis alone) only "Ollama is installed and open." stays true: the others point to its screen.
+  if (!onOpen && said.tone !== "ok") return null;
   return <EndedLine text={said.text} ok={said.tone === "ok"} open onOpen={onOpen} onClose={onClose} />;
 }
 

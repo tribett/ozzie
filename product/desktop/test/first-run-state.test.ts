@@ -7,7 +7,7 @@ import type { ConnectionStatus } from "../src/connection.js";
 
 const status = (state: ConnectionStatus["state"], more: Partial<ConnectionStatus> = {}): ConnectionStatus =>
   ({ state, organization: state === "connected" || state === "stored-unchecked" ? "1001" : "", checked_at_ms: null, source: "", problem: null, ...more });
-const fresh: SetupMemory = { aiOffered: false, exampleSeen: false, lastAttempt: null, aiAnswer: null };
+const fresh: SetupMemory = { aiOffered: false, exampleSeen: false, lastAttempt: null, aiAnswer: null, resultSeen: false };
 const facts = (over: Partial<Parameters<typeof firstRunScreen>[0]> = {}) => ({ status: null as ConnectionStatus | null, watching: false, resultSeen: false, memory: fresh, ...over });
 
 describe("which first-run screen opens", () => {
@@ -96,13 +96,27 @@ describe("Planning Center outcomes, in fixed words (spec rows 1–13)", () => {
 });
 
 describe("what setup remembers on this Mac", () => {
-  it("only three facts, read defensively", () => {
+  it("only a few facts, read defensively", () => {
     expect(readSetupMemory(null)).toEqual(fresh);
-    expect(readSetupMemory('{"aiOffered":true,"lastAttempt":"denied","church":"Grace"}')).toEqual({ aiOffered: true, exampleSeen: false, lastAttempt: "denied", aiAnswer: null });
+    expect(readSetupMemory('{"aiOffered":true,"lastAttempt":"denied","resultSeen":false,"church":"Grace"}')).toEqual({ aiOffered: true, exampleSeen: false, lastAttempt: "denied", aiAnswer: null, resultSeen: false });
     expect(readSetupMemory('{"aiAnswer":"none"}').aiAnswer).toBe("none");
+    expect(readSetupMemory('{"resultSeen":true}').resultSeen).toBe(true);
+    expect(readSetupMemory('{"resultSeen":"yes"}').resultSeen).toBe(false);
     expect(readSetupMemory('{"aiAnswer":"sk-proj-x"}').aiAnswer).toBeNull();
     expect(readSetupMemory('{"lastAttempt":"whatever"}').lastAttempt).toBeNull();
     expect(readSetupMemory("not json")).toEqual(fresh);
+  });
+
+  it("a memory kept before 0.14 (no resultSeen) that offered the AI screen counts a first result as seen, once (issue 64, L11)", () => {
+    // Before 0.14 aiOffered was set mostly by first run after a first result (also by an AI choice elsewhere: accepted, L13).
+    expect(readSetupMemory('{"aiOffered":true,"exampleSeen":false,"lastAttempt":null,"aiAnswer":"none"}').resultSeen).toBe(true);
+    expect(readSetupMemory('{"aiOffered":false,"exampleSeen":true,"lastAttempt":null,"aiAnswer":null}').resultSeen).toBe(false);
+    // Once 0.14 has written the key, it alone says: choosing AI from the example no longer counts.
+    expect(readSetupMemory('{"aiOffered":true,"aiAnswer":"none","resultSeen":false}').resultSeen).toBe(false);
+    const kept = new Map<string, string>([["ozzie.setup.v2", '{"aiOffered":true,"exampleSeen":false,"lastAttempt":null,"aiAnswer":"none"}']]);
+    const memory = setupMemory({ getItem: k => kept.get(k) ?? null, setItem: (k, v) => { kept.set(k, v); } });
+    memory.set({ exampleSeen: true });
+    expect(JSON.parse(kept.get("ozzie.setup.v2")!)).toMatchObject({ aiOffered: true, resultSeen: true });
   });
 
   it("keeps nothing about the church", () => {
@@ -110,7 +124,7 @@ describe("what setup remembers on this Mac", () => {
     const store = setupMemory({ getItem: k => kept.get(k) ?? null, setItem: (k, v) => { kept.set(k, v); } });
     store.set({ lastAttempt: "expired" });
     store.set({ aiOffered: true });
-    expect(JSON.parse(kept.get("ozzie.setup.v2")!)).toEqual({ aiOffered: true, exampleSeen: false, lastAttempt: "expired", aiAnswer: null });
+    expect(JSON.parse(kept.get("ozzie.setup.v2")!)).toEqual({ aiOffered: true, exampleSeen: false, lastAttempt: "expired", aiAnswer: null, resultSeen: false });
   });
 
   it("the AI screen, once offered, is remembered as offered (mutation M12)", () => {
