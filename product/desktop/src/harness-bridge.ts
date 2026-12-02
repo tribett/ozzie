@@ -1083,9 +1083,11 @@ export async function askOzzie(harness: Harness, typed: string, options: {
     } };
   }
   if (outcome.status === "cancelled") return { state: "cancelled", text: askFailureText("cancelled") };
-  // AI on this Mac chose more facts than an answer holds for a decision question (measured 2026-11-18: a larger church's
-  // overview, 27 ids): Ozzie writes the answer itself from the overview the task read, and says so. Only then.
-  if (options.local && native === "too-many-facts" && outcome.code === "fidelity" && isDecisionQuestion(typed)) {
+  // The AI chose more facts than an answer holds for a decision question: Ozzie writes the answer itself from the
+  // overview the task read, and says so. Only then. First measured with AI on this Mac (2026-11-18: a larger church's
+  // overview, 27 ids); on every route since the first live model evaluation (2026-12-02), where Haiku 5.5 on
+  // ozzie.church did the same on the larger fictional church in 5 of 10 decision answers.
+  if (native === "too-many-facts" && outcome.code === "fidelity" && isDecisionQuestion(typed)) {
     const own = await overviewAnswer(harness, outcome, signal, harness.scope(result.task));
     if (signal.aborted) return { state: "cancelled", text: askFailureText("cancelled") };
     if (own) {

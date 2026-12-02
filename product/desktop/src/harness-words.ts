@@ -266,8 +266,8 @@ const heading = (d: DayWords) => alsoOnPage(d).replace(/, needing a decision:$/u
 export const addedHow = (d: DayWords) => `Ozzie added the items under “${heading(d)}” itself, from the same check; the AI didn't choose them, and background checks never reach it.`;
 export const ADDED_HOW = addedHow(SUNDAY_WORDS);
 /**
- * Under an answer Ozzie wrote itself because the AI's answer chose more facts than Ozzie checks in one answer (AI on this
- * Mac, a decision question; harness-bridge.ts `overviewAnswer`). The AI was asked, so never "without the AI". It covers
+ * Under an answer Ozzie wrote itself because the AI's answer chose more facts than Ozzie checks in one answer (any AI
+ * route since 2026-12-02, a decision question; harness-bridge.ts `overviewAnswer`). The AI was asked, so never "without the AI". It covers
  * the whole service even when the question named one person or team ("What still needs a decision about Riley?"), so it
  * says so (review L6).
  */

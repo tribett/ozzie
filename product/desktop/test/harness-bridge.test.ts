@@ -1056,7 +1056,7 @@ describe("a decision question says the Sunday page's count, on every route (live
   });
 });
 
-describe("AI on this Mac: an answer choosing more than 24 facts (native too-many-facts, measured 2026-11-18)", () => {
+describe("An answer choosing more than 24 facts (native too-many-facts; AI on this Mac 2026-11-18, every route 2026-12-02)", () => {
   const DECISION = "What still needs a decision this Sunday?";
   /** native agent_step: the overview first, then a final answer native refuses with `code` (or the answer the turn gives). */
   const native = (last: (request: AgentStepRequest) => Promise<AgentStepReply>, first: [string, Record<string, unknown>?] = ["sunday.overview"]) => {
@@ -1081,7 +1081,6 @@ describe("AI on this Mac: an answer choosing more than 24 facts (native too-many
     expect(VOCABULARY.answer.max_facts).toBe(24);
     expect(ASK_FAILURES.tooMany).toBe("The AI's answer listed more than 24 facts, more than Ozzie checks in one answer, so it isn't shown. Try asking about one role or one thing at a time, or ask “What can you do?”");
     expect(askFailureText("fidelity", "too-many-facts")).toBe(ASK_FAILURES.tooMany);
-    for (const local of [false, undefined]) expect(await ask(native(tooMany), DECISION, local)).toEqual({ state: "problem", code: "fidelity", text: ASK_FAILURES.tooMany });
     // Not a decision question: no answer is written for it.
     expect(await ask(native(tooMany), "Why is Greeter flagged?", true)).toEqual({ state: "problem", code: "fidelity", text: `${ASK_FAILURES.tooMany} ${ASK_FAILURES.fidelityHere}` });
     expect(await ask(native(tooMany), "Why is Greeter flagged?", false)).toEqual({ state: "problem", code: "fidelity", text: ASK_FAILURES.tooMany });
@@ -1089,6 +1088,27 @@ describe("AI on this Mac: an answer choosing more than 24 facts (native too-many
     expect(await ask(native(() => Promise.reject("invalid-answer")), DECISION, true)).toEqual({ state: "problem", code: "fidelity", text: `${ASK_FAILURES.fidelity} ${ASK_FAILURES.fidelityHere}` });
     // No overview was read: nothing to write it from.
     expect(await ask(native(tooMany, ["sunday.open_needs"]), DECISION, true)).toEqual({ state: "problem", code: "fidelity", text: `${ASK_FAILURES.tooMany} ${ASK_FAILURES.fidelityHere}` });
+  });
+
+  it("on every route (ozzie.church, an AI company's key), a decision question's answer is written by Ozzie the same way (2026-12-02)", async () => {
+    for (const local of [false, undefined]) {
+      const turn = await ask(native(tooMany), DECISION, local);
+      if (turn.state !== "answered") throw new Error(JSON.stringify(turn));
+      expect(turn.answer.composedHere).toBe(true);
+      expect(turn.answer.body.split("\n\n")[1]).toBe("On the Services page, needing a decision:");
+      // The AI-on-this-Mac line is never added off this Mac.
+      expect(JSON.stringify(turn)).not.toContain(ASK_FAILURES.fidelityHere);
+    }
+    // Recorded the same off this Mac: the AI's task refused (fidelity), then Ozzie's answer verified.
+    const ledger = fakeLedger();
+    const r = recorder(ledger.invoke);
+    await ask(native(tooMany), DECISION, false, r);
+    await r.idle();
+    expect(shape(ledger.log)).toEqual(["admit ask answer-from-what-was-read", "to running", "tool sunday.overview complete", "to failed fidelity",
+      "admit ask answer-from-what-was-read", "to running", "tool sunday.overview complete", "tool rooms.conflicts partial", "tool followups.unowned partial", "to verified"]);
+    // "What needs my attention for Sunday?" is a decision question too (the live evaluation's other miss).
+    const attention = await ask(native(tooMany), "What needs my attention for Sunday?", false);
+    expect(attention.state === "answered" && attention.answer.composedHere).toBe(true);
   });
 
   it("on AI on this Mac, Ozzie writes a decision question's answer itself from the overview, as an answer choosing only its summary reads, and says so", async () => {
