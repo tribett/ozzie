@@ -6,6 +6,7 @@ import {
 } from "./connection.js";
 import { adoptRules, loadRulesByChurch, moveRules, ofChurchInUse, onScreenCapture, rulesInUse, saveRulesByChurch } from "./church-in-use.js";
 import { SwitchWaiting } from "./planning-center-forms.js";
+import { holdAttempt, keptUnchecked, withHeldAttempt, type HeldAttempt } from "./kept-connection.js";
 import { CheckInsSunday, ChurchReadsRules, ChurchReadsToday } from "./church-reads-view.js";
 import "./hearth.css";
 import "./styles.css";
@@ -1174,7 +1175,33 @@ export function App() {
   // sign-in started after that has no confirmed church to keep.
   else if (!status || status.state === "disconnected" || (["failed", "expired", "cancelled"].includes(status.state) && !status.last_attempt)) confirmed.current = null;
   const backInUse = status?.state === "stored-unchecked" && Boolean(status.last_attempt) && inUse?.organization === confirmed.current?.organization;
-  const keptConnection = confirmed.current && confirmed.current.organization === org && (reconnecting || backInUse) ? confirmed.current : null;
+  // That church is back in use from its saved sign-in, not checked again yet, which native reads refuse: Ozzie checks it
+  // once, as "Check the connection" does, so the list of services and every other read work again, and Settings keep
+  // saying how the attempt ended through that check (kept-connection.ts, issue 72). Not after an attempt that ended on
+  // the Keychain (left to "Check the connection"); a check that couldn't run is tried once more (review of issue 72, L1, L2).
+  const keptCheck = !offPc && !fictional && org && keptUnchecked(status) === org ? status?.revision ?? 0 : null;
+  const keptChecked = useRef<number | null>(null);
+  const keptRetried = useRef<number | null>(null);
+  const [keptRetry, setKeptRetry] = useState(0);
+  // While that check runs, Settings keep showing the status it started from: it is Ozzie's own check, not a sign-in to
+  // cancel or a church being found (review of issue 72, M1).
+  const [keptFrom, setKeptFrom] = useState<ConnectionStatus | null>(null);
+  useEffect(() => {
+    if (keptCheck === null || keptChecked.current === keptCheck) return;
+    keptChecked.current = keptCheck;
+    setKeptFrom(status);
+    void connection.refresh(settings.clientId, settings.organization, true).then(found => { setStatus(found); setKeptFrom(null); }, () => {
+      setKeptFrom(null);
+      if (keptRetried.current === keptCheck) return;
+      keptRetried.current = keptCheck; keptChecked.current = null;
+      setTimeout(() => setKeptRetry(n => n + 1), 1000);
+    });
+  }, [keptCheck, keptRetry]);
+  const keptChecking = keptFrom !== null && status !== null && keptFrom.organization === status.organization
+    && (status.state === "checking" || (status.state === "stored-unchecked" && !status.last_attempt));
+  const keptConnection = confirmed.current && confirmed.current.organization === org && (reconnecting || backInUse || keptChecking) ? confirmed.current : null;
+  const attemptHeld = useRef<HeldAttempt | null>(null);
+  attemptHeld.current = holdAttempt(attemptHeld.current, status, page === "connection");
   const moreNeed = readMoreNeed({ status, readsOn: operationsReads.on, checked: Boolean(ofWatched), hidden: readMoreMemory.hidden() });
   const moreOffered = useRef(false);
   if (moreNeed) moreOffered.current = true;
@@ -1816,8 +1843,9 @@ export function App() {
   };
   // Which services Ozzie watches, with Watch another service: on Settings and at the end of the Services page, once a
   // first service is watched (first run chooses that one, as before).
+  // Its list of services is read once the connection is checked (issue 72).
   const pcWatch = !offPc && !fictional && org && configured ? <WatchedServices mainName={mainName} mainTypeId={settings.serviceTypeId} also={also}
-    connected={connected} zone={brief?.time_zone ?? null} pick={() => onboarding.pickService()} onAdd={addAlso} onRemove={removeAlso}
+    connected={connected && status?.state === "connected"} zone={brief?.time_zone ?? null} pick={() => onboarding.pickService()} onAdd={addAlso} onRemove={removeAlso}
     // Kept for the plan Settings watch when the list comes back (it may have moved on meanwhile), only while that is still
     // the same service and its name isn't known (review of polish 3, L3).
     onMainName={(name, typeId) => {
@@ -2027,6 +2055,10 @@ export function App() {
             // See my plan opens the account page; if the browser won't open, Settings opens at its AI help, which has it too.
             onSeePlan={() => { void onboarding.openHelpPage("ozzie-account").catch(() => { setChecking(false); setPage("connection"); setSettingsAt("ai-title"); }); }}
             onReconnectAi={() => openAiAt({ at: "ozzie", reconnect: true })}
+            // The AI row's own fixes (issue 71): S8's key sheet for that company (the companies when it isn't known); Ollama
+            // opened as S9's own button opens it, and AI on this Mac (S9) for LM Studio or when Ollama couldn't be opened.
+            onCheckKey={company => openAiAt(company ? { at: "key", provider: company } : { at: "companies" })}
+            onOpenLocal={() => { if (modelStatus?.local_app === "lm-studio") openAiAt({ at: "mac" }); else void onboarding.openLocal("ollama").catch(() => openAiAt({ at: "mac" })); }}
             onTurnOnStart={() => answerStart(true)} onPhone={() => { setChecking(false); setPage("connection"); }} onCheckAgain={readModel} zone={macZone()} />
         </div>}
         {!showSetup && !aiChoosing && !checking && !deciding && <>
@@ -2147,7 +2179,7 @@ export function App() {
           onDisconnectTried={() => setDisconnectTries(n => n + 1)}
           others={<OtherSystems state={sys.state} onSwitch={switchSystem} cards={openCards}
             genesis={onGenesis ? null : <GenesisAlsoRead also={sys.state.genesis} onAlso={genesis => sys.setState({ ...sys.state, genesis })} />} />}
-          openAt={settingsAt} onOpenAt={() => setSettingsAt(null)} status={status} kept={keptConnection} settings={settings} onSettings={setSettings} onStatus={setStatus}
+          openAt={settingsAt} onOpenAt={() => setSettingsAt(null)} status={keptChecking ? keptFrom : withHeldAttempt(status, attemptHeld.current)} kept={keptConnection} checkingKept={keptChecking} settings={settings} onSettings={setSettings} onStatus={setStatus}
           onPlanService={(planId, name) => { watchedDay.named(planId, name); setWatchVersion(v => v + 1); }} cards={openCards} onDiscardCards={discardCards}
           // On another system, Planning Center's saved checks kept from before a switch count too: they hold names (release review L2).
           recordingCount={onSystem ? sys.savedChecks.length + recordings.length : recordings.length} onModel={setModelReady} onAiAnswer={how => setupMemo.set({ aiOffered: true, aiAnswer: how })} prefs={automatic.prefs}

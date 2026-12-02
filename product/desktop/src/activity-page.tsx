@@ -215,7 +215,8 @@ export function ActivityPage({ capture, notGranted = false, tasks, procedures = 
   return <div className="col">
     <p className="eyebrow">What happened</p>
     <h1 className="h1">What Ozzie did</h1>
-    <p className="lede">{changes?.lede ?? <>{system ? systemPromise("reads", system.name) : w.unchosen ? w.say(promise("reads")) : promise("reads")} {system ? promise("sends", "A") : promise("sends")}</>}</p>
+    {/* No system chosen yet: every system Ozzie reads, and the one change only in Planning Center (review of issue 70, L9). */}
+    <p className="lede">{changes?.lede ?? <>{system ? systemPromise("reads", system.name) : w.unchosen ? promise("systemsRead") : promise("reads")} {system ? promise("sends", "A") : promise("sends")}</>}</p>
     {!system && changes?.section}
     <section className="stack" aria-labelledby="recent-title">
       <h2 id="recent-title" className="h3">Recent work</h2>

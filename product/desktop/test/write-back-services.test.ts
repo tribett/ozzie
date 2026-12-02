@@ -274,7 +274,7 @@ describe("B1 Church, Breeze and Genesis: no switch, no button, no change line, a
     expect(t).not.toContain(promise("reads"));
     const app = source("product/desktop/src/App.tsx");
     expect(app).toContain("promise(\"readsShort\", offPc ? \"A\" : BUILD_FORM)");
-    expect(source("product/desktop/src/proactive-page.tsx")).toContain("promise(\"connectAnd\", w.system === \"planning-center\" ? BUILD_FORM : \"A\")");
+    expect(source("product/desktop/src/proactive-page.tsx")).toContain("w.system === \"planning-center\" ? promise(\"readsShort\") : promise(\"connectAnd\", \"A\")");
   });
 
   it("native code's own refusal there is said plainly, and the switch can't be turned on", () => {

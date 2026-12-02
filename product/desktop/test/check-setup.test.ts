@@ -13,6 +13,8 @@ import { parseSetupCheck, type SetupCheck } from "../src/onboarding-bridge.js";
 import { DayProvider, dayWords } from "../src/day-words.js";
 import type { ConnectionStatus } from "../src/connection.js";
 import type { ModelStatus } from "../src/model.js";
+import { statusHoldsAi } from "../src/ai-ozzie.js";
+import { CHOICE } from "../src/ai-words.js";
 
 const dom = installFakeDom();
 const ZONE = "America/Chicago";
@@ -185,6 +187,64 @@ describe("the page", () => {
     expect(dom.button("Change")).toBeNull();
     expect(dom.button("See my plan")).toBeNull();
     await m.unmount();
+  });
+
+  it("Check the key and Open Ollama do what they say, never Change (issue 71)", async () => {
+    let m = await mount({ setup_check: nativeCheck({ ai: "no-key", ai_provider: "anthropic" }), notification_permission: "allowed" }, KNOWN, undefined,
+      { onCheckKey: (company: string | null) => m.pressed.push(`key:${company}`) });
+    expect(dom.seen()).toContain("Anthropic has no key saved on this Mac");
+    await m.press("Check the key");
+    expect(m.pressed).toEqual(["key:anthropic"]);
+    await m.unmount();
+    // The company is the page's own when native's check can't say.
+    m = await mount({ notification_permission: "allowed" }, { ...KNOWN, ai: { ...ready, setup: "no-key" }, aiCompany: "gemini" }, undefined,
+      { onCheckKey: (company: string | null) => m.pressed.push(`key:${company}`) });
+    await m.press("Check the key");
+    expect(m.pressed).toEqual(["key:gemini"]);
+    await m.unmount();
+    // Neither says which company: App then opens the list of companies (review of issue 71, L8).
+    m = await mount({ notification_permission: "allowed" }, { ...KNOWN, ai: { ...ready, setup: "no-key" }, aiCompany: null }, undefined,
+      { onCheckKey: (company: string | null) => m.pressed.push(`key:${company}`) });
+    await m.press("Check the key");
+    expect(m.pressed).toEqual(["key:null"]);
+    await m.unmount();
+    m = await mount({ setup_check: nativeCheck({ ai: "ready", ai_route: "local", ai_provider: null }), notification_permission: "allowed" },
+      { ...KNOWN, ai: { configured: true, route: "local", label: "llama3.2", setup: "ready" }, aiCompany: null, aiNotAnswering: true }, undefined,
+      { onOpenLocal: () => m.pressed.push("ollama") });
+    expect(dom.seen()).toContain("AI on this Mac isn't answering");
+    await m.press("Open Ollama");
+    expect(m.pressed).toEqual(["ollama"]);
+    expect(dom.button("Change")).toBeNull();
+    await m.unmount();
+  });
+
+  it("on Genesis alone, the AI row holds what Settings' AI help holds: AI on this Mac alone gives the Genesis sentence (issue 71)", () => {
+    const genesis = (ai: ModelStatus): SetupKnown => ({ connection: null, watched: null, ai, system: { name: "Genesis", church: null, connected: true, id: "genesis" } });
+    const aiRow = (ai: ModelStatus) => said(row(setupRows({ check: null, notices: "allowed", startOn: true }, genesis(ai), { zone: ZONE }), "ai"));
+    const PLAN = { plan: "personal", allowance_steps: 1500, used_steps: 375, period_ends: "2026-12-18T00:00:00Z", warning: null, checked_at_ms: 0, offline: false };
+    const NO_PLAN = { ...PLAN, plan: "none", allowance_steps: 0 };
+    // AI on this Mac, whatever its state, and Ozzie's AI chosen with no connection and no plan: nothing to manage.
+    for (const ai of [
+      { configured: true, route: "local", label: "llama3.2", setup: "ready" },
+      { configured: false, route: "local", label: "llama3.2", setup: "not-checked" },
+      { configured: false, route: "local", label: "gpt-oss:120b-cloud", setup: "not-on-this-mac" },
+      { configured: false, route: "managed", label: "x", setup: "not-connected", managed: "not-connected", account: null },
+      { configured: false, route: "managed", label: "x", setup: "not-connected", managed: "not-connected", account: NO_PLAN },
+      { configured: false, route: "none", label: "x", setup: "no-route" },
+    ] satisfies ModelStatus[]) {
+      expect(aiRow(ai), `${ai.route} ${ai.setup}`).toEqual([CHOICE.genesis, null]);
+      expect(statusHoldsAi(ai), `${ai.route} ${ai.setup}`).toBe(false);
+    }
+    // Held: a company's key, Ozzie's AI connected or to connect again, a plan (also while AI on this Mac is chosen).
+    for (const [ai, shown] of [
+      [{ configured: true, route: "own", label: "OpenAI-compatible", setup: "ready", provider: "openai" }, ["Your own AI key · set up", null]],
+      [{ configured: true, route: "managed", label: "x", setup: "ready", managed: "connected", account: null }, ["Ozzie's AI · set up", null]],
+      [{ configured: false, route: "managed", label: "x", setup: "reconnect", managed: "reconnect", account: null }, ["Ozzie's AI needs you to connect again", "Connect again"]],
+      [{ configured: true, route: "local", label: "llama3.2", setup: "ready", managed: "not-connected", account: PLAN }, ["AI on this Mac · set up", "See my plan"]],
+    ] satisfies [ModelStatus, unknown[]][]) {
+      expect(statusHoldsAi(ai), `${ai.route} ${ai.setup}`).toBe(true);
+      expect(aiRow(ai), `${ai.route} ${ai.setup}`).toEqual(shown);
+    }
   });
 
   it("works without native's setup_check: rows from the page, notices and the Mac's own answers", async () => {

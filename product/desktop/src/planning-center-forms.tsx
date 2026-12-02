@@ -89,11 +89,14 @@ export function useConnectionControl(settings: Settings, onStatus: (s: Connectio
 export type ConnectionControl = ReturnType<typeof useConnectionControl>;
 
 /** Your own Planning Center registration: the two IDs and the return-address confirmation. */
-function OwnRegistration({ settings, onSettings, control, connected }: {
+function OwnRegistration({ settings, onSettings, control, connected, checkingKept = false }: {
   settings: Settings; onSettings: (s: Settings) => void; control: ConnectionControl; connected: boolean;
+  /** Ozzie's own check of the kept church is running (issue 72 review): busy, like ConnectForm's own buttons. */
+  checkingKept?: boolean;
 }) {
   const id = useId();
-  const { registered, setRegistered, working, pending, asking, ready, builtIn, run } = control;
+  const { registered, setRegistered, pending, asking, ready, builtIn, run } = control;
+  const working = control.working || checkingKept;
   const locked = working || pending || asking;
   const set = (k: keyof Settings) => (e: React.ChangeEvent<HTMLInputElement>) => onSettings({ ...settings, [k]: e.target.value.trim() });
   return <>
@@ -124,7 +127,7 @@ function OwnRegistration({ settings, onSettings, control, connected }: {
  * `firstRun` only changes how a missing connection reads ("Not connected yet.").
  * Buttons carry no `type`: this is not a form, and nothing here submits.
  */
-export function ConnectForm({ status, kept = null, settings, onSettings, control, firstRun = false, stake, cards = 0, onDiscardCards, onDisconnectTried }: {
+export function ConnectForm({ status, kept = null, checkingKept = false, settings, onSettings, control, firstRun = false, stake, cards = 0, onDiscardCards, onDisconnectTried }: {
   status: ConnectionStatus | null; settings: Settings; onSettings: (s: Settings) => void; control: ConnectionControl; firstRun?: boolean;
   /**
    * The church's last confirmed connection while a sign-in for that church is under way, or after one ended (cancelled,
@@ -132,6 +135,11 @@ export function ConnectForm({ status, kept = null, settings, onSettings, control
    * Center" for a church Ozzie still uses (review item 7). Null for a first connection.
    */
   kept?: ConnectionStatus | null;
+  /**
+   * Ozzie is checking that church's saved sign-in itself, after an attempt that didn't connect (App, kept-connection.ts):
+   * Connect again, Check the connection and Disconnect wait for it, so none meets it under way (review of issue 72, L1).
+   */
+  checkingKept?: boolean;
   /** Visitor cards open (a count only): "Switch Ozzie to this church?" and Disconnect say first that they discard them. */
   cards?: number;
   /** Disconnect was chosen with cards open: App ends them (cards-page.tsx `KeptCards`). */
@@ -144,7 +152,8 @@ export function ConnectForm({ status, kept = null, settings, onSettings, control
    */
   onDisconnectTried?: (() => void) | undefined;
 }) {
-  const { working, pending, asking, builtIn, ownIds, canCheck, registered, run } = control;
+  const { pending, asking, builtIn, ownIds, canCheck, registered, run } = control;
+  const working = control.working || checkingKept;
   const problem = control.problem?.from === "sign-in" ? control.problem.text : "";
   const connected = status?.state === "connected";
   // Ozzie still uses the church: connected, or kept through a sign-in for it (`kept`).
@@ -223,15 +232,16 @@ export function ConnectForm({ status, kept = null, settings, onSettings, control
         </div>
       </>
       : <>
-        <OwnRegistration settings={settings} onSettings={onSettings} control={control} connected={connected} />
+        <OwnRegistration settings={settings} onSettings={onSettings} control={control} connected={connected} checkingKept={checkingKept} />
         {(saved || pending) && <div className="row form-actions">
           {saved && <button className="btn btn-secondary" disabled={!canCheck || working} onClick={() => { void run(control.checkSaved); }}>{CHECK_CONNECTION}</button>}
           {pending && !asking && <button className="btn btn-quiet" onClick={() => { void run(() => connection.cancel()); }}>Cancel sign-in</button>}
         </div>}
       </>}
-    {/* While a sign-in is under way its own line says what is happening; once it ended, how, beside the church still in use. */}
+    {/* While a sign-in is under way its own line says what is happening; once it ended, how, beside the church still in use,
+        also once Ozzie checked that church again (App keeps how it ended through that check: kept-connection.ts, issue 72). */}
     {confirmed && !pending && <p className="panel-ok" role="status"><Icon name="check" small /><span>Connected. Planning Center confirmed {churchShort(confirmed.organization, confirmed.organization_name)}{confirmed.checked_at_ms != null ? ` at ${at(confirmed.checked_at_ms)}` : ""}.</span></p>}
-    {!connected && <p aria-live="polite">{confirmed && !pending ? attempt?.state !== "failed" ? attemptLine : "" : state}</p>}
+    {(!connected || attemptLine) && <p aria-live="polite">{confirmed && !pending ? attempt?.state !== "failed" ? attemptLine : "" : state}</p>}
     {shownProblem && <p role="alert" className="problem">{shownProblem}</p>}
     {disconnectNote(status) && <p className="small">{disconnectNote(status)}</p>}
     {saved && !asking && <DisconnectButton cards={cards} working={working} onDiscardCards={onDiscardCards} onDisconnect={async () => {
@@ -244,7 +254,7 @@ export function ConnectForm({ status, kept = null, settings, onSettings, control
     {builtIn && <details className="listen-more" open={ownIds || undefined}>
       <summary><Icon name="chev" small />{OWN_REGISTRATION}</summary>
       <p className="small">Or for a church that registered its own Public application in Planning Center. Leave the application ID empty to use Ozzie's.</p>
-      <OwnRegistration settings={settings} onSettings={onSettings} control={control} connected={connected} />
+      <OwnRegistration settings={settings} onSettings={onSettings} control={control} connected={connected} checkingKept={checkingKept} />
     </details>}
   </div>;
 }

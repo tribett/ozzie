@@ -1314,7 +1314,7 @@ export function PageControls(props: Pick<Parameters<typeof SundayPage>[0], "brie
         <button type="button" className="btn btn-quiet btn-sm" onClick={props.stuck}>{CHECK_CONNECTION}</button></p>
       : props.adding ? null
       : (!props.connected || !props.configured) && <p className="small row">
-        <span>{!props.connected ? w.unchosen ? `Choose what your church uses to check your own service. ${promise("connectAnd")}`
+        <span>{!props.connected ? w.unchosen ? `Choose what your church uses to check your own service. ${promise("systemsRead")}`
           : w.system === "planning-center" ? `Connect Planning Center to check your own service. ${promise("connectAnd")}` : `Connect ${w.name} to check your own service. Ozzie only reads it.` : "Choose which service Ozzie watches."}</span>
         {(props.onSetUp ?? props.onSettings) && <button type="button" className="btn btn-quiet btn-sm" onClick={props.onSetUp ?? props.onSettings}>
           {props.onSetUp ? !props.connected ? w.connect : "Choose a service" : "Open Settings"}</button>}</p>}

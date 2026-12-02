@@ -15,11 +15,12 @@ export type PromiseForm = "A" | "B";
 export const BUILD_FORM: PromiseForm = WRITE_BACK_BUILD ? "B" : "A";
 
 const BOTH = {
+  // Form B: one Planning Center promise everywhere, the first screens' (owner decision 2026-12-01, issue 70).
   reads: {
     A: "It only reads. It never changes anything in Planning Center.",
-    B: "It changes nothing in Planning Center unless you confirm that one change.",
+    B: "It reads Planning Center. It changes nothing there, except one change you turn on and confirm.",
   },
-  readsShort: { A: "Reads only.", B: "Changes only what you confirm." },
+  readsShort: { A: "Reads only.", B: "Changes only what you turn on and confirm." },
   sends: {
     A: "It never sends a message for you. You send every note yourself.",
     B: "It never sends a message for you. You send every note yourself.",
@@ -31,17 +32,17 @@ const BOTH = {
     A: "It never scores or ranks anyone. It shows facts, where they came from and when it checked.",
     B: "It never scores or ranks anyone. It shows facts, where they came from and when it checked.",
   },
-  /** S2's second reassurance. */
+  /** S2's second reassurance: the reads promise, naming Ozzie after a line about the browser (issue 70). */
   connectReads: {
     A: "Ozzie only reads. It can't change anything in Planning Center.",
-    B: "Ozzie changes nothing in Planning Center unless you confirm that one change.",
+    B: "Ozzie reads Planning Center. It changes nothing there, except one change you turn on and confirm.",
   },
   /** After "Planning Center's page may say Ozzie could also make changes…" (S2's fold, S3, the People question). */
-  still: { A: "Ozzie still only reads.", B: "Ozzie still changes nothing you haven't confirmed." },
+  still: { A: "Ozzie still only reads.", B: "Ozzie still changes nothing there, except one change you turn on and confirm." },
   /** After a sentence about connecting (Today's not-connected card, the People question). */
-  connectAnd: { A: "Ozzie only reads.", B: "Ozzie changes nothing you haven't confirmed." },
+  connectAnd: { A: "Ozzie only reads.", B: "Ozzie changes nothing in Planning Center, except one change you turn on and confirm." },
   /** The end of "Copy this request" for Services access (row 7). */
-  request: { A: "It only reads.", B: "It changes nothing unless I confirm it." },
+  request: { A: "It only reads.", B: "It changes nothing there, except one change I turn on and confirm." },
   /** A Mac with no church system chosen yet (Today, Settings): every system Ozzie reads, and the one change it may make. */
   systemsRead: {
     A: "Ozzie reads Planning Center, B1 Church, Breeze or Genesis, and only reads: it never changes anything there.",

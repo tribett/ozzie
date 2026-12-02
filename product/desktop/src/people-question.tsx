@@ -92,6 +92,8 @@ export function peopleOutcome(status: ConnectionStatus | null): PeopleEnd | null
     if (last && typeof last === "object") return endOf(last.state, last.problem);
     return "not-granted";
   }
+  // The same, before Ozzie checked that church's saved sign-in again (native connections.rs `abandoned`; issue 72 review).
+  if (status.state === "stored-unchecked" && status.last_attempt && typeof status.last_attempt === "object") return endOf(status.last_attempt.state, status.last_attempt.problem);
   return endOf(status.state, status.problem);
 }
 const endOf = (state: unknown, problem: unknown): PeopleEnd =>

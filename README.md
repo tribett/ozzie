@@ -32,7 +32,7 @@ invented people). No church data is shown.
 
 ## What Ozzie does
 
-- **Reads Planning Center, and changes it only when you confirm one change.**
+- **Reads Planning Center, and changes nothing there, except one change you turn on and confirm.**
   Ozzie makes a fixed list of GET
   requests (Services plans, positions and schedules, and the upcoming plans
   setup lists to choose from; with your consent, Calendar room bookings,
@@ -45,7 +45,7 @@ invented people). No church data is shown.
   Planning Center lists that person as a child and as active and, for a team
   marked as a kids team, their background check status and end date (cleared
   and unfinished checks), below). It changes nothing in
-  Planning Center unless your church turned on changes and you confirm one:
+  Planning Center, except one change you turn on and confirm:
   adding one person who could help to an open role as unconfirmed, with the
   request waiting for you to send in Planning Center
   (`core/native-auth/src/change.rs`), and taking that person off again while

@@ -202,6 +202,12 @@ describe("Fill in who it's to?", () => {
       await m.unmount();
     }
     expect(peopleOutcome(status("waiting"))).toBeUndefined();
+    // The church back in use before Ozzie checked it again: how the attempt ended, as once it is checked (issue 72 review).
+    const attempt = (state: string, problem: unknown) => ({ state, organization: "", checked_at_ms: null, source: "", problem }) as ConnectionStatus;
+    for (const [last, end] of [[attempt("expired", "expired"), "expired"], [attempt("cancelled", null), "cancelled"], [attempt("cancelled", "denied"), "denied"]] as const) {
+      expect(peopleOutcome({ ...status("stored-unchecked"), last_attempt: last }), end).toBe(end);
+      expect(peopleOutcome({ ...status("connected"), last_attempt: last }), end).toBe(end);
+    }
     expect(peopleOutcome(status("connected", "services-and-operations+check-ins"))).toBeNull();
   });
 

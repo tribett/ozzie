@@ -1517,6 +1517,10 @@ describe("S9: models Ozzie downloads and sets up itself (owner's request, 2026-1
     // A browser that won't open lands on Settings' AI help, which has See my plan too (review of c7670df8, L1).
     expect(app).toContain("onSeePlan={() => { void onboarding.openHelpPage(\"ozzie-account\").catch(() => { setChecking(false); setPage(\"connection\"); setSettingsAt(\"ai-title\"); }); }}");
     expect(app).toContain("onReconnectAi={() => openAiAt({ at: \"ozzie\", reconnect: true })}");
+    // Check the key opens S8's key sheet for the row's company (the companies when it isn't known), and Open Ollama opens Ollama as S9's own button does
+    // (AI on this Mac for LM Studio, or when Ollama couldn't be opened): neither falls back to Change (issue 71).
+    expect(app).toContain("onCheckKey={company => openAiAt(company ? { at: \"key\", provider: company } : { at: \"companies\" })}");
+    expect(app).toContain("onOpenLocal={() => { if (modelStatus?.local_app === \"lm-studio\") openAiAt({ at: \"mac\" }); else void onboarding.openLocal(\"ollama\").catch(() => openAiAt({ at: \"mac\" })); }}");
   });
 
   it("says how each download ended in its own words, and why one couldn't start", async () => {

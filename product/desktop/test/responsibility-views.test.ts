@@ -420,7 +420,7 @@ describe("Keeping watch reads top to bottom: what is running, then how it works 
   it("keeps every fact the old explanation gave: on the page, and at most one click away", () => {
     // The old lead, its paragraph, Pause everything's line, the line about the two things that look at Sunday, and the card's rows.
     const facts = [
-      "tells you privately when something needs you", promise("connectAnd"), "even with its window closed",
+      "tells you privately when something needs you", promise("readsShort"), "even with its window closed",
       "Ozzie keeps checking while its window is closed.", "It stays as the small Ozzie picture at the top of your screen.",
       QUIT_LINE, "Ozzie catches up once when it can.",
       "Ozzie runs one job of each kind at a time", "use Change on its card instead of setting up another",
@@ -443,9 +443,19 @@ describe("Keeping watch reads top to bottom: what is running, then how it works 
     for (const page of [on, off]) expect(folded(page)).toBe(` See how this works ${[...WATCH_HOW, oneOfEach()].join(" ")} `);
   });
 
+  it("with no system chosen yet, says every system Ozzie reads and the one change only in Planning Center (issue 70 re-review, L2)", async () => {
+    const { NOT_CHOSEN, SystemWordsContext } = await import("../src/church-system.js");
+    const page = renderToStaticMarkup(React.createElement(SystemWordsContext.Provider, { value: NOT_CHOSEN }, React.createElement(ProactivePage, {
+      view: proactiveView, names: {}, organization: "", planId: "", readiness: "not-configured", busy: false, now: FRI,
+      church: null, churchTimeZone: null, onCheckNow() {}, onPause() {}, onResume() {}, onPrefs() {} })));
+    expect(text(page)).toContain(`tells you privately when something needs you. ${promise("systemsRead")}`);
+    expect(text(page)).not.toContain(promise("readsShort"));
+  });
+
   it("says what Ozzie changes (the build's promise), and that nothing runs after quitting or while asleep, without opening anything", () => {
     for (const page of [on, off]) {
-      expect(unfolded(page)).toContain(`tells you privately when something needs you. ${promise("connectAnd")}`);
+      // The build's short form, which keeps the lead short before the fold (issue 70).
+      expect(unfolded(page)).toContain(`tells you privately when something needs you. ${promise("readsShort")}`);
       expect(unfolded(page)).toContain(QUIT_LINE);
       expect(unfolded(page)).toContain("Reads only. It never sends a message for you.");
       expect(unfolded(page)).not.toContain(WATCH_HOW[0]!);

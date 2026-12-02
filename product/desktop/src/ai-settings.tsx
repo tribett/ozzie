@@ -11,7 +11,7 @@ import { AI, aiLine, CHOICE, LIMIT, localModel, MAC, monthDay, OLLAMA, OZZIE } f
 import { AiPlaceContext, Ok, Problem, Quiet, Sheet, SentSheet, Status, type AiPlace } from "./ai-parts.js";
 import { AiFlow, WhyAi, type AiStep } from "./ai-choice.js";
 import { AiLine } from "./ai-line.js";
-import { accountOk, holdsOzzie, OzzieAiState } from "./ai-ozzie.js";
+import { accountOk, holdsOzzie, OzzieAiState, statusHoldsAi } from "./ai-ozzie.js";
 import { managedProblem, model, noPlan, type ModelStatus } from "./model.js";
 import { COMPANIES, onboarding, type KeyProvider } from "./onboarding-bridge.js";
 
@@ -155,14 +155,11 @@ function AiSection({ onChange, onAnswer, labelledBy, onCheckSetup, genesisOnly =
   // Genesis alone: anything of AI's this Mac still holds. Read only once every reading is in (a count native couldn't
   // make counts as a key kept, as the removal link below does), so the sentence never shows and then turns to controls.
   const read = loaded === "ok" && keptRead && ollamaRead;
-  // Not held (reviews of fd8e735e M1, c7670df8 L3): Ozzie's AI chosen with no connection and no plan (after Disconnect),
-  // and AI on this Mac whatever its state (nothing of Ozzie's to manage there); a key kept and Ollama installed by Ozzie
-  // still count.
+  // What the status shows (ai-ozzie.tsx `statusHoldsAi`, the rule Check my setup follows too); a key kept and Ollama
+  // installed by Ozzie still count.
   const paying = Boolean(status && accountOk(status.account) && !noPlan(status.account));
   const lapsedOzzie = status?.route === "managed" && status.managed !== "connected" && status.managed !== "reconnect" && !paying;
-  const idleLocal = status?.route === "local";
-  const holds = !status ? false : (status.route !== "none" && !lapsedOzzie && !idleLocal) || status.managed === "connected" || status.managed === "reconnect"
-    || paying || (!keyGone && kept !== 0) || ollamaAt !== null
+  const holds = !status ? false : statusHoldsAi(status) || (!keyGone && kept !== 0) || ollamaAt !== null
     // What was just done here is still said (disconnected, with See my plan; a key removed) until the section opens again.
     || note !== "" || keyStays || planLink || problem !== "";
   if (genesisOnly && read && !holds) return <div className="ai ai-now ai-settings" role="group" aria-labelledby={labelledBy}><p className="ai-body">{CHOICE.genesis}</p></div>;

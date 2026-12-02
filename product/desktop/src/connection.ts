@@ -512,6 +512,9 @@ export function parseLastAttempt(value: unknown): ConnectionStatus | undefined {
 export function attemptCopy(attempt: ConnectionStatus, inUse: { organization: string; name?: string | undefined }): string {
   // The church by its name: a pastor doesn't need its organization number (live 0.3.1, review item 7).
   const still = `Ozzie still uses ${churchShort(inUse.organization, inUse.name)}.`;
+  // Allow refused in the browser (native `denied`, contract N2), while a church stays in use: nothing changed (owner
+  // decision 2026-12-01, review of issue 72, L4). First run's own refusal sentence is its own (first-run-state.ts).
+  if (attempt.state === "cancelled" && attempt.problem === "denied") return `You chose not to allow Ozzie in Planning Center, so nothing changed. ${still}`;
   if (attempt.state === "cancelled") return `Sign-in was cancelled on this Mac. ${still}`;
   if (attempt.state === "expired") return `Sign-in expired before it finished. ${still}`;
   return `${connectionStatusProblem(attempt) || "The sign-in couldn't be checked, so nothing changed."} ${still}`;

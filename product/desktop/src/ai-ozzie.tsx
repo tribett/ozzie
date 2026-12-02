@@ -42,6 +42,19 @@ export const accountOk = (v: unknown): v is ManagedAccount => {
  * shown "Pay $19 a month" on the way back).
  */
 export const holdsOzzie = (s: ModelStatus | null): boolean => s?.managed === "connected" && !(accountOk(s.account) && noPlan(s.account));
+/**
+ * A church on Genesis alone (owner, 2026-12-01): whether the AI status shows something of AI's this Mac still holds, to
+ * manage where AI shows (review H1): a route with something of Ozzie's or a company's in it, Ozzie's AI's connection, or a
+ * plan. Not held (reviews of fd8e735e M1, c7670df8 L3): Ozzie's AI chosen with no connection and no plan (after
+ * Disconnect), and AI on this Mac whatever its state (nothing of Ozzie's to manage there). Settings' AI help and Check my
+ * setup's AI row both follow it (issue 71); Settings also count a key kept and Ollama installed by Ozzie, which it reads.
+ */
+export function statusHoldsAi(s: ModelStatus | null): boolean {
+  if (!s) return false;
+  const paying = accountOk(s.account) && !noPlan(s.account);
+  const lapsedOzzie = s.route === "managed" && s.managed !== "connected" && s.managed !== "reconnect" && !paying;
+  return (s.route !== "none" && s.route !== "local" && !lapsedOzzie) || s.managed === "connected" || s.managed === "reconnect" || paying;
+}
 
 /**
  * The person went on while a payment was being applied (review M4): Ozzie keeps reading the account after the screen has

@@ -13,7 +13,7 @@ import { onboarding, type NoticePermission, type OnboardingBridge, type SetupChe
 import { autostart as macAutostart, type Autostart } from "./background.js";
 import { buildVariant } from "./build-variant.js";
 import { noPlan, type ModelStatus } from "./model.js";
-import { accountOk } from "./ai-ozzie.js";
+import { accountOk, statusHoldsAi } from "./ai-ozzie.js";
 import { CHOICE } from "./ai-words.js";
 import {
   buildReport, type AiCode, type AiCompany, type AiRoute, type NoticesCode, type PlanningCenterCode, type ReportInput, type RowCodes, type ServiceCode, type StartCode,
@@ -173,10 +173,11 @@ export function setupRows(facts: CheckFacts, k: SetupKnown, opts: { date?: strin
       : ai === "not-answering" ? "AI on this Mac isn't answering" : UNKNOWN;
   const aiFix: FixId | null = ai === "no-key" || ai === "key-refused" ? "check-key" : ai === "not-answering" ? "open-local" : ai === "paused" ? "see-plan" : ai === "unknown" ? null : "change-ai";
   // A church on Genesis alone: nothing uses AI, so the row is fine and offers no way to choose (owner, 2026-12-01). With
-  // nothing of AI's held it says so; with something held (a route, Ozzie's AI's connection, a plan) it says what that is,
-  // and a plan keeps See my plan (review H1).
+  // nothing of AI's held it says so; with something held it says what that is, and a plan keeps See my plan (review H1).
+  // Held as Settings' AI help decides it (`statusHoldsAi`): AI on this Mac alone, or Ozzie's AI chosen with no connection
+  // and no plan, isn't (issue 71).
   const plan = Boolean(k.ai && accountOk(k.ai.account) && !noPlan(k.ai.account));
-  const held = Boolean(k.ai && (k.ai.route !== "none" || k.ai.managed === "connected" || k.ai.managed === "reconnect")) || plan;
+  const held = statusHoldsAi(k.ai);
   if (k.system?.id === "genesis") rows.push(held ? { id: "ai", label: "AI", code: ai, ok: true, verdict, fix: ai === "reconnect" ? "reconnect-ai" : plan ? "see-plan" : null }
     : { id: "ai", label: "AI", code: "none", ok: true, fix: null, verdict: CHOICE.genesis });
   else rows.push({ id: "ai", label: "AI", code: ai, ok: ai === "ready" || ai === "none", verdict, fix: aiFix });
@@ -232,9 +233,9 @@ export interface CheckMySetupProps {
   /** The watched plan's local date (YYYY-MM-DD), for native's "passed" (contract L7). */
   planDate?: string | null | undefined;
   onConnect: () => void; onChooseService: () => void; onChangeAi: () => void; onOpenNotices: () => void; onTurnOnStart: () => void; onPhone: () => void;
-  /** S8's key sheet; Change (S6) when not given. */
-  onCheckKey?: (() => void) | undefined;
-  /** Opens Ollama; Change (S9) when not given. */
+  /** S8's key sheet, for the row's company (null when not known); Change (S6) when not given. */
+  onCheckKey?: ((company: AiCompany | null) => void) | undefined;
+  /** Opens Ollama; Change (S6) when not given. */
   onOpenLocal?: (() => void) | undefined;
   /** Ozzie's AI plan page; Change when not given. */
   onSeePlan?: (() => void) | undefined;
@@ -290,7 +291,7 @@ export function CheckMySetup({ known: k, serviceTypeId, planId, planDate, onConn
   const rows = facts ? setupRows(facts, k, { date, zone }) : [];
   const handlers: Record<FixId, (() => void) | undefined> = {
     connect: onConnect, "connect-again": onConnect, retry: () => { onCheckAgain?.(); void run(); }, "choose-service": onChooseService, "choose-other": onChooseService,
-    "change-ai": onChangeAi, "check-key": onCheckKey, "open-local": onOpenLocal, "see-plan": onSeePlan, "open-notices": onOpenNotices, "turn-on-start": onTurnOnStart, phone: onPhone,
+    "change-ai": onChangeAi, "check-key": onCheckKey && (() => onCheckKey(facts ? companyOf(facts, k) : null)), "open-local": onOpenLocal, "see-plan": onSeePlan, "open-notices": onOpenNotices, "turn-on-start": onTurnOnStart, phone: onPhone,
     "reconnect-ai": onReconnectAi,
   };
   const fixOf = (fix: FixId): { label: string; go: () => void } | null => {

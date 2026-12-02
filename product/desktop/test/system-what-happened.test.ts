@@ -159,3 +159,16 @@ describe("a church on B1 Church, on What happened", () => {
     expect(html).toContain(quietChecksLine([tasks[0]!, tasks[1]!], "B1 Church"));
   });
 });
+
+describe("What happened before a church chose what it uses (review of issue 70, L9)", () => {
+  it("names every system Ozzie reads and puts the one change in Planning Center only", async () => {
+    const { NOT_CHOSEN, SystemWordsContext } = await import("../src/church-system.js");
+    const { promise } = await import("../src/promises.js");
+    const html = renderToStaticMarkup(React.createElement(SystemWordsContext.Provider, { value: NOT_CHOSEN },
+      React.createElement(ActivityPage, { capture: null, tasks: [], now: new Date("2026-11-20T16:00:00Z") })));
+    expect(html).toContain(promise("systemsRead"));
+    expect(html).toContain("Ozzie reads Planning Center, B1 Church, Breeze or Genesis. It changes nothing in any of them, except one change in Planning Center that you turn on and confirm.");
+    expect(html).not.toContain("your church&#x27;s system. It changes nothing there");
+    expect(html).not.toContain("It reads your church");
+  });
+});

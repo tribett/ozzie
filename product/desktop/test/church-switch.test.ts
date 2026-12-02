@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { ConnectionPage } from "../src/connection-page.js";
 import { FirstRun } from "../src/setup-flow.js";
+import { FAILURE_TEXT } from "../src/first-run-state.js";
 import { SwitchQuestionPanel, SwitchWaiting, StillSignedIn, answeredCopy } from "../src/planning-center-forms.js";
 import {
   attemptCopy, churchLabel, churchList, churchName, churchShort, connectionProblem, declinedCopy, followInUse, leftBehindActions, leftBehindCopy,
@@ -388,6 +389,14 @@ describe("a sign-in that didn't connect while a church was in use (review S4, M1
     // Without a church in use there is nothing to keep: the sign-in's own status says it, as always.
     expect(text(page(on1001({ state: "cancelled", last_attempt: { state: "cancelled", organization: "", checked_at_ms: null, source: "", problem: null } }))))
       .toContain("Sign-in was cancelled on this Mac.");
+  });
+  it("a refusal in the browser says so, beside the church still in use (owner decision 2026-12-01, issue 72 review L4)", () => {
+    const ended = (problem: unknown) => ({ state: "cancelled" as const, organization: "", checked_at_ms: null, source: "", problem }) as ConnectionStatus;
+    expect(attemptCopy(ended("denied"), grace)).toBe("You chose not to allow Ozzie in Planning Center, so nothing changed. Ozzie still uses Fictional Grace Church.");
+    expect(attemptCopy(ended(null), grace)).toBe("Sign-in was cancelled on this Mac. Ozzie still uses Fictional Grace Church.");
+    expect(text(page(restored({ state: "cancelled", problem: "denied" })))).toContain("You chose not to allow Ozzie in Planning Center, so nothing changed. Ozzie still uses Fictional Grace Church.");
+    // First run's own refusal sentence is unchanged.
+    expect(FAILURE_TEXT.denied).toBe("You chose not to allow Ozzie in Planning Center, so nothing was connected. Ozzie can't show your service without it.");
   });
   it("uses plain words", () => {
     for (const attempt of [{ state: "cancelled" as const }, { state: "expired" as const }, mismatch]) {

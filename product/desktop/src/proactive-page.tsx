@@ -7,7 +7,7 @@ import { Icon } from "./icons.js";
 import { EYE_ABOUT, QUIT_LINE, WATCH_HOW } from "./responsibility-words.js";
 import { useDay } from "./day-words.js";
 import { eyeLine, keepTitle, noticeDayOf, noticeLine, SERVICES } from "./day-phrases.js";
-import { BUILD_FORM, promise } from "./promises.js";
+import { promise } from "./promises.js";
 import { CHECK_REFUSED } from "./sunday-source.js";
 import { CopyForAdministrator } from "./planning-center-forms.js";
 import type { DayWords } from "../../../core/src/service-day.js";
@@ -224,8 +224,10 @@ export function ProactivePage({ view, names, organization, planId, readiness, sh
   return <div className="col">
     <p className="eyebrow">Keeping watch</p>
     <h1 className="h1">What Ozzie does on its own</h1>
-    {/* Planning Center's line is the build's form; another system only reads (form A). */}
-    <p className="lede">Ozzie checks {w.name} for you and tells you privately when something needs you. {promise("connectAnd", w.system === "planning-center" ? BUILD_FORM : "A")}</p>
+    {/* Planning Center's line is the build's short form, which keeps the lead short before the fold (issue 70); another
+        system only reads (form A); with none chosen yet, every system Ozzie reads (as Today and Services say it). */}
+    <p className="lede">Ozzie checks {w.name} for you and tells you privately when something needs you. {w.unchosen ? promise("systemsRead")
+      : w.system === "planning-center" ? promise("readsShort") : promise("connectAnd", "A")}</p>
     {/* Without the list (it is always there in the app): the same order, what is running before how it works. */}
     {responsibilities ? responsibilities(regular) : <section className="stack" aria-labelledby="watching-title">
       <h2 id="watching-title" className="h3">What Ozzie is watching</h2>

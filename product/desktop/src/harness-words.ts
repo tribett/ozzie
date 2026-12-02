@@ -233,7 +233,7 @@ export const HELP = Object.freeze({
   ]),
   // Planning Center's line: true with changes off (none is made) and on (only the one a person confirms). Another system
   // only reads, so its line is `neverElsewhere` by its name (ask-panel.tsx helpFor).
-  never: "Ozzie never sends a message for you, never changes Planning Center unless you confirm that one change, and never writes prayers, sermons or scripture. People decide and people go.",
+  never: "Ozzie never sends a message for you, never changes Planning Center except one change you turn on and confirm, and never writes prayers, sermons or scripture. People decide and people go.",
   try: "You could ask “What still needs a decision?”, or say “Keep an eye on the service”.",
   first: `To start, connect Planning Center in Settings, or open the fictional example on ${SERVICE_PAGE}.`,
 });

@@ -143,7 +143,7 @@ export function SettingsIndex({ sections, onGo }: { sections: readonly { id: str
  * and notices, calendars, lists, other AI apps with Spotlight and Shortcuts, updates, saved checks and Check my setup, in
  * that order.
  */
-export function ConnectionPage({ system, others, watched, status, kept = null, settings, onSettings, onStatus, recordingCount = 0, onDeleteRecordings, onModel, onAiAnswer, prefs, onAutomatic, onSetup, onCheckSetup, onLists, developer, autostart, sharing, siri, oneClick, nameStore, updates, calendars, phone, cards = 0, onDiscardCards, operationsReads: readsProp, openAt, onOpenAt,
+export function ConnectionPage({ system, others, watched, status, kept = null, checkingKept = false, settings, onSettings, onStatus, recordingCount = 0, onDeleteRecordings, onModel, onAiAnswer, prefs, onAutomatic, onSetup, onCheckSetup, onLists, developer, autostart, sharing, siri, oneClick, nameStore, updates, calendars, phone, cards = 0, onDiscardCards, operationsReads: readsProp, openAt, onOpenAt,
   changes, onDisconnectTried, onPlanService }: {
   status: ConnectionStatus | null; settings: Settings; onSettings: (s: Settings) => void; onStatus: (s: ConnectionStatus) => void;
   /** The plan picked in the picker, with its service's Planning Center name, so App can name that service on screen. */
@@ -159,6 +159,8 @@ export function ConnectionPage({ system, others, watched, status, kept = null, s
    * in use (App): Settings keep saying it is connected and keep its plans (review item 7). Null otherwise.
    */
   kept?: ConnectionStatus | null;
+  /** Ozzie is checking the kept church's saved sign-in itself (App): the sign-in form's buttons wait for it (ConnectForm). */
+  checkingKept?: boolean;
   recordingCount?: number; onDeleteRecordings?: () => void; onModel?: (configured: boolean) => void;
   /** A way chosen, or No AI for now, in AI help (ai-settings.tsx `onAnswer`): App keeps it as setup's AI answer. */
   onAiAnswer?: ((how: "chosen" | "none") => void) | undefined;
@@ -298,12 +300,13 @@ export function ConnectionPage({ system, others, watched, status, kept = null, s
       </div></div>
       <section className="find" aria-labelledby="signin-title">
         <h3 id="signin-title" className="settings-t">Sign in</h3>
-        <ConnectForm status={status} kept={kept} settings={settings} onSettings={onSettings} control={control} cards={cards} onDiscardCards={onDiscardCards} onDisconnectTried={onDisconnectTried} />
+        <ConnectForm status={status} kept={kept} checkingKept={checkingKept} settings={settings} onSettings={onSettings} control={control} cards={cards} onDiscardCards={onDiscardCards} onDisconnectTried={onDisconnectTried} />
       </section>
       <section className="find" aria-labelledby="sunday-title">
         <h3 id="sunday-title" className="settings-t">Which services Ozzie watches</h3>
-        {/* The same picker as guided setup: upcoming plans once connected, with typing the plan by hand folded below. */}
-        <SundayPicker connected={status?.state === "connected" || Boolean(kept)} waiting={pending} settings={settings} onSettings={onSettings} onService={onPlanService} />
+        {/* The same picker as guided setup: upcoming plans once connected, with typing the plan by hand folded below. A
+            church kept in use whose saved sign-in isn't checked again yet waits for that check: native reads refuse it (issue 72). */}
+        <SundayPicker connected={status?.state === "connected" || Boolean(kept)} waiting={pending || (Boolean(kept) && status?.state !== "connected")} settings={settings} onSettings={onSettings} onService={onPlanService} />
         {watched}
       </section>
       {changes?.section}

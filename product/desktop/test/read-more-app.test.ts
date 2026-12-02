@@ -19,6 +19,8 @@ const native = vi.hoisted(() => ({
   sent: [] as { command: string; args: Record<string, unknown> }[],
   /** Native's order of statuses (connections.rs `revision`): a sign-in starting or ending is a newer one. */
   revision: 1,
+  /** How many checks of the saved sign-in fail to start before one runs. */
+  checkFails: 0,
 }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (command: string, args: Record<string, unknown> = {}) => {
@@ -28,10 +30,23 @@ vi.mock("@tauri-apps/api/core", () => ({
       // The launch's check of the saved sign-in reaches Planning Center, so it answers a moment later; meanwhile the page
       // shows the last saved check (as in relaunch.test.ts).
       case "check_saved_connection": {
+        // A check of a saved sign-in that couldn't start (a sign-in or Disconnect under way): nothing changed.
+        if (native.checkFails > 0) { native.checkFails -= 1; throw { authentication: "busy" }; }
+        // Under way: a newer status, the church being checked, how an attempt ended cleared (connections.rs `prepare_as`).
+        if (native.status) native.status = { ...native.status, state: "checking", last_attempt: undefined, in_use: undefined, checked_at_ms: null, revision: ++native.revision };
         await new Promise(r => setTimeout(r, 1500));
-        if (native.keychain && args.organization === native.keychain.organization) native.status = { ...native.keychain };
+        // A check starts a newer status than any before it (connections.rs `prepare_as`), and clears how an attempt ended.
+        if (native.keychain && args.organization === native.keychain.organization) native.status = { ...native.keychain, revision: ++native.revision };
         return native.status;
       }
+      // Settings' list of services: native reads only on a checked connection (main.rs `session_auth`), so a saved
+      // sign-in not checked again yet is refused as not connected.
+      case "list_service_types":
+        if (native.status?.state !== "connected") throw "not-connected";
+        return { items: [{ id: "1500", name: "Weekend Service" }], more: false };
+      case "list_upcoming_plans":
+        if (native.status?.state !== "connected") throw "not-connected";
+        return { items: [{ id: "92902197", title: null, series_title: null, dates: "December 6, 2026", sort_date: "2026-12-06T09:30:00Z" }], more: false };
       case "dev_defaults": return { clientId: "", organization: "", serviceTypeId: "", planId: "", autopilot: false };
       case "list_sunday_recordings": return native.recordings.filter(r => r.organization === args.organization);
       case "load_sunday_recording": { const c = native.saved.get(String(args.pathId)); if (!c) throw { recording: "not-found" }; return c; }
@@ -90,7 +105,7 @@ beforeEach(async () => {
   const path = `sunday-${ORG}-92902197-1763218810000.json`;
   native.recordings = [{ organization: ORG, plan_id: "92902197", completed_at: "2026-11-15T15:00:10Z", path_id: path }];
   native.saved.set(path, { ...withFictionalOperationsOff(nov22Capture()), kind: "recording" });
-  native.keychain = { ...CHECKED }; native.status = null; native.reads = false; native.sent = []; native.revision = 1;
+  native.keychain = { ...CHECKED }; native.status = null; native.reads = false; native.sent = []; native.revision = 1; native.checkFails = 0;
   (await import("../src/operations-reads.js")).resetOperationsReads();
 });
 afterEach(async () => { await unmount?.(); unmount = null; vi.useRealTimers(); });
@@ -281,7 +296,8 @@ describe("a sign-in for the church already connected (review items 4 and 7)", ()
     // Words only: the checks still waited while the sign-in was in the browser.
     expect(checks()).toBe(before);
 
-    // Cancel sign-in: as before it started, with no need to press "Check the connection".
+    // Cancel sign-in: as before it started, with no need to press "Check the connection": Ozzie makes that check itself,
+    // once, so native reads the church again (issue 72).
     await go(app, "Settings");
     const rechecks = sent("check_saved_connection").length;
     await press(app, "Cancel sign-in");
@@ -292,9 +308,124 @@ describe("a sign-in for the church already connected (review items 4 and 7)", ()
     expect(page()).toContain("Connected. Planning Center confirmed Fictional Grace Church");
     expect(page()).not.toContain("Connect Planning Center first");
     expect(page()).not.toContain("hasn't been checked yet");
-    expect(sent("check_saved_connection").length).toBe(rechecks);
+    expect(sent("check_saved_connection").length).toBe(rechecks + 1);
     expect(tagged("ASIDE").textContent).toContain("Planning Center: Fictional Grace Church");
   }, 90_000);
+
+  // Issue 72 (seen live in 0.14.0, the same code in 0.13.0): a sign-in that expired with the church kept in use left its
+  // saved sign-in unchecked, which native reads refuse, so the list of services said "Connect Planning Center first"
+  // beside the Connected line until "Check the connection" was pressed.
+  for (const [ended, line] of [["expired", "Sign-in expired before it finished."], ["cancelled", "Sign-in was cancelled on this Mac."],
+    ["denied", "You chose not to allow Ozzie in Planning Center, so nothing changed."]] as const) {
+    it(`a sign-in that ended ${ended} with the church kept in use: Settings' list of services reads again, beside how it ended`, async () => {
+      const app = await launch();
+      await go(app, "Settings");
+      await waitFor(app, "Connected. Planning Center confirmed Fictional Grace Church");
+      await waitFor(app, "Sunday, December 6 · 9:30 AM");
+      await press(app, "Connect again");
+      await waitFor(app, "Finish signing in in your browser.");
+      const rechecks = sent("check_saved_connection").length, lists = sent("list_service_types").length;
+      // The attempt ends without connecting: native puts the church back in use, not checked again yet (connections.rs
+      // `abandoned`), and keeps how it ended. A refusal in the browser ends as cancelled, with "denied" as its problem.
+      native.status = { ...native.keychain, state: "stored-unchecked", checked_at_ms: null, scopes: undefined, problem: null, revision: ++native.revision,
+        last_attempt: { state: ended === "denied" ? "cancelled" : ended, organization: "", checked_at_ms: null, source: "", problem: ended === "cancelled" ? null : ended } };
+      await waitFor(app, `${line} Ozzie still uses Fictional Grace Church.`);
+      // Ozzie checks the church's saved sign-in once, as "Check the connection" does, and then lists the services again.
+      await waitFor(app, "Sunday, December 6 · 9:30 AM");
+      const { act } = await import("react");
+      for (let i = 0; i < 6; i++) { await act(async () => { await vi.advanceTimersByTimeAsync(500); }); await app.settle(5); }
+      expect(sent("check_saved_connection").length).toBe(rechecks + 1);
+      expect(sent("check_saved_connection").at(-1)).toEqual({ clientId: "", organization: ORG, registered: true });
+      expect(sent("list_service_types").length).toBeGreaterThan(lists);
+      expect(page()).not.toContain("Connect Planning Center first");
+      expect(page()).toContain("Connected. Planning Center confirmed Fictional Grace Church");
+      // How the attempt ended is still said after that check, which native clears it on.
+      expect(page()).toContain(`${line} Ozzie still uses Fictional Grace Church.`);
+      expect(button("Watch another service")).toBeDefined();
+    }, 90_000);
+  }
+
+  /** Settings with a sign-in for the church in use started, then ended as `attempt` says: native's church back in use. */
+  async function endedAttempt(attempt: Record<string, unknown>, checkFails = 0) {
+    const app = await launch();
+    await go(app, "Settings");
+    await waitFor(app, "Connected. Planning Center confirmed Fictional Grace Church");
+    await waitFor(app, "Sunday, December 6 · 9:30 AM");
+    await press(app, "Connect again");
+    await waitFor(app, "Finish signing in in your browser.");
+    native.status = { ...native.keychain, state: "stored-unchecked", checked_at_ms: null, scopes: undefined, problem: null, revision: ++native.revision,
+      last_attempt: { organization: "", checked_at_ms: null, source: "", ...attempt } };
+    native.checkFails = checkFails;
+    return app;
+  }
+
+  it("while Ozzie's own check of the kept church runs, Settings offer no Cancel sign-in and never say a church is being found (review of issue 72, M1)", async () => {
+    const app = await endedAttempt({ state: "expired", problem: "expired" });
+    await waitFor(app, "Sign-in expired before it finished. Ozzie still uses Fictional Grace Church.");
+    const { act } = await import("react");
+    // Each half second until the check answers (it takes a second and a half here), with native saying "checking".
+    let sawChecking = false, wasChecking = false, sawWaiting = false;
+    for (let i = 0; i < 8; i++) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); }); await app.settle(5);
+      const checking = native.status?.state === "checking";
+      sawChecking ||= checking;
+      // Read by the page at least once while it runs: Connect again, Check the connection and Disconnect wait for it (L1).
+      if (checking && wasChecking) {
+        for (const label of ["Connect again", "Check the connection", "Disconnect Planning Center"]) expect(off(label), label).toBe(true);
+        sawWaiting = true;
+      }
+      wasChecking = checking;
+      expect(button("Cancel sign-in")).toBeUndefined();
+      expect(page()).not.toContain("Checking which church it is");
+      expect(page()).not.toContain("Connect Planning Center first");
+      expect(page()).toContain("Sign-in expired before it finished. Ozzie still uses Fictional Grace Church.");
+    }
+    expect(sawChecking).toBe(true);
+    expect(sawWaiting).toBe(true);
+    await waitFor(app, "Sunday, December 6 · 9:30 AM");
+    for (const label of ["Connect again", "Check the connection", "Disconnect Planning Center"]) expect(off(label), label).toBe(false);
+    expect(page()).toContain("Sign-in expired before it finished. Ozzie still uses Fictional Grace Church.");
+    // Said until Settings is left (review of issue 72, L3).
+    await go(app, "Today");
+    await go(app, "Settings");
+    await waitFor(app, "Connected. Planning Center confirmed Fictional Grace Church");
+    expect(page()).not.toContain("Sign-in expired before it finished.");
+  }, 90_000);
+
+  it("a check that couldn't start is tried once more; then the list reads (review of issue 72, L1)", async () => {
+    const app = await endedAttempt({ state: "cancelled", problem: null }, 1);
+    const rechecks = sent("check_saved_connection").length;
+    const lists = sent("list_service_types").length;
+    const { act } = await import("react");
+    for (let i = 0; i < 10; i++) { await act(async () => { await vi.advanceTimersByTimeAsync(500); }); await app.settle(5); }
+    expect(sent("list_service_types").length).toBeGreaterThan(lists);
+    expect(page()).toContain("Sunday, December 6 · 9:30 AM");
+    expect(sent("check_saved_connection").length).toBe(rechecks + 2);
+    expect(page()).not.toContain("Connect Planning Center first");
+  }, 90_000);
+
+  it("a check that never starts is tried twice in all, not on every status read (review of issue 72, L1)", async () => {
+    const app = await endedAttempt({ state: "cancelled", problem: null }, 99);
+    const rechecks = sent("check_saved_connection").length;
+    const { act } = await import("react");
+    for (let i = 0; i < 12; i++) { await act(async () => { await vi.advanceTimersByTimeAsync(500); }); await app.settle(5); }
+    expect(sent("check_saved_connection").length - rechecks).toBe(2);
+    // "Check the connection" is still there for the person.
+    expect(button("Check the connection")).toBeDefined();
+  }, 90_000);
+
+  it("an attempt that ended on this Mac's Keychain is left to Check the connection (review of issue 72, L2)", async () => {
+    for (const store of ["locked", "denied"]) {
+      const app = await endedAttempt({ state: "failed", problem: { store } });
+      const rechecks = sent("check_saved_connection").length;
+      const { act } = await import("react");
+      for (let i = 0; i < 6; i++) { await act(async () => { await vi.advanceTimersByTimeAsync(500); }); await app.settle(5); }
+      expect(sent("check_saved_connection").length, store).toBe(rechecks);
+      expect(button("Check the connection"), store).toBeDefined();
+      await unmount?.(); unmount = null;
+      native.status = null; native.sent = []; native.revision = 1;
+    }
+  }, 120_000);
 
   it("never shows a Connected line from before a check of the saved sign-in failed (review of item 7)", async () => {
     const app = await launch();

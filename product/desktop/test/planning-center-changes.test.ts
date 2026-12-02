@@ -252,7 +252,7 @@ describe("every sentence is true for its cause", () => {
   });
 
   it("lines shown whether or not changes are on are true either way: Ask's help, a job's promise, and Settings' read-only areas", () => {
-    expect(HELP.never).toBe("Ozzie never sends a message for you, never changes Planning Center unless you confirm that one change, and never writes prayers, sermons or scripture. People decide and people go.");
+    expect(HELP.never).toBe("Ozzie never sends a message for you, never changes Planning Center except one change you turn on and confirm, and never writes prayers, sermons or scripture. People decide and people go.");
     // A job only reads, whatever the switch says: form A is exact for it.
     expect(NEVER_TEXT).toBe("It only reads. It never changes anything in Planning Center. It won't contact anyone; you decide what happens next.");
     // A church on another system hears its own never-line: Ozzie only reads there (ask-panel.tsx helpFor).
@@ -694,7 +694,7 @@ describe("with changes off, every page is the same as without the feature's slot
     expect(off.replace(sw, "")).toBe(connection());
     // True with the switch off right under it (security review L7): the build's form B, a condition, true either way.
     expect(text(off)).toContain(`${promise("readsShort")} ${CONNECTION_WORDING} ${promise("still")}`);
-    expect(promise("readsShort")).toBe("Changes only what you confirm.");
+    expect(promise("readsShort")).toBe("Changes only what you turn on and confirm.");
     // While it's off the switch says so first (onboarding spec §0.2, form B builds).
     expect(text(sw)).toContain(switchOff("Example Church"));
     expect(text(sw)).toContain(SWITCH_LABEL);
@@ -1252,7 +1252,7 @@ describe("a Disconnect that failed (live), and one rule for the lines about read
     // Each off form is the build's form B (promises.ts), said as a condition, so it is true with the switch on in the file
     // but nothing connected, and with the switch off.
     for (const name of ["reads", "readsShort", "still", "connectAnd", "connectReads"] as const) {
-      expect(promise(name), name).toMatch(/unless you confirm|only what you confirm|haven't confirmed/u);
+      expect(promise(name), name).toMatch(/except one change you turn on and confirm|only what you turn on and confirm/u);
     }
   });
 
