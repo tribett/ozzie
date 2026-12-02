@@ -835,6 +835,10 @@ struct Stalling {
     store: MemoryStore,
     at_read: Mutex<Option<Step>>,
     unwritable: std::sync::atomic::AtomicBool,
+    /// How many times the saved sign-ins were listed.
+    listed: std::sync::atomic::AtomicUsize,
+    /// How many saved sign-ins were read.
+    reads: std::sync::atomic::AtomicUsize,
 }
 impl CredentialStore for Stalling {
     fn put(&self, w: &str, o: &str, value: &[u8]) -> Result<(), StoreError> {
@@ -844,6 +848,7 @@ impl CredentialStore for Stalling {
         self.store.put(w, o, value)
     }
     fn get(&self, w: &str, o: &str) -> Result<Option<Vec<u8>>, StoreError> {
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         run(&self.at_read);
         self.store.get(w, o)
     }
@@ -851,6 +856,8 @@ impl CredentialStore for Stalling {
         self.store.delete(w, o)
     }
     fn accounts(&self) -> Result<Vec<(String, String)>, StoreError> {
+        self.listed
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.store.accounts()
     }
 }
@@ -863,11 +870,13 @@ enum Stop {
     Interrupt,
     /// The five minutes a sign-in has ran out.
     Expire,
+    /// Ozzie is quitting (`quit`, issue 60).
+    Quit,
 }
 impl Stop {
     fn error(self) -> AuthError {
         match self {
-            Stop::Cancel | Stop::Interrupt => AuthError::Cancelled,
+            Stop::Cancel | Stop::Interrupt | Stop::Quit => AuthError::Cancelled,
             Stop::Expire => AuthError::Expired,
         }
     }
@@ -876,6 +885,7 @@ impl Stop {
         Box::new(move || match self {
             Stop::Cancel => auth.upgrade().unwrap().cancel(),
             Stop::Interrupt => auth.upgrade().unwrap().interrupt(),
+            Stop::Quit => auth.upgrade().unwrap().quit(),
             Stop::Expire => clock.store(ATTEMPT_LIFETIME_MS, std::sync::atomic::Ordering::SeqCst),
         })
     }
@@ -1010,7 +1020,7 @@ fn issue_57_a_sign_in_stopped_after_planning_center_answered_is_signed_out_once(
                             Stop::Expire => {
                                 assert_eq!(status.state, ConnectionState::Expired, "{case}")
                             }
-                            Stop::Interrupt => {}
+                            Stop::Interrupt | Stop::Quit => {}
                         }
                         if one_click {
                             assert!(auth.adopt_found().is_err(), "{case}");
@@ -1184,6 +1194,271 @@ fn issue_57_a_refresh_stopped_before_its_write_is_unchanged() {
             "refresh_token".to_string()
         )]
     );
+}
+#[test]
+fn issue_60_a_sign_in_stopped_by_quitting_is_neither_looked_up_nor_signed_out() {
+    // Quitting waits on the main thread (the app's `Connections::stop_for_quit`): a sign-in it stops after Planning
+    // Center answered lists no saved sign-in and sends no sign-out. Its grant stays live at Planning Center until it
+    // runs out, as before issue 57. The same sign-in cancelled is still signed out once (issue 57, above).
+    let kinds = [
+        ("bound", false, false),
+        ("bound, older saved", false, true),
+        ("one-click", true, false),
+    ];
+    for (kind, one_click, older) in kinds {
+        for at in [At::Exchange, At::Identity, At::SlotRead] {
+            if at == At::SlotRead && !one_click && !older {
+                continue;
+            }
+            for stop in [Stop::Quit, Stop::Cancel] {
+                let case = format!("{kind} {at:?} {stop:?}");
+                let store = Arc::new(Stalling::default());
+                if older {
+                    let saved =
+                        saved_record("1001", "fictional-other-access", "fictional-other-refresh");
+                    store.put("local:1001", "1001", &saved).unwrap();
+                }
+                let before = store.store.0.lock().unwrap().clone();
+                let inner = Refusing::new(Some("fictional-refused-refresh"), Ok("1001".into()));
+                let provider = Stopping::new(inner.clone());
+                let (auth, clock) = stoppable(store.clone(), provider.clone(), one_click);
+                let callback = callback_url(&auth);
+                arm(at, stop, &auth, &clock, &provider, &store);
+                assert_eq!(
+                    auth.callback(&callback).err(),
+                    Some(AuthError::Cancelled),
+                    "{case}"
+                );
+                assert_eq!(*store.store.0.lock().unwrap(), before, "{case}");
+                let listed = store.listed.load(std::sync::atomic::Ordering::SeqCst);
+                if stop == Stop::Quit {
+                    assert!(inner.revoked().is_empty(), "{case}");
+                    assert_eq!(listed, 0, "{case}");
+                } else {
+                    assert_eq!(inner.revoked().len(), 1, "{case}");
+                    assert!(listed > 0, "{case}");
+                }
+                assert!(!auth.revoking(), "{case}");
+                assert_ne!(
+                    auth.status().unwrap().state,
+                    ConnectionState::Connected,
+                    "{case}"
+                );
+            }
+        }
+    }
+}
+#[test]
+fn issue_60_quitting_gives_a_sign_out_under_way_a_moment_never_its_whole_request() {
+    // Cancelled once Planning Center answered, the sign-in is signing out (issue 57) on its receiver's thread, and
+    // Planning Center is slow to answer. Quitting then waits a moment for it, not the request's own 15 seconds.
+    let _port = LOOPBACK.lock().unwrap_or_else(|e| e.into_inner());
+    let store = Arc::new(MemoryStore::default());
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let (auth, provider) = holding("a", &store, &log);
+    let (revoking, release) = hold_revoke(&auth, &provider);
+    let browser = loopback_browser(callback_url(&auth));
+    let mut receiver = ozzie_native_auth::callback::CallbackServer::start(auth.clone()).unwrap();
+    revoking
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    assert!(auth.revoking());
+    auth.quit();
+    auth.cancel();
+    let started = std::time::Instant::now();
+    let bound = std::time::Duration::from_millis(300);
+    assert!(!receiver.stop_within(bound, &|| auth.revoking()));
+    let waited = started.elapsed();
+    assert!(
+        waited >= bound && waited < std::time::Duration::from_secs(3),
+        "{waited:?}"
+    );
+    // Planning Center answers after all: the receiver, left to itself, ends and lets go of the address.
+    release.send(()).unwrap();
+    assert!(browser.join().unwrap().is_ok());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::net::TcpListener::bind("127.0.0.1:42819").is_err() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the receiver kept the address"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(!auth.revoking());
+    assert_eq!(
+        *log.lock().unwrap(),
+        ["a exchange", "a revoke", "a revoked"]
+    );
+}
+#[test]
+fn issue_60_quitting_still_waits_for_anything_but_a_sign_out() {
+    // A token exchange in flight (or a Keychain write) is waited for as before: only a sign-out is left behind.
+    let _port = LOOPBACK.lock().unwrap_or_else(|e| e.into_inner());
+    let store = Arc::new(MemoryStore::default());
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let (auth, provider) = holding("a", &store, &log);
+    let (exchanging_tx, exchanging) = std::sync::mpsc::sync_channel(1);
+    let (release, release_rx) = std::sync::mpsc::sync_channel::<()>(1);
+    *provider.at_exchange.lock().unwrap() = Some(Box::new(move || {
+        exchanging_tx.send(()).unwrap();
+        release_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+    }));
+    let browser = loopback_browser(callback_url(&auth));
+    let mut receiver = ozzie_native_auth::callback::CallbackServer::start(auth.clone()).unwrap();
+    exchanging
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    auth.quit();
+    auth.cancel();
+    let releasing = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        release.send(()).unwrap();
+    });
+    let started = std::time::Instant::now();
+    assert!(receiver.stop_within(std::time::Duration::from_millis(50), &|| auth.revoking()));
+    assert!(started.elapsed() >= std::time::Duration::from_millis(400));
+    releasing.join().unwrap();
+    assert!(browser.join().unwrap().is_ok());
+    // Stopped by quitting once Planning Center answered: nothing saved, nothing signed out.
+    assert!(store.0.lock().unwrap().is_empty());
+    assert_eq!(*log.lock().unwrap(), ["a exchange"]);
+    assert!(std::net::TcpListener::bind("127.0.0.1:42819").is_ok());
+}
+#[test]
+fn issue_60_a_quit_that_lands_while_the_saved_sign_ins_are_read_reads_no_more_of_them() {
+    // Cancelled once Planning Center answered, the sign-in reads each saved sign-in before signing out (issue 57).
+    // Quitting while it reads the first: the second isn't read and nothing is signed out. Without the quit: both are
+    // read, and the sign-out is sent.
+    for quit in [false, true] {
+        let store = Arc::new(Stalling::default());
+        for organization in ["1001", "2002"] {
+            let saved = saved_record(
+                organization,
+                &format!("fictional-other-access-{organization}"),
+                &format!("fictional-other-refresh-{organization}"),
+            );
+            store
+                .put(&format!("local:{organization}"), organization, &saved)
+                .unwrap();
+        }
+        let inner = Refusing::new(Some("fictional-refused-refresh"), Ok("1001".into()));
+        let provider = Stopping::new(inner.clone());
+        let (auth, clock) = stoppable(store.clone(), provider.clone(), false);
+        let callback = callback_url(&auth);
+        *provider.at_exchange.lock().unwrap() = Some(Stop::Cancel.step(&auth, &clock));
+        if quit {
+            *store.at_read.lock().unwrap() = Some(Stop::Quit.step(&auth, &clock));
+        }
+        let before = store.reads.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            auth.callback(&callback).err(),
+            Some(AuthError::Cancelled),
+            "quit {quit}"
+        );
+        let reads = store.reads.load(std::sync::atomic::Ordering::SeqCst) - before;
+        assert_eq!(
+            store.listed.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "quit {quit}"
+        );
+        assert_eq!(reads, if quit { 1 } else { 2 }, "quit {quit}");
+        assert_eq!(
+            inner.revoked().len(),
+            if quit { 0 } else { 1 },
+            "quit {quit}"
+        );
+    }
+}
+#[test]
+fn issue_60_an_older_sign_in_displaced_is_still_signed_out_when_quitting_and_waited_for_a_moment() {
+    // A sign-in saved, replacing this church's older credential, which it signs out (as before issue 57; it may have
+    // been granted more). Quitting while that sign-out is under way: it was sent, and quitting waits for it only a moment.
+    let _port = LOOPBACK.lock().unwrap_or_else(|e| e.into_inner());
+    let store = Arc::new(MemoryStore::default());
+    store
+        .put(
+            "local:1001",
+            "1001",
+            &saved_record("1001", "fictional-other-access", "fictional-other-refresh"),
+        )
+        .unwrap();
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let (auth, provider) = holding("a", &store, &log);
+    let (revoking_tx, revoking) = std::sync::mpsc::sync_channel(1);
+    let (release, release_rx) = std::sync::mpsc::sync_channel(1);
+    *provider.revoking.lock().unwrap() = Some(revoking_tx);
+    *provider.release.lock().unwrap() = Some(release_rx);
+    let browser = loopback_browser(callback_url(&auth));
+    let mut receiver = ozzie_native_auth::callback::CallbackServer::start(auth.clone()).unwrap();
+    revoking
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    assert!(store.get("local:1001", "1001").unwrap().is_some_and(|b| {
+        String::from_utf8(b)
+            .unwrap()
+            .contains("fictional-held-access")
+    }));
+    assert!(auth.revoking());
+    auth.quit();
+    auth.cancel();
+    let started = std::time::Instant::now();
+    let bound = std::time::Duration::from_millis(300);
+    assert!(!receiver.stop_within(bound, &|| auth.revoking()));
+    let waited = started.elapsed();
+    assert!(
+        waited >= bound && waited < std::time::Duration::from_secs(3),
+        "{waited:?}"
+    );
+    assert_eq!(
+        *provider.revoked.lock().unwrap(),
+        ["fictional-client/fictional-other-refresh"]
+    );
+    release.send(()).unwrap();
+    assert!(browser.join().unwrap().is_ok());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::net::TcpListener::bind("127.0.0.1:42819").is_err() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the receiver kept the address"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(
+        *log.lock().unwrap(),
+        ["a exchange", "a revoke", "a revoked"]
+    );
+}
+/// The browser bringing `callback` back to the loopback receiver, once it listens: the page's response.
+fn loopback_browser(callback: String) -> std::thread::JoinHandle<std::io::Result<String>> {
+    use std::{
+        io::{Read, Write},
+        net::TcpStream,
+    };
+    let path = callback
+        .strip_prefix("http://127.0.0.1:42819")
+        .unwrap()
+        .to_string();
+    std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut stream = loop {
+            match TcpStream::connect("127.0.0.1:42819") {
+                Ok(stream) => break stream,
+                Err(_) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(10))
+                }
+                Err(error) => return Err(error),
+            }
+        };
+        stream.set_read_timeout(Some(std::time::Duration::from_secs(10)))?;
+        write!(
+            stream,
+            "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:42819\r\n\r\n"
+        )?;
+        let mut response = String::new();
+        stream.read_to_string(&mut response).map(|_| response)
+    })
 }
 #[test]
 fn provider_denial_callback_is_denied_ends_the_attempt_and_saves_nothing() {
@@ -1511,6 +1786,8 @@ struct Holding {
     at_exchange: Mutex<Option<Step>>,
     revoking: Mutex<Option<std::sync::mpsc::SyncSender<()>>>,
     release: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    /// Each revoke as `client/token`.
+    revoked: Mutex<Vec<String>>,
 }
 impl Holding {
     fn new(name: &'static str, log: &Arc<Mutex<Vec<String>>>) -> Arc<Self> {
@@ -1520,6 +1797,7 @@ impl Holding {
             at_exchange: Mutex::default(),
             revoking: Mutex::default(),
             release: Mutex::default(),
+            revoked: Mutex::default(),
         })
     }
     fn note(&self, what: &str) {
@@ -1546,8 +1824,12 @@ impl Provider for Holding {
     fn refresh(&self, _: &str, _: &str) -> Result<Tokens, AuthError> {
         Err(AuthError::ProviderFailure)
     }
-    fn revoke(&self, _: &str, _: &str, _: &str) -> Result<(), AuthError> {
+    fn revoke(&self, client: &str, token: &str, _: &str) -> Result<(), AuthError> {
         self.note("revoke");
+        self.revoked
+            .lock()
+            .unwrap()
+            .push(format!("{client}/{token}"));
         if let Some(revoking) = self.revoking.lock().unwrap().take() {
             revoking.send(()).unwrap();
         }

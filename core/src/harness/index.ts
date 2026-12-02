@@ -15,6 +15,7 @@
 // Ask tasks are only made by ask(); run() still checks any task it is handed.
 import { buildAskContext, hasContactDetailStrict, MAX_SENT_QUESTION_CHARS, placeKey, placeSpans, prepareAsk, REFUSALS, TEAM_MEMBER, type AskedQuestion } from "../ask.js";
 import { fold } from "../draft-request.js";
+import { onChurchClock } from "../service-day.js";
 import { serviceKey, serviceNamed, wordRuns } from "../service-names.js";
 import type { AgentRuntime, AgentTask, FailureCode, ModelStep, RunOptions, RuntimeDeps, Skill, TaskOutcome } from "./contract.js";
 import { HarnessHost, serviceScope } from "./host.js";
@@ -108,10 +109,11 @@ function labelPlaces(sent: string, session: HarnessSession, data: HarnessData): 
 export function prepareAgentQuestion(session: HarnessSession, data: HarnessData, typed: string, mode: NameMode = DEFAULT_NAME_MODE): AgentQuestion {
   const { brief, capture } = data;
   if (!brief || !capture) return { ok: false, refusal: REFUSALS.nothing };
+  // Service and role times on the church's clock, as the tools give them (tools.ts localIso), not this Mac's (issue 62).
   const context = buildAskContext(session.ask, {
     brief, names: capture.names, organization: capture.organization, decisions: data.decisions,
     attention: data.mode === "fictional" ? data.attention : null,
-  });
+  }, onChurchClock(brief.time_zone));
   if (!context) return { ok: false, refusal: REFUSALS.nothing };
   // This plan's positions are labelled before any name is looked for (review B-S6), by name as Ask labels them.
   const roles = new Map(positionNames(data).map(name => [session.role(name), name]));

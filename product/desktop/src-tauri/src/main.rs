@@ -182,6 +182,12 @@ impl Consumer {
         self.1.cancel();
         self.0.stop_current();
     }
+    /// `stop`, as Ozzie quits on the main thread: a sign-in stopped before its save isn't signed out at Planning
+    /// Center, and any sign-out under way is given at most a moment (core `Connections::stop_for_quit`, issue 60).
+    fn quit(&self) {
+        self.1.cancel();
+        self.0.stop_for_quit();
+    }
 }
 /// Every name this session has shown (live checks and loaded recordings), held only in memory
 /// so the native model guard can refuse a request that carries one. Never saved or logged.
@@ -2095,7 +2101,7 @@ fn main() {
             event,
             tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
         ) {
-            cleanup.stop();
+            cleanup.quit();
             app.state::<ManagedConnect>()
                 .cancel
                 .store(true, Ordering::SeqCst);

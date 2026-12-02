@@ -669,6 +669,10 @@ pub struct AuthController {
     )>,
     /// One renewal at a time (`renew_if_due`): a read that finds one under way waits for it.
     renewing: Mutex<()>,
+    /// Ozzie is quitting (`quit`): a sign-in stopped before its write is no longer signed out (`discard_unsaved`, issue 60).
+    quitting: AtomicBool,
+    /// How many sign-out requests to Planning Center are under way (`revoke_quietly`); quitting waits for them only a moment.
+    revoking: AtomicU64,
 }
 struct Operation<'a>(&'a AtomicBool);
 impl Drop for Operation<'_> {
@@ -732,6 +736,8 @@ impl AuthController {
             handed_over: AtomicBool::new(false),
             sunday: None,
             renewing: Mutex::new(()),
+            quitting: AtomicBool::new(false),
+            revoking: AtomicU64::new(0),
         })
     }
     pub fn new_with_sunday_authority(
@@ -808,6 +814,8 @@ impl AuthController {
             handed_over: AtomicBool::new(false),
             sunday: None,
             renewing: Mutex::new(()),
+            quitting: AtomicBool::new(false),
+            revoking: AtomicU64::new(0),
         })
     }
     /// Hands a finished one-click sign-in over to an ordinary controller bound to the
@@ -986,6 +994,21 @@ impl AuthController {
     pub fn interrupt(&self) {
         self.cancelled.store(true, Ordering::SeqCst);
         self.generation.fetch_add(1, Ordering::SeqCst);
+    }
+    /// `interrupt`, because Ozzie is quitting (issue 60): a sign-in it stops before its write (issue 57's
+    /// `discard_unsaved`) is not signed out at Planning Center, and the Keychain reads that guard that sign-out stop
+    /// as soon as quitting is seen. The cost, and the only one: that unsaved grant stays live at Planning Center until
+    /// it runs out, as before issue 57. Every other sign-out is still sent (a sign-in stopped after its write signing
+    /// its own new credential out, an older credential a sign-in displaced); quitting gives one under way a bounded
+    /// wait (`Connections::stop_for_quit`). Cancel, a sign-in's five minutes running out and another sign-in sign out
+    /// exactly as before. Set before the interrupt, so the sign-in sees it when it notices it was stopped.
+    pub fn quit(&self) {
+        self.quitting.store(true, Ordering::SeqCst);
+        self.interrupt();
+    }
+    /// Whether a sign-out request to Planning Center is under way now (`revoke_quietly`).
+    pub fn revoking(&self) -> bool {
+        self.revoking.load(Ordering::SeqCst) > 0
     }
     /// Whether this controller was cancelled or interrupted.
     pub fn is_cancelled(&self) -> bool {
@@ -1478,7 +1501,10 @@ impl AuthController {
     /// one it abandoned is stopped off-thread and keeps the address until it ends.
     /// Another process writing the same Keychain item meanwhile is not excluded.
     fn discard_unsaved(&self, tokens: &Tokens, named: Option<&str>) {
-        if self.sunday.is_some() {
+        // Quitting (`quit`, issue 60): left as it is. Looked at again before each Keychain read below and before the
+        // sign-out, so a quit that lands meanwhile waits for no more of them.
+        let quitting = || self.quitting.load(Ordering::SeqCst);
+        if self.sunday.is_some() || quitting() {
             return;
         }
         let prefix: Option<&str> = match self.finding {
@@ -1512,9 +1538,9 @@ impl AuthController {
         }
         slots.sort();
         slots.dedup();
-        if slots
-            .iter()
-            .any(|(workspace, organization)| self.may_hold(workspace, organization, tokens))
+        if slots.iter().any(|(workspace, organization)| {
+            quitting() || self.may_hold(workspace, organization, tokens)
+        }) || quitting()
         {
             return;
         }
@@ -1539,7 +1565,10 @@ impl AuthController {
         if self.sunday.is_some() {
             return;
         }
+        // Counted while under way, so quitting can give it a bounded wait (`Connections::stop_for_quit`).
+        self.revoking.fetch_add(1, Ordering::SeqCst);
         let _ = self.provider.revoke(client, token, hint);
+        self.revoking.fetch_sub(1, Ordering::SeqCst);
     }
     /// Identity only (workspace, organization, client id); never credentials.
     pub(crate) fn binding(&self) -> &Binding {

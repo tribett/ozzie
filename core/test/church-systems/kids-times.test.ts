@@ -9,8 +9,9 @@ import { systemHarnessCapture } from "../../src/church-systems/harness.js";
 import { B1_ACROSS_THE_SERVICE, kidsMarked, kidsUncounted, withSystemKids } from "../../src/church-systems/kids.js";
 import { SYSTEMS, type SystemCapture, type SystemPosition } from "../../src/church-systems/types.js";
 import { correctionEntry, briefTarget } from "../../src/finding-feedback.js";
-import { ASK_SYSTEM, AskSession, buildAskContext } from "../../src/ask.js";
-import { kidsAnswer, kidsQuestion } from "../../src/harness/compose.js";
+import { ASK_SYSTEM } from "../../src/ask.js";
+import { prepareAgentQuestion } from "../../src/harness/index.js";
+import { composeAnswer, kidsAnswer, kidsQuestion } from "../../src/harness/compose.js";
 import { envelopeProblems } from "../../src/harness/fixed.js";
 import { HarnessSession, restoreLabels } from "../../src/harness/session.js";
 import { HarnessTools, type HarnessData } from "../../src/harness/tools.js";
@@ -52,6 +53,22 @@ function built(capture: SystemCapture, min: number, confirmedZone: string | null
 /** A time's part of a per-time finding's id and key: its start and end, so it never depends on any other time. */
 const SLOT = (t: Time) => `${t.starts_at}/${t.ends_at}`;
 const kids = (capture: SystemCapture, min: number): Finding[] => built(capture, min).findings.filter(f => f.kind === "too-few-confirmed");
+
+/** `work` with this process (this Mac's clock) on `zone`, put back after. */
+function onMac<T>(zone: string, work: () => T): T {
+  const was = process.env.TZ;
+  process.env.TZ = zone;
+  try {
+    expect(Intl.DateTimeFormat().resolvedOptions().timeZone).toBe(zone);
+    return work();
+  } finally { if (was === undefined) delete process.env.TZ; else process.env.TZ = was; }
+}
+/** The fact lines of the question Ask prepares (harness prepareAgentQuestion), for a kids question. */
+function askFacts(data: HarnessData): string[] {
+  const q = prepareAgentQuestion(new HarnessSession(), data, "Are the kids teams covered?");
+  if (!q.ok) throw new Error(q.refusal);
+  return q.asked.context.facts.split("\n");
+}
 
 const B_LINE = "B1 Church lists each of this team's roles on only one service time, so Ozzie counts who accepted at each time.";
 const C_LINE = "Some of this team's roles are on only one service time in B1 Church and some aren't, so Ozzie counts everyone who accepted across the service.";
@@ -322,6 +339,17 @@ describe("a kids finding at its own time, elsewhere", () => {
     expect(said).toContain("T09:00");
     expect(said).toContain("T11:00");
   });
+
+  it("the question Ask prepares says each time on the church's clock, on a Mac set to another zone (issue 62)", () => {
+    const capture = plan(EACH);
+    const data: HarnessData = { capture: systemHarnessCapture(capture, false), brief: built(capture, 2), operations: null, decisions: [], rules: rules(2),
+      attention: null, granted: ["services"], mode: "live", connected: false, source: SYSTEMS.b1.name, kids: kidsMarked(capture, rules(2)) };
+    expect(data.brief!.time_zone).toBe("America/Chicago");
+    for (const mac of ["America/New_York", "Asia/Tokyo", "America/Chicago"]) {
+      const kidsRows = onMac(mac, () => askFacts(data)).filter(l => / \| A \| /u.test(l));
+      expect(kidsRows.map(l => l.split(" | ")[3]), mac).toEqual(["2026-11-22 09:00-10:30", "2026-11-22 11:00-12:30"]);
+    }
+  });
 });
 
 // Second review of issue 50 (Medium): someone with an answer Ozzie couldn't read on a counted role is kept on the finding
@@ -465,11 +493,7 @@ describe("what a model reads about a kids count with an answer Ozzie couldn't re
     return (env.payload as { findings: Record<string, unknown>[] }).findings.find(f => f["kind"] === "fewer confirmed than the church rules ask")!;
   }
   /** The kids line of the Ask fact sheet (ask.ts `buildAskContext`), as prepareAgentQuestion builds it. */
-  const askLine = (data: HarnessData) => {
-    const context = buildAskContext(new AskSession(), { brief: data.brief!, names: data.capture!.names, organization: data.capture!.organization },
-      { timeZone: data.brief!.time_zone ?? "UTC" })!;
-    return context.facts.split("\n").find(l => / \| A \| /u.test(l))!;
-  };
+  const askLine = (data: HarnessData) => askFacts(data).find(l => / \| A \| /u.test(l))!;
 
   it("B1 Church (Q1): asked and not sent are not known, never 0", async () => {
     const data = dataOf(q1(), rules(4));
@@ -500,6 +524,34 @@ describe("what a model reads about a kids count with an answer Ozzie couldn't re
     expect(askLine(unread)).toMatch(/ \| 1 \| 3 \| \? \| \?$/u);
     expect((await localAsk(unread))[0]).toBe(
       "Needs a decision: Kids Ministry at this service has 1 confirmed person, and your Church rules ask for at least 3. 1 more has a request not sent yet. Pending isn't counted, and Ozzie doesn't check ages. 1 more gave an answer Ozzie couldn't read.");
+  });
+
+  it("the overview row a model reads carries how many answers couldn't be read, a count and never a name (issue 61)", async () => {
+    for (const [label, data, n] of [["B1 Church (Q1)", dataOf(q1(), rules(4)), 1], ["Breeze (Q5)", dataOf(q5(), breezeRules(3)), 1]] as const) {
+      const tools = new HarnessTools(data, new HarnessSession(), { now: () => NOW });
+      const overview = await tools.run("sunday.overview", {}, new AbortController().signal);
+      expect(envelopeProblems(overview), label).toEqual([]);
+      const row = (overview.payload as { findings: Record<string, unknown>[] }).findings.find(f => f["kind"] === "fewer confirmed than the church rules ask")!;
+      expect(row, label).toMatchObject({ tone: "needs a decision", answer_unreadable: n, asked_no_answer: "not known", request_not_sent: "not known" });
+      const said = JSON.stringify(overview);
+      for (const name of Object.values(data.capture!.names)) expect(said, label).not.toContain(name);
+      // An answer a model chose from that row says it too, as Ozzie says it on this Mac.
+      const answer = composeAnswer(JSON.stringify({ answer: "facts", facts: [row["fact"]] }), [overview]);
+      const shown = answer.paragraphs.map(t => answer.fill(restoreLabels(t, tools.session, { names: data.capture!.names, organization: data.capture!.organization, timeZone: data.brief!.time_zone })));
+      expect(shown.join(" "), label).toMatch(/ has 1 confirmed person, and your Church rules ask for at least \d\. Pending isn't counted, and Ozzie doesn't check ages\. 1 more gave an answer Ozzie couldn't read\.$/u);
+      for (const name of Object.values(data.capture!.names)) expect(shown.join(" "), label).not.toContain(name);
+    }
+    // No one unreadable: no such key, so the row is exactly as before.
+    expect(await overviewRow(dataOf(b1KidsCapture(), rules(2)))).not.toHaveProperty("answer_unreadable");
+    // Two unreadable and no one confirmed or said before them: "2 people", as the card and Ask on this Mac say it (issue 59).
+    const b = breezeKidsCapture();
+    const two = dataOf(breezeKidsCapture({ assignments: b.assignments.map(a => ["71003", "71004"].includes(a.id) ? { ...a, status: "unknown" as const } : a) }), breezeRules(2));
+    const tools = new HarnessTools(two, new HarnessSession(), { now: () => NOW });
+    const overview = await tools.run("sunday.overview", {}, new AbortController().signal);
+    const row = (overview.payload as { findings: Record<string, unknown>[] }).findings.find(f => f["kind"] === "fewer confirmed than the church rules ask")!;
+    expect(row).toMatchObject({ confirmed: 0, answer_unreadable: 2 });
+    expect(composeAnswer(JSON.stringify({ answer: "facts", facts: [row["fact"]] }), [overview]).paragraphs.join(" "))
+      .toMatch(/has no confirmed people, and your Church rules ask for at least 2\. Pending isn't counted, and Ozzie doesn't check ages\. 2 people gave an answer Ozzie couldn't read\.$/u);
   });
 
   it("the fact sheet's legend says ? where the count isn't known", () => {

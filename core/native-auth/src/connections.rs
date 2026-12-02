@@ -313,6 +313,9 @@ impl State {
         }
     }
 }
+/// How long quitting waits for a sign-out request to Planning Center already under way (`stop_for_quit`): long enough
+/// for one that is answered promptly, never the request's own 15 seconds (issue 60).
+pub const QUIT_REVOKE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 /// A controller stopped in a lock hold (`halt`), to be cancelled and its receiver joined after.
 type Stopped = Option<(Arc<AuthController>, Option<CallbackServer>)>;
 
@@ -597,6 +600,23 @@ impl Connections {
             .ok()
             .and_then(|mut state| Self::halt(&mut state));
         Self::finish_stop(stopped);
+    }
+    /// `stop_current` for quitting (issue 60): the current controller is stopped as quitting (`AuthController::quit`),
+    /// so a sign-in it stops before its write (issue 57) isn't signed out at Planning Center, and its receiver is
+    /// waited for as `stop_current` waits, except a sign-out request under way (any of them), given at most
+    /// `QUIT_REVOKE_WAIT` before it is left to finish on its own. Quitting runs on the app's main thread; Cancel, a
+    /// sign-in's five minutes and another sign-in still sign out as before.
+    pub fn stop_for_quit(&self) {
+        let stopped = self.state.lock().ok().and_then(|mut state| {
+            state.session.as_ref()?.auth.quit();
+            Self::halt(&mut state)
+        });
+        if let Some((auth, receiver)) = stopped {
+            auth.cancel();
+            if let Some(mut receiver) = receiver {
+                receiver.stop_within(QUIT_REVOKE_WAIT, &|| auth.revoking());
+            }
+        }
     }
     /// Keeps a sign-in's browser receiver with its session, unless the session changed meanwhile.
     pub fn attach_receiver(

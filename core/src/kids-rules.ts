@@ -39,6 +39,13 @@ export const unplacedUncertain = (f: Finding) => f.tone === "look" && f.why.some
 const MAY_BE_SERVING = "Planning Center gave an answer Ozzie couldn't read for this person on this team, so they may be serving.";
 /** A background-check finding about someone included only because their answer couldn't be read: never "scheduled". */
 export const mayBeServing = (f: Finding) => f.kind === "background-check" && f.why.includes(MAY_BE_SERVING);
+/**
+ * Whether a kids count's asked and not-sent counts aren't known to a model, which then reads "not known" (tools.ts) or "?"
+ * (ask.ts), never 0: the system doesn't say whether a request was sent (Breeze: `waiting`), someone's answer couldn't be
+ * read (`unreadable`, third review of issue 50), or someone pending here is said only as confirmed at no service time
+ * (`pending_unplaced`, issue 61).
+ */
+export const kidsCountsUnknown = (f: Finding): boolean => Boolean(f.waiting?.length || f.unreadable?.length || f.pending_unplaced?.length);
 
 const isId = (v: unknown): v is string => typeof v === "string" && /^[1-9]\d{0,19}$/.test(v);
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -173,12 +180,15 @@ export function kidsFindings(capture: SundayCapture, rules: SundayRules, ctx: Ki
       // the no-time line or the unreadable line says.
       const said = new Set([...confirmed, ...noTime, ...unread]);
       const asked = people("U", true).filter(p => !said.has(p)), not_sent = people("U", false).filter(p => !asked.includes(p) && !said.has(p));
+      // Pending here too, but said only by the no-time line: how many are asked or not sent here isn't known (issue 61).
+      const pendingUnplaced = noTime.filter(p => people("U").includes(p));
       const interval = time === null ? null : times.get(time)!;
       findings.push({
         id: `kids:${team.team_id}:${time ?? "sunday"}`, key: JSON.stringify(["too-few-confirmed", team.team_id, interval?.starts_at ?? null]),
         kind: "too-few-confirmed", tone: uncertain ? "look" : "decision",
         position: { id: `kids:${team.team_id}`, team_id: team.team_id, name, interval },
         needed: team.min_confirmed, confirmed, asked, not_sent, ...(unread.length ? { unreadable: unread } : {}),
+        ...(pendingUnplaced.length ? { pending_unplaced: pendingUnplaced } : {}),
         why: [
           `Your Church rules ask for at least ${team.min_confirmed} confirmed people on this kids team at each service time.`,
           `Planning Center shows ${confirmed.length} confirmed for ${interval ? "this service time" : d.thisOne}.`,

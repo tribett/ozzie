@@ -59,6 +59,12 @@ export interface Finding {
    * Absent when there is no one (Planning Center since issue 59).
    */
   unreadable?: string[];
+  /**
+   * too-few-confirmed (Planning Center): people the no-time line says (confirmed at no service time) who are also pending
+   * at this time. They are said by that line only, never as asked or not sent, so how many are asked or not sent here
+   * isn't known to a model (issue 61). Absent when there is no one.
+   */
+  pending_unplaced?: string[];
   /** background-check: what Planning Center People shows. Never a check's status, dates or other details. */
   check?: "none-current" | "expires-before-sunday" | "expires-on-sunday";
   /** Where and when this finding's facts were read, when that isn't the Services check (background-check). */

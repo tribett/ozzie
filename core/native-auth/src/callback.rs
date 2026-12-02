@@ -120,6 +120,24 @@ impl CallbackServer {
             let _ = worker.join();
         }
     }
+    /// As `stop`, for quitting (issue 60): waits for the receiver as `stop` does, except that once `bound` has passed
+    /// while `leave()` holds (a sign-out request to Planning Center under way), it stops waiting and leaves the
+    /// receiver to end on its own, or with the process. Returns whether the receiver had ended.
+    pub fn stop_within(&mut self, bound: Duration, leave: &dyn Fn() -> bool) -> bool {
+        self.stop.store(true, Ordering::SeqCst);
+        let Some(worker) = self.worker.take() else {
+            return true;
+        };
+        let started = std::time::Instant::now();
+        while !worker.is_finished() {
+            if started.elapsed() >= bound && leave() {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let _ = worker.join();
+        true
+    }
 }
 impl Drop for CallbackServer {
     fn drop(&mut self) {

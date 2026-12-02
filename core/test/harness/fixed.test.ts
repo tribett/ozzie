@@ -132,7 +132,9 @@ describe("fixed/vocabulary.json", () => {
     expect([...seen.sources].sort()).toEqual([...VOCABULARY.sources].filter(s => !otherSystems.has(s)).sort());
     expect(VOCABULARY.sources.filter(s => otherSystems.has(s))).toEqual(["B1 Church", "Breeze", "Genesis"]);
     // No key the vocabulary lists is unused by every fixture but a few rare ones.
-    const rare = new Set(["status_differs_by_time", "left_out_for_length", "decision", "changed_since_decision", "reason", "scheduled_to_lead_not_accepted", "too_old_to_treat_as_current", "reads_not_completed"]);
+    const rare = new Set(["status_differs_by_time", "left_out_for_length", "decision", "changed_since_decision", "reason", "scheduled_to_lead_not_accepted", "too_old_to_treat_as_current", "reads_not_completed",
+      // A kids count with an answer Ozzie couldn't read: B1 Church's, Breeze's and Planning Center's own tests (issue 61).
+      "answer_unreadable"]);
     for (const k of VOCABULARY.payload_keys) if (!rare.has(k)) expect(seen.keys, k).toContain(k);
   }, 60_000);
 

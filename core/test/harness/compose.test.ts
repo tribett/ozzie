@@ -538,6 +538,28 @@ describe("kids teams and background checks, answered on this Mac without the AI"
     expect(written.paragraphs.at(-1)).toMatch(/checked \{\{checked:2026-11-20T10:00-05:00\}\}\./u);
   });
 
+  it("the question Ask prepares gives Planning Center's timed rows on the church's clock, on a Mac set to another zone (issue 62)", () => {
+    const data = kidsData();
+    expect(data.brief!.time_zone).toBe("America/New_York");
+    const timed = (mac: string) => {
+      const was = process.env.TZ;
+      process.env.TZ = mac;
+      try {
+        expect(Intl.DateTimeFormat().resolvedOptions().timeZone).toBe(mac);
+        const q = new Harness({ workspace_id: "w", data, skills, runtime: new TsLoop(), model: async () => { throw new Error("no model"); }, now: () => FRESH })
+          .prepare("Are the kids teams covered?");
+        if (!q.ok) throw new Error(q.refusal);
+        // Each finding row with a service time (N, M, W, B, A, U): its kind and time.
+        return q.asked.context.facts.split("\n").flatMap(l => /^F\d+ \| [NMWBAU] \| /u.test(l) ? [`${l.split(" | ")[1]} ${l.split(" | ")[3]}`] : []);
+      } finally { if (was === undefined) delete process.env.TZ; else process.env.TZ = was; }
+    };
+    const church = timed("America/New_York");
+    // The kids count and the role that needs people, at the 9:30 service.
+    expect(church).toEqual(expect.arrayContaining(["A 2026-11-22 09:30-10:30", "N 2026-11-22 09:30-10:30"]));
+    expect(church.every(t => /^[A-Z] 2026-11-22 (09:30|11:00)-/u.test(t)), church.join(", ")).toBe(true);
+    for (const mac of ["America/Los_Angeles", "Asia/Tokyo", "UTC"]) expect(timed(mac), mac).toEqual(church);
+  });
+
   it("the fictional import's time is when Ozzie read it: this Mac's clock; the import's own event times keep the church's (polish 4)", async () => {
     const data = harnessData();
     const tools = new HarnessTools(data, new HarnessSession(), { now: () => FRESH });

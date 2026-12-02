@@ -30,7 +30,7 @@
   },
   "envelope_keys": ["tool", "source", "check_time", "completeness", "payload"],
   "payload_keys": [
-    "ages", "approval", "asked_for", "asked_no_answer", "bookings", "changed_since_decision", "check_in_after_sundays_in_a_row", "check_in_means", "check_ins", "church_rule",
+    "ages", "answer_unreadable", "approval", "asked_for", "asked_no_answer", "bookings", "changed_since_decision", "check_in_after_sundays_in_a_row", "check_in_means", "check_ins", "church_rule",
     "clashes", "confirmed", "decision", "draft", "draft_id", "due", "ends_at", "event", "fact", "findings", "follow_ups", "gaps", "group_meetings", "import",
     "imported_at", "items", "kept_on_this_mac", "kind", "label", "lead_role", "leads_not_accepted", "left_out", "left_out_for_length", "listed_for_role", "mode",
     "needed", "needs", "needs_a_decision", "needs_confirmation", "no_overlap_found", "open_need", "order", "overlap", "pending", "pending_means",

@@ -441,6 +441,50 @@ fn kids_counts_are_shared_as_placeholders_and_a_background_check_never_is() {
     }
 }
 
+#[test]
+fn a_kids_count_says_how_many_answers_couldnt_be_read_as_a_count_only() {
+    // Issue 61: the overview row carries how many answers Ozzie couldn't read (`answer_unreadable`), with asked and not
+    // sent as not known. Native accepts it, for agent_step and the shared copy alike; a name there never is.
+    let names = roster();
+    let unread = KIDS_OVERVIEW.replacen(
+        r#""asked_no_answer":0,"request_not_sent":0,"#,
+        r#""asked_no_answer":"not known","request_not_sent":"not known","answer_unreadable":1,"#,
+        1,
+    );
+    assert_ne!(unread, KIDS_OVERVIEW);
+    assert!(tool_message_ok(&unread, "sunday.overview", &names));
+    assert!(checked_envelopes(std::slice::from_ref(&unread), &names).is_ok());
+    for (label, bad) in [
+        (
+            "a name",
+            unread.replacen(
+                r#""answer_unreadable":1"#,
+                r#""answer_unreadable":"Riley Thornbury""#,
+                1,
+            ),
+        ),
+        (
+            "free text",
+            unread.replacen(
+                r#""answer_unreadable":1"#,
+                r#""answer_unreadable":"one person""#,
+                1,
+            ),
+        ),
+        (
+            "another key",
+            unread.replacen("answer_unreadable", "answers_unreadable", 1),
+        ),
+    ] {
+        assert!(!tool_message_ok(&bad, "sunday.overview", &names), "{label}");
+        assert_eq!(
+            checked_envelopes(&[bad], &names),
+            Err(ShareError::Invalid),
+            "{label}"
+        );
+    }
+}
+
 /// A not-checked result holding `line` among what wasn't checked.
 fn not_checked_with(line: &str) -> String {
     format!(

@@ -36,7 +36,7 @@ import { roomRules, type SundayOperations } from "../operations-capture.js";
 import type { OperationsResult } from "../operations-findings/index.js";
 import { shownUncertainties, type BriefPerson, type Finding, type SundayBrief } from "../sunday-brief.js";
 import { isOperationsRead, LIVE_CHECK_VALID_MS, type SundayCapture, type SundayRules } from "../sunday-capture.js";
-import { backgroundChecksOn, forModels } from "../kids-rules.js";
+import { backgroundChecksOn, forModels, kidsCountsUnknown } from "../kids-rules.js";
 import { SYSTEMS } from "../church-systems/types.js";
 import { applyDecisions, type DecidedItem, type DecisionChoice, type SundayDecision } from "../sunday-decisions.js";
 import { HARNESS_LIMITS, NATIVE_TOOL_ALLOWLIST, type Completeness, type ToolEnvelope, type ToolName, type ToolSpec } from "./contract.js";
@@ -654,13 +654,16 @@ export class HarnessTools {
         case "streak": Object.assign(base, { person: this.#person(f.person_id), sundays_in_a_row: f.sundays ?? NOT_KNOWN }); break;
         case "worth-a-look": Object.assign(base, { reads_not_completed: own.failed, too_old_to_treat_as_current: !!f.stale }); break;
         // Counts only: who is confirmed or pending stays on this Mac. Where the system doesn't say whether a request was
-        // sent (Breeze: `waiting`), or someone's answer couldn't be read (`unreadable`: they may be asked or not sent too,
-        // and aren't counted there), neither count is known, never 0 (third review of issue 50).
+        // sent (Breeze: `waiting`), someone's answer couldn't be read (`unreadable`: they may be asked or not sent too,
+        // and aren't counted there), or someone pending here is said only as confirmed at no service time
+        // (`pending_unplaced`), neither count is known, never 0 (third review of issue 50, issue 61). How many answers
+        // couldn't be read is a count of its own, only when there is one (issue 61).
         case "too-few-confirmed": {
-          const unknown = Boolean(f.waiting?.length || f.unreadable?.length);
+          const unknown = kidsCountsUnknown(f);
           Object.assign(base, { role: this.#role(f), time: span(f.position?.interval, zone), confirmed: f.confirmed?.length ?? 0,
             needed: f.needed ?? NOT_KNOWN, asked_no_answer: unknown ? NOT_KNOWN : f.asked?.length ?? 0,
-            request_not_sent: unknown ? NOT_KNOWN : f.not_sent?.length ?? 0, ages: AGES });
+            request_not_sent: unknown ? NOT_KNOWN : f.not_sent?.length ?? 0, ...(f.unreadable?.length ? { answer_unreadable: f.unreadable.length } : {}),
+            ages: AGES });
           break;
         }
         // Each role as Planning Center still counts the person on it (as groups.clashes): never an open role.

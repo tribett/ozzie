@@ -384,12 +384,15 @@ describe("an answer Ozzie couldn't read, said as B1 Church says it (issue 59)", 
     for (const min of [2, 3]) {
       const data = dataOf(oneOfEach(), min);
       expect(await overviewRow(data)).toMatchObject({ confirmed: 1, needed: min, asked_no_answer: "not known", request_not_sent: "not known" });
+      // How many answers couldn't be read, as a count (issue 61).
+      expect(await overviewRow(data)).toMatchObject({ answer_unreadable: 1 });
       expect(askLine(data)).toMatch(new RegExp(` \\| 1 \\| ${min} \\| \\? \\| \\?${min === 2 ? " \\| u" : ""}$`, "u"));
     }
     const plain = nov22Capture();
     addMember(plain, "451", "551", "U", ["9001"]);
     const data = dataOf(plain, 2);
     expect(await overviewRow(data)).toMatchObject({ confirmed: 1, needed: 2, asked_no_answer: 1, request_not_sent: 0 });
+    expect(await overviewRow(data)).not.toHaveProperty("answer_unreadable");
     expect(askLine(data)).toMatch(/ \| 1 \| 2 \| 1 \| 0$/u);
   });
 
@@ -467,7 +470,27 @@ describe("an answer Ozzie couldn't read, said as B1 Church says it (issue 59)", 
     expect(nurseryCount(probe(), 2).why.join(" ")).toContain("doesn't show which service time 1 confirmed person serves");
     expect(spoken(probe(), 2).sections.find(s => s.id === "looks")!.sentences).toContain(
       "Only one confirmed person in Nursery at the 9:30 AM service. Your Church rules ask for at least 2. Planning Center doesn't show which service time some confirmed people serve, so it's worth a look.");
-    expect(await overviewRow(dataOf(probe(), 2))).toMatchObject({ tone: "worth a look", confirmed: 1, needed: 2, asked_no_answer: 0, request_not_sent: 0 });
+    // What a model reads: 551 is pending here but said only by the no-time line, so how many are asked or not sent here
+    // isn't known, never 0 (issue 61). Ozzie on this Mac says the counts the finding holds, as before.
+    expect(nurseryCount(probe(), 2).pending_unplaced).toEqual(["551"]);
+    expect(await overviewRow(dataOf(probe(), 2))).toMatchObject({ tone: "worth a look", confirmed: 1, needed: 2, asked_no_answer: "not known", request_not_sent: "not known" });
+    expect(await overviewRow(dataOf(probe(), 2))).not.toHaveProperty("answer_unreadable");
+    expect(askLine(dataOf(probe(), 2))).toMatch(/ \| 1 \| 2 \| \? \| \? \| u$/u);
+    expect((await localAsk(dataOf(probe(), 2)))[0]).toBe(
+      "Worth a look: Nursery at 9:30 AM on November 22 has 1 confirmed person, and your Church rules ask for at least 2. Pending isn't counted, and Ozzie doesn't check ages.");
+    // Not sent at 9:30 instead of asked: the same.
+    const unsent = () => { const c = nov22Capture(); addMember(c, "451", "551", "C", []); addMember(c, "452", "551", "U", ["9001"], null); return c; };
+    expect(await overviewRow(dataOf(unsent(), 2))).toMatchObject({ asked_no_answer: "not known", request_not_sent: "not known" });
+    expect(askLine(dataOf(unsent(), 2))).toMatch(/ \| 1 \| 2 \| \? \| \? \| u$/u);
+    // Someone else asked here beside them: the finding's own count is still said on this Mac.
+    const another = unsent();
+    addMember(another, "453", "553", "U", ["9001"]);
+    expect(nurseryCount(another, 2)).toMatchObject({ asked: ["553"], not_sent: [], pending_unplaced: ["551"] });
+    expect(await overviewRow(dataOf(another, 2))).toMatchObject({ asked_no_answer: "not known", request_not_sent: "not known" });
+    expect((await localAsk(dataOf(another, 2)))[0]).toBe(
+      "Worth a look: Nursery at 9:30 AM on November 22 has 1 confirmed person, and your Church rules ask for at least 2. 1 more is asked with no answer yet. Pending isn't counted, and Ozzie doesn't check ages.");
+    // A decision (rule 3) says them as asked, with no no-time line: known counts, as before.
+    expect(nurseryCount(probe(), 3)).not.toHaveProperty("pending_unplaced");
   });
 
   it("\"This isn't right\" holds only while the same people couldn't be read", () => {

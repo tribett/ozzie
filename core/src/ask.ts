@@ -53,7 +53,7 @@
 import type { AttentionReport } from "./attention-import/index.js";
 import { roleWithService, serviceOfTeam, type BriefPerson, type Finding, type SundayBrief, type TeamServices } from "./sunday-brief.js";
 import { applyDecisions, type DecisionChoice, type SundayDecision } from "./sunday-decisions.js";
-import { BACKGROUND_LINE, forModels } from "./kids-rules.js";
+import { BACKGROUND_LINE, forModels, kidsCountsUnknown } from "./kids-rules.js";
 import { BOOKS, containsName, fold, nameTerms, NOT_OURS, UNSPACED } from "./draft-request.js";
 import { backgroundWording, newerCharacter } from "./harness/background-wording.js";
 import { SUNDAY_WORDS, type DayWords } from "./service-day.js";
@@ -422,10 +422,11 @@ export function buildAskContext(session: AskSession, sources: AskSources, option
       case "streak": add(0, id, "K", person(f.person_id), f.sundays ?? "?"); break;
       case "worth-a-look": add(0, id, "G", brief.sources.failed.length, f.stale ? "s" : "-"); break;
       // Kids rules: counts only for the team (background checks never reach here). Where a church system doesn't say
-      // whether a request was sent (`waiting`) or an answer couldn't be read (`unreadable`), asked and not sent aren't
-      // known: "?", never 0 (third review of issue 50).
+      // whether a request was sent (`waiting`), an answer couldn't be read (`unreadable`) or someone pending here is said
+      // only as confirmed at no service time (`pending_unplaced`), asked and not sent aren't known: "?", never 0 (third
+      // review of issue 50, issue 61).
       case "too-few-confirmed": {
-        const unknown = Boolean(f.waiting?.length || f.unreadable?.length);
+        const unknown = kidsCountsUnknown(f);
         add(0, id, "A", r, where, f.confirmed?.length ?? 0, f.needed ?? "?", unknown ? "?" : f.asked?.length ?? 0, unknown ? "?" : f.not_sent?.length ?? 0,
           ...(f.tone === "look" ? ["u"] : []));
         break;

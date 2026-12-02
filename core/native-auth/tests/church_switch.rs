@@ -2205,3 +2205,40 @@ fn s4_a_sign_in_stopped_before_it_says_so_itself_is_reported_as_cancelled() {
         (Some(ConnectionState::Cancelled), "1001".to_string())
     );
 }
+
+#[test]
+fn issue_60_a_sign_in_quit_after_its_write_still_signs_its_own_credential_out() {
+    // A one-click sign-in to 1001 stopped during its Keychain write puts the older sign-in back and signs its own new
+    // credential out, whether Cancel (`stop_current`) or quitting (`stop_for_quit`) stopped it: only a sign-in stopped
+    // before its write is left unsigned-out by quitting (issue 60 review, Low 1). The older sign-in is kept either way.
+    for quitting in [false, true] {
+        let (store, pco, c) = on_1001();
+        let kept = store.raw("1001");
+        *store.slow_put.lock().unwrap() = Some(("1001".into(), Duration::from_millis(600)));
+        pco.signs_in_to("1001");
+        let finder = c.prepare_finder().unwrap();
+        let callback = callback_for(&finder);
+        let signing = {
+            let finder = finder.clone();
+            thread::spawn(move || finder.callback(&callback))
+        };
+        thread::sleep(Duration::from_millis(200)); // inside the finder's Keychain write
+        if quitting {
+            c.stop_for_quit();
+        } else {
+            c.stop_current();
+        }
+        assert_eq!(
+            signing.join().unwrap().err(),
+            Some(AuthError::Cancelled),
+            "quitting {quitting}"
+        );
+        assert_eq!(store.raw("1001"), kept, "quitting {quitting}");
+        assert_eq!(
+            pco.revoked(),
+            [format!("{APP}/fictional-refresh-1001-1")],
+            "quitting {quitting}"
+        );
+        assert!(!finder.revoking());
+    }
+}
