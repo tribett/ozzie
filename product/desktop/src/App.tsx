@@ -47,7 +47,7 @@ import { composeAnswer } from "../../../core/src/harness/compose.js";
 import { parseRequest } from "../../../core/src/harness/responsibilities.js";
 import {
   askOzzie, buildHarnessData, createAppHarness, desktopRecorder, devLoop, enableDebugLines, grantedFor, localTriggers, procedures as loadProcedures, systemHarnessCapture,
-  keptWriteup, lookAtWhoCouldHelp, otherServiceData, PROCEDURE_ORDER, stepNotes, type LoopChoice,
+  keptWriteup, lookAtWhoCouldHelp, otherServiceData, PROCEDURE_ORDER, stepNotes, writeupAfterTooMany, type LoopChoice,
 } from "./harness-bridge.js";
 import { modelSteps, procedureTitle, type TaskRow } from "./harness-words.js";
 import { KeptCards } from "./cards-page.js";
@@ -815,13 +815,18 @@ export function App() {
       const observer = desktopRecorder().task("skill", r.skill_id, trigger ? `job:${r.template}:${trigger}` : undefined);
       // A pause aborts the run's signal, which stops the AI work at once (the loop cancels its step and tools).
       const outcome = await h.runSkill(r.skill_id, { onEvent: observer.onEvent, ...(signal ? { signal } : {}) });
-      void desktopRecorder().idle().then(() => setLedgerVersion(v => v + 1));
       const ai_steps = modelSteps(outcome.events);
       // A "limit" from a spent allowance, not this run's own limit, as native named it (review G).
       const native = stepNotes.take(outcome.events[0]?.task_id ?? "");
       if (outcome.status !== "verified" || !outcome.answer) {
-        return { status: outcome.status, code: outcome.code, writeup: null, ai_steps, allowance: allowanceSpent(native), noCredit: native === "no-credit" };
+        // The AI's answer listed more facts than Ozzie checks in one answer: Ozzie writes the write-up itself from what the
+        // task read, marked as its own and recorded as written on this Mac (owner decision 2026-12-02, issue 75). Only then.
+        // A pause right after the refusal: no write-up of Ozzie's own and no record of one, as with Ask's fallback (review L1).
+        const own = signal?.aborted ? null : writeupAfterTooMany(h, outcome, native, r.skill_id, desktopRecorder());
+        void desktopRecorder().idle().then(() => setLedgerVersion(v => v + 1));
+        return { status: outcome.status, code: outcome.code, writeup: own, ai_steps, allowance: allowanceSpent(native), noCredit: native === "no-credit" };
       }
+      void desktopRecorder().idle().then(() => setLedgerVersion(v => v + 1));
       const writeup = keptWriteup(h, outcome);
       const task = outcome.events[0]?.task_id;
       if (task) desktopRecorder().ended(task, composeAnswer(outcome.answer, outcome.evidence).kind);
@@ -2129,7 +2134,8 @@ export function App() {
           church={onSystem ? undefined : <CheckInsSunday capture={capture} rules={rules} names={capture?.names ?? {}} feedback={feedback} now={now} />}
           more={!onSystem && ofWatched && capture ? <ReadMore {...moreProps} place="service" reads={capture.reads} onCheck={() => { void check(); }} /> : undefined}
           beside={card => <ChurchOwnWords state={sourcesState} card={card} onOpen={target => { churchSources.focus(target); setPage("lists"); }} />} />)}
-        {page === "rules" && <RulesPage rules={rules} onChange={setRules} positions={positions} fictional={fictional} peopleGranted={peopleOk} keptElsewhere={Object.entries(rulesByChurch.kept).map(([organization, k]) => ({ organization, ...(k.name ? { name: k.name } : {}) }))}
+        {page === "rules" && <RulesPage rules={rules} onChange={setRules} positions={positions} fictional={fictional} peopleGranted={peopleOk}
+          checked={onSystem ? !!(sys.capture && systemChurchKey && placeholderScope(sys.capture) === systemChurchKey) : capture !== null || alsoShownCaptures.some(p => p.capture)} keptElsewhere={Object.entries(rulesByChurch.kept).map(([organization, k]) => ({ organization, ...(k.name ? { name: k.name } : {}) }))}
           leaders={capture ? teamLeaders(capture) : {}} names={capture?.names ?? {}} rooms={capture ? captureRooms(capture) : []}
           procedures={orderedProcedures} focus={focusProcedure} church={onSystem || onGenesis ? null : <ChurchReadsRules rules={rules} onChange={setRules} capture={capture} status={status} />}
           procedureDay={others.length && !offPc ? MANY_SERVICES : undefined}

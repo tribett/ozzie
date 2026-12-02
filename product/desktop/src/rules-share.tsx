@@ -36,6 +36,8 @@ export const SHARE_MORE = {
   nothingNew: "There's nothing new to add from this file.",
   /** After saving, only when it happens (owner decision 2026-12-02, review N2). */
   notInCheck: (n: number) => `${n} left out because their team, role or room isn't in the latest check.`,
+  /** Before the church's first check (owner decision 2026-12-02, issue 73). */
+  notCheckedYet: (n: number) => `${n} left out because Ozzie hasn't checked your services yet.`,
   /** The preview's group headings (owner decision 2026-12-02, review L1). */
   groups: { kids: "Kids teams", notices: "Notices", stop: "Stop flagging", always: "Always prepare" } satisfies Record<ImportGroup, string>,
   /** Under Kids teams, for each Planning Center kids team added while the kids rules ask for background checks. */
@@ -71,11 +73,12 @@ export function RulesShare({ rules, onChange, here, panels = nativePanels, now =
   const out = rulesFileOf(rules, here);
   const count = rulesInFile(out);
   const leftOut = rulesLeftOutOfFile(rules, here);
+  const leftOutLine = (n: number) => here.checked === false ? SHARE_MORE.notCheckedYet(n) : SHARE_MORE.notInCheck(n);
   const share = async () => {
     setSaid(null);
     try {
       if (await panels.save(rulesFileText(out))) {
-        setSaid({ text: SHARE_MORE.saved, ...(leftOut > 0 ? { more: SHARE_MORE.notInCheck(leftOut) } : {}), tone: "ok" });
+        setSaid({ text: SHARE_MORE.saved, ...(leftOut > 0 ? { more: leftOutLine(leftOut) } : {}), tone: "ok" });
       }
     } catch (error) {
       if (!code(error).includes("busy")) setSaid({ text: SHARE_MORE.notSaved, tone: "problem" });
@@ -102,7 +105,7 @@ export function RulesShare({ rules, onChange, here, panels = nativePanels, now =
       <button type="button" className="btn btn-quiet" onClick={() => { void open(); }}>{SHARE_WORDS.add}</button>
     </div>
     {/* With nothing to share, says why: no rules yet, or every one is for a team, role or room not in the latest check (review L2). */}
-    {count === 0 && <p className="small">{leftOut > 0 ? SHARE_MORE.notInCheck(leftOut) : SHARE_MORE.noRules}</p>}
+    {count === 0 && <p className="small">{leftOut > 0 ? leftOutLine(leftOut) : SHARE_MORE.noRules}</p>}
     {/* Always there, so what it says next is heard (review L7); empty until something is saved, added or refused. */}
     <div role="status" className={said ? said.tone === "ok" ? "panel-ok rules-share-said" : "small rules-share-said pc-failed" : undefined}>
       {said && <>{said.tone === "ok" && <Icon name="check" small />}<span>{said.text}{said.more && <span className="small rules-share-more">{said.more}</span>}</span></>}</div>

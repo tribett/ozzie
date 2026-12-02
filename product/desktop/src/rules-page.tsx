@@ -67,7 +67,7 @@ export const SYSTEM_RULES = (w: SystemWords) => w.system === "genesis"
 export const LEAD_EMPTY_HELP = "Leave a team's box empty if that team doesn't need a scheduled lead.";
 
 /** Church rules are the church's own settings. Changing one re-checks what was already read; it never reads or writes Planning Center. */
-export function RulesPage({ rules, onChange, positions, leaders = {}, names = {}, rooms = [], procedures = null, focus = null, keptElsewhere = [], church = null, procedureDay, systemKids = null, panels, fictional = false, peopleGranted = false }: {
+export function RulesPage({ rules, onChange, positions, leaders = {}, names = {}, rooms = [], procedures = null, focus = null, keptElsewhere = [], church = null, procedureDay, systemKids = null, panels, fictional = false, peopleGranted = false, checked = true }: {
   rules: SundayRules; onChange: (r: SundayRules) => void; positions: PositionLabel[];
   /** Team leaders Planning Center lists, by team (null when that read didn't complete). Names resolve on this Mac. */
   leaders?: Record<string, string[] | null>; names?: Record<string, string>;
@@ -97,6 +97,8 @@ export function RulesPage({ rules, onChange, positions, leaders = {}, names = {}
   fictional?: boolean;
   /** Whether the Planning Center connection includes People, which the background-check read needs (review M1). */
   peopleGranted?: boolean;
+  /** Whether this church has a check yet; before its first, the rules file's left-out line says so (issue 73). */
+  checked?: boolean;
 }) {
   const d = useDay();
   const w = useSystemWords();
@@ -122,6 +124,7 @@ export function RulesPage({ rules, onChange, positions, leaders = {}, names = {}
     system: w.system, church: other && systemKids?.system === w.system ? systemKids.church : null,
     positions, rooms: other ? [] : rooms, kidsChoices: other && systemKids?.system === w.system ? systemKids.choices : [],
     ...(!other && services ? { services } : {}), ...(!other ? { peopleGranted } : {}),
+    ...(checked ? {} : { checked: false }),
   };
   const leaderText = (team: string) => {
     const ids = Object.hasOwn(leaders, team) ? leaders[team] : undefined;

@@ -17,7 +17,7 @@ import { bundledSkills } from "../../../core/src/harness/bundled-skills.js";
 import type { AgentRuntime, AgentStepReply, FailureCode, ModelStep, Skill, TaskEvent, TaskOutcome, ToolEnvelope } from "../../../core/src/harness/contract.js";
 import { REFUSALS } from "../../../core/src/ask.js";
 import {
-  asksAboutChecksOrKids, asksAboutCoverage, canDoFor, chosenSources, decisionsLeftOut, isDecisionQuestion, isNothingToDecide, kidsAnswer, kidsQuestion, NOTHING_OPEN, nothingOpenAt, onPage, openDecisions,
+  asksAboutChecksOrKids, asksAboutCoverage, canDoFor, chosenSources, composeRead, decisionsLeftOut, isDecisionQuestion, isNothingToDecide, kidsAnswer, kidsQuestion, NOTHING_OPEN, nothingOpenAt, onPage, openDecisions,
   rosterAnswer, rosterNote, rosterQuestion, type KidsQuestion, type LocalAnswer,
 } from "../../../core/src/harness/compose.js";
 import { reminderDraft, restoreReminder } from "../../../core/src/reminder-draft.js";
@@ -546,9 +546,16 @@ export class LedgerRecorder {
    * running, one tool event per read, verified, and kept as "on-this-mac" so What happened says where it was answered.
    * Name-free like every task; no model step. Best effort, like every ledger call.
    */
-  answeredHere(evidence: readonly ToolEnvelope[]): void {
+  answeredHere(evidence: readonly ToolEnvelope[]): void { this.#here("ask", ASK_SKILL, evidence); }
+  /**
+   * A job's write-up Ozzie wrote itself on this Mac after the AI's answer listed more facts than Ozzie checks in one answer
+   * (`writeupAfterTooMany`), as a "skill" task under the job's procedure, recorded the same way as `answeredHere`: one tool
+   * event for each result it wrote from (the AI's task's own), verified, kept as "on-this-mac". The AI's task stays failed.
+   */
+  wroteHere(skillId: string, evidence: readonly ToolEnvelope[]): void { this.#here("skill", skillId, evidence); }
+  #here(kind: "ask" | "skill", skillId: string, evidence: readonly ToolEnvelope[]): void {
     const id = this.#newId();
-    const observer = this.task("ask", ASK_SKILL);
+    const observer = this.task(kind, skillId);
     let sequence = 0;
     const emit = (type: TaskEvent["type"], detail = "") => observer.onEvent({ task_id: id, sequence: ++sequence, at: new Date().toISOString(), type, detail });
     this.started(id, "on-this-mac");
@@ -819,6 +826,37 @@ export function keptWriteup(harness: Harness, outcome: TaskOutcome): { lines: st
     gaps: [...new Set([...evidenceGaps([...outcome.evidence, ...rowSources(harness, outcome)], mode), ...systemGaps(harness.data, outcome.evidence)])],
     steps: outcomeSteps(outcome.events, outcome.evidence, mode),
   };
+}
+
+/**
+ * A job's write-up Ozzie writes itself (owner decision 2026-12-02, issue 75), kept like `keptWriteup` and marked as
+ * Ozzie's (`composed`): every fact the task's lookups read (core compose.ts composeRead), in Ozzie's order, so the
+ * overview's rows stand in the Services page's own order; never the AI's ids, never ranking anyone, people as id tokens.
+ * Where those facts came from and when, what wasn't complete, and the AI task's own steps. Null when they hold no fact.
+ */
+export function composedWriteup(harness: Harness, outcome: TaskOutcome): { lines: string[]; based_on: string; gaps: string[]; steps: string[]; composed: true } | null {
+  const own = composeRead(outcome.evidence, harness.data.brief?.day ?? null, harness.tools);
+  if (!own.paragraphs.length) return null;
+  const mode = harness.data.mode;
+  const sources = [...outcome.evidence, ...chosenSources(own.facts, outcome.evidence, harness.tools.rowSources())];
+  return {
+    lines: own.paragraphs.map(p => own.fill(harness.keep(p))), based_on: basedOnEvidence(sources, mode),
+    gaps: [...new Set([...evidenceGaps(sources, mode), ...systemGaps(harness.data, outcome.evidence)])],
+    steps: outcomeSteps(outcome.events, outcome.evidence, mode),
+    composed: true,
+  };
+}
+/**
+ * A job's run whose AI answer native refused as listing more facts than Ozzie checks in one answer (`native`: the step's
+ * code, StepNotes; the task failed as `fidelity`): Ozzie's own write-up (`composedWriteup`), recorded as written on this
+ * Mac under the job's procedure (`skill`; LedgerRecorder.wroteHere) beside the AI's failed task. Null for anything else,
+ * which keeps no write-up and says why, as before.
+ */
+export function writeupAfterTooMany(harness: Harness, outcome: TaskOutcome, native: string | undefined, skill: string, recorder?: LedgerRecorder | null): ReturnType<typeof composedWriteup> {
+  if (native !== "too-many-facts" || outcome.status !== "failed" || outcome.code !== "fidelity") return null;
+  const own = composedWriteup(harness, outcome);
+  if (own) recorder?.wroteHere(skill, outcome.evidence);
+  return own;
 }
 
 // ---- "Ask Ozzie to look at who could help" (audit item 9) -----------------------------------------------------------

@@ -221,8 +221,19 @@ export interface NoticedItem {
  * What the AI wrote for a run, in the form kept on this Mac: Ozzie's own sentences for the facts it chose, people as id
  * tokens (core session.ts `Harness.keep`), where those facts came from and when, what wasn't complete, and the steps.
  */
-export interface Written { lines: string[]; based_on: string; gaps: string[]; steps: string[] }
-/** What a run with an AI model prepared: a verified write-up, or why there is none. */
+export interface Written {
+  lines: string[]; based_on: string; gaps: string[]; steps: string[];
+  /**
+   * Ozzie wrote it itself from every fact the run's lookups read, because the AI's answer listed more facts than Ozzie
+   * checks in one answer (harness-bridge.ts `composedWriteup`; owner decision 2026-12-02, issue 75): none of it is the AI's
+   * choice, and it is shown with the approved sentence that says so.
+   */
+  composed?: true;
+}
+/**
+ * What a run with an AI model prepared: a verified write-up, Ozzie's own after the AI's answer listed too many facts (the
+ * AI's task failed, `writeup.composed`), or why there is none.
+ */
 export interface Prepared {
   status: "verified" | "failed" | "cancelled"; code: FailureCode | null; writeup: Written | null; ai_steps: number;
   /** A "limit" that was an AI help allowance (the route's cap, today's steps, the church's managed allowance), not the run's own. */
@@ -1122,7 +1133,7 @@ export function createRunner(deps: RunnerDeps): ChurchRunner {
       if (!why) {
         try { ready = await guard(hooks.prepare(r, grant, capture, abort.signal, trigger)); }
         catch (error) { if (error !== CANCELLED && !abort.signal.aborted) ready = null; else why = "stopped"; }
-        why ??= !ready ? "unavailable" : ready.status === "verified" && ready.writeup ? null : whyNot(ready.code, ready.allowance, ready.noCredit);
+        why ??= !ready ? "unavailable" : ready.writeup && (ready.status === "verified" || ready.writeup.composed) ? null : whyNot(ready.code, ready.allowance, ready.noCredit);
       }
       const about = { item: item.id, responsibility_id: r.id, run_id: grant.run_id, organization: capture.organization, at: item.at };
       if (why !== "off" && why !== "stopped") {

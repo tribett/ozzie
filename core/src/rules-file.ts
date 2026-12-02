@@ -253,6 +253,11 @@ export interface RulesHere {
    * (sunday_check.rs, review M1). Absent or false: the preview never says a background check will be read.
    */
   peopleGranted?: boolean;
+  /**
+   * False before this church's first check: nothing is in a check yet, so what is left out is said that way (issue 73).
+   * Absent means a check exists.
+   */
+  checked?: boolean;
 }
 /**
  * Whether what a scope is about is in this church's latest check: a team by its id, a role by its exact name on that

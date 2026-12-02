@@ -279,6 +279,12 @@ export const composedHow = (d: DayWords) => "The names Ozzie read from Planning 
   "Background checks never reach the AI. Nothing was sent to anyone, and nothing in Planning Center changed.";
 /** How that answer ended, in its short account. */
 export const COMPOSED_ENDED = `The AI's answer listed more than ${MAX_FACTS} facts, so Ozzie wrote this answer itself from what it read.`;
+/**
+ * Under a job's write-up Ozzie wrote itself, because the AI's answer listed more facts than Ozzie checks in one answer
+ * (harness-bridge.ts `composedWriteup`; owner decision 2026-12-02, issue 75, its approved words): the AI was asked, but none
+ * of it is the AI's choice. Also how that write-up ended in its short account, and in What happened.
+ */
+export const COMPOSED_WRITEUP_NOTE = `Ozzie wrote this write-up itself from what it read. The AI's answer listed more than ${MAX_FACTS} facts, more than Ozzie checks in one answer, so it isn't shown.`;
 export const KEPT_STEP = "Looked at background checks, kept on this Mac";
 
 /**
@@ -614,7 +620,10 @@ export function taskAccount(row: TaskRow, options: { start?: TaskStart | undefin
       else if (end === "nothing-needs-a-decision") ended = "Nothing needed a decision.";
       else if (end === "not-covered") ended = "What Ozzie read didn't answer it, and the answer said so.";
       else if (end === "draft") ended = "Answered with a draft note for you to read and send yourself.";
-      else ended = row.kind === "ask" ? "Answered." : job ? "Finished. Ozzie wrote up the facts the AI chose, and the write-up is with this job." : "Finished. Ozzie wrote up the facts the AI chose.";
+      // A job's write-up Ozzie wrote itself after the AI's answer listed too many facts (LedgerRecorder.wroteHere): never
+      // the facts the AI chose.
+      else if (row.kind === "skill" && start === "on-this-mac") ended = COMPOSED_WRITEUP_NOTE;
+      else ended = row.kind === "ask" ? "Answered." : job ?"Finished. Ozzie wrote up the facts the AI chose, and the write-up is with this job." : "Finished. Ozzie wrote up the facts the AI chose.";
       break;
     case "failed":
       ended = tooManyFacts(row) ? "The AI's answer listed more facts than Ozzie checks in one answer, so it wasn't shown."

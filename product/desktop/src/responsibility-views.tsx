@@ -11,7 +11,7 @@ import {
 import type { Autostart } from "./background.js";
 import type { JobChurch, NoticedItem, Runner, RunnerView, SwitchQuestion, WriteUp } from "./responsibility-runner.js";
 import {
-  accountsText, areasText, assumedText, atText, daysText, foundText, isWeekdays, jobTitle, keepAbout, lifetimeChoice, lifetimeText, limitsText, missingAccess, NEVER_TEXT,
+  accountsText, areasText, assumedText, atText, COMPOSED_WRITEUP_HOW, daysText, foundText, isWeekdays, jobTitle, keepAbout, lifetimeChoice, lifetimeText, limitsText, missingAccess, NEVER_TEXT,
   NO_WRITEUP, NOTICE_WORDS, noticedBadge, noticedChanges, noticedTitle, offerText, oneOfEach, ONLY_WHILE, preparedTitle, purposeText, QUIT_LINE, refusalText, REPORT_CHOICES,
   reportText, runText, scheduleText, statusText, STOP_TEXT, templateTitle, watchesText, WATCH_HOW, whenText, WRITEUP_CHECK, WRITEUP_HOW, writeupHead,
 } from "./responsibility-words.js";
@@ -20,7 +20,7 @@ import { keepTitle, OPEN_SERVICES, SERVICES, Services, watchTitle } from "./day-
 import type { DayWords } from "../../../core/src/service-day.js";
 import { fillPeople } from "../../../core/src/harness/session.js";
 import { onDayPage } from "../../../core/src/ask.js";
-import { aiText, jobStarted } from "./harness-words.js";
+import { aiText, COMPOSED_WRITEUP_NOTE, jobStarted, type Account } from "./harness-words.js";
 import { TaskAccount } from "./activity-page.js";
 import { Icon } from "./icons.js";
 import { zoneLabel } from "./proactive-page.js";
@@ -546,22 +546,38 @@ export function WriteUpBlock({ item, writeup, names, now }: {
   // With no AI route set up the card simply shows the check (review H, L15); "stopped" was a pause during the write-up.
   if (writeup.kind !== "written") return writeup.why === "off" || writeup.why === "stopped" ? null
     : <p className="small writeup-none"><Icon name="info" small />{say(NO_WRITEUP[writeup.why ?? "unavailable"])}</p>;
-  const started = item.trigger ? jobStarted(item.template, item.trigger, atText(item.at, now).replace(/^(?:at|on) /u, "")) : null;
+  const shown = writeupHow(item, writeup, now, say);
   return <section className="writeup" aria-label="Ozzie's write-up">
     <p className="writeup-head">{writeupHead(item, now)}</p>
     {(writeup.gaps?.length ?? 0) > 0 && <div className="stack-tight"><span className="badge b-look"><Icon name="eye" small />Worth a look</span>
       <ul className="list">{writeup.gaps!.map(g => <li key={g}><Icon name="dot" small />{onDayPage(g, d)}</li>)}</ul></div>}
     <div className="writeup-lines">{(writeup.lines ?? []).map((l, i) => <p key={i}>{fillPeople(l, names)}</p>)}</div>
+    {/* Ozzie wrote it itself: marked as its own, under it (owner decision 2026-12-02, issue 75). */}
+    {writeup.composed && <p className="small">{COMPOSED_WRITEUP_NOTE}</p>}
     {writeup.based_on && <p className="ask-based"><Icon name="check" small />{writeup.based_on}</p>}
     <button type="button" className="btn btn-quiet btn-sm ask-how" aria-expanded={how} onClick={() => setHow(!how)}><Icon name="info" small />See how this works</button>
     {how && <div className="ask-how-body stack-tight">
-      <TaskAccount account={{
-        started: [started, say(WRITEUP_CHECK)].filter(Boolean).join(" "), looked: writeup.steps ?? [],
-        ai: aiText("skill", undefined, writeup.ai_steps ?? 0, true), ended: "Ozzie wrote the lines above from the facts the AI chose.",
-      }} />
-      <p className="small">{say(WRITEUP_HOW)}</p>
+      <TaskAccount account={shown.account} />
+      <p className="small">{shown.how}</p>
     </div>}
   </section>;
+}
+/**
+ * A written write-up's "See how this works": its short account and the line under it. One Ozzie wrote itself (`composed`)
+ * says how many times the AI was asked without saying it chose the facts, ends with the approved sentence, and leaves out
+ * that the AI chose which facts to show (owner decision 2026-12-02, issue 75).
+ */
+export function writeupHow(item: Pick<NoticedItem, "template" | "at" | "trigger">, writeup: Pick<WriteUp, "steps" | "ai_steps" | "composed">, now: string,
+  say: (text: string) => string = text => text): { account: Account; how: string } {
+  const started = item.trigger ? jobStarted(item.template, item.trigger, atText(item.at, now).replace(/^(?:at|on) /u, "")) : null;
+  const own = writeup.composed === true;
+  return {
+    account: {
+      started: [started, say(WRITEUP_CHECK)].filter(Boolean).join(" "), looked: writeup.steps ?? [],
+      ai: aiText("skill", undefined, writeup.ai_steps ?? 0, !own), ended: own ? COMPOSED_WRITEUP_NOTE : "Ozzie wrote the lines above from the facts the AI chose.",
+    },
+    how: say(own ? COMPOSED_WRITEUP_HOW : WRITEUP_HOW),
+  };
 }
 
 // ---- Today -------------------------------------------------------------------------------------------

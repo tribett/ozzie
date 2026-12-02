@@ -256,8 +256,16 @@ export const NO_WRITEUP: Readonly<Record<"off" | "spent" | "no-credit" | "run-li
   unverified: "No write-up this time: the AI's answer didn't check out against what Ozzie read, so it isn't shown. This card shows what Ozzie's own check of Planning Center found.",
   unavailable: "No write-up this time: it couldn't be prepared. This card shows what Ozzie's own check of Planning Center found.",
 });
+const HOW_LABELS = "The AI saw labels such as [Person 1] and [Role 1], never the names Ozzie read; Ozzie put the names back on this Mac.";
+const HOW_CHOSE = "The AI only chose which facts to show, and Ozzie wrote every sentence here.";
+const HOW_OWN = "What this card counts, and any notice, came from Ozzie's own check, not from the AI. Nothing was sent to anyone, and nothing in Planning Center changed.";
 /** "See how this works" under a write-up, after its steps. */
-export const WRITEUP_HOW = "The AI saw labels such as [Person 1] and [Role 1], never the names Ozzie read; Ozzie put the names back on this Mac. The AI only chose which facts to show, and Ozzie wrote every sentence here. What this card counts, and any notice, came from Ozzie's own check, not from the AI. Nothing was sent to anyone, and nothing in Planning Center changed.";
+export const WRITEUP_HOW = [HOW_LABELS, HOW_CHOSE, HOW_OWN].join(" ");
+/**
+ * The same under a write-up Ozzie wrote itself (marked `composed`), without the sentence that the AI chose the facts: it
+ * chose none of them (owner decision 2026-12-02, issue 75). No new words.
+ */
+export const COMPOSED_WRITEUP_HOW = [HOW_LABELS, HOW_OWN].join(" ");
 /** The first step of a write-up's account: Ozzie's own check came first, with no AI. */
 export const WRITEUP_CHECK = "Ozzie read Planning Center and worked out what it found itself, with no AI.";
 

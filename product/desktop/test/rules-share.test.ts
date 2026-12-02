@@ -108,12 +108,12 @@ describe("Add these rules?", () => {
 });
 
 describe("sharing and adding, pressed", () => {
-  async function mount(rules: SundayRules, panels: RulesFilePanels) {
+  async function mount(rules: SundayRules, panels: RulesFilePanels, at: RulesHere = here) {
     const { act } = await import("react");
     const { createRoot } = await import("react-dom/client");
     const changes: SundayRules[] = [];
     const root = createRoot(dom.root as unknown as Element);
-    const render = async (r: SundayRules) => { await act(async () => { root.render(React.createElement(RulesShare, { rules: r, onChange: n => { changes.push(n); }, here, panels, now: () => "2026-12-02T09:00:00Z" })); }); };
+    const render = async (r: SundayRules) => { await act(async () => { root.render(React.createElement(RulesShare, { rules: r, onChange: n => { changes.push(n); }, here: at, panels, now: () => "2026-12-02T09:00:00Z" })); }); };
     await render(rules);
     const press = async (label: string) => { await act(async () => { dom.press(dom.button(label)!); await Promise.resolve(); await Promise.resolve(); }); };
     return { changes, press, render, unmount: async () => { await act(async () => { root.unmount(); }); } };
@@ -150,6 +150,13 @@ describe("sharing and adding, pressed", () => {
     expect(status?.textContent).toContain("Saved.");
     expect(status?.textContent).toContain("2 left out because their team, role or room isn't in the latest check.");
     await m.unmount();
+    // Before the church's first check, the line inside the status says so instead (issue 73).
+    const first = await mount(withStops, { save: async () => true, open: async () => null }, { ...here, checked: false });
+    await first.press(SHARE_WORDS.share);
+    const said = nodes(dom.root as unknown as Node).find(n => n.getAttribute?.("role") === "status");
+    expect(said?.textContent).toContain(SHARE_MORE.notCheckedYet(2));
+    expect(said?.textContent).not.toContain("latest check");
+    await first.unmount();
     // A cancelled save says nothing at all.
     const c = await mount(withStops, { save: async () => false, open: async () => null });
     await c.press(SHARE_WORDS.share);
@@ -163,6 +170,17 @@ describe("sharing and adding, pressed", () => {
     const t = text(renderToStaticMarkup(React.createElement(RulesShare, { rules: onlyGone, onChange: () => undefined, here })));
     expect(t).toContain("1 left out because their team, role or room isn't in the latest check.");
     expect(t).not.toContain(SHARE_MORE.noRules);
+  });
+
+  it("before the church's first check, says Ozzie hasn't checked yet instead of 'the latest check' (owner decision 2026-12-02, issue 73)", () => {
+    const onlyGone: SundayRules = { ...base, feedback: [{ type: "stop", id: "s1", kind: "lead-missing", scope: { team_id: "4040404" }, labels: {}, at: "2026-12-01T15:00:00Z" }] };
+    const t = text(renderToStaticMarkup(React.createElement(RulesShare, { rules: onlyGone, onChange: () => undefined, here: { ...here, positions: [], rooms: [], checked: false } })));
+    expect(SHARE_MORE.notCheckedYet(1)).toBe("1 left out because Ozzie hasn't checked your services yet.");
+    expect(t).toContain(SHARE_MORE.notCheckedYet(1));
+    expect(t).not.toContain("latest check");
+    // With a check, the approved sentence as before.
+    const after = text(renderToStaticMarkup(React.createElement(RulesShare, { rules: onlyGone, onChange: () => undefined, here: { ...here, checked: true } })));
+    expect(after).toContain(SHARE_MORE.notInCheck(1));
   });
 
   it("Cancel changes nothing; Add these rules adds exactly what was shown, then says how many", async () => {

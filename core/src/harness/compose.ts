@@ -19,7 +19,7 @@ import { rosterNeedsYou, rosterSummary, type Finding, type RosterRole } from "..
 import { canRemind } from "../reminder-draft.js";
 import { applyDecisions, type DecidedItem } from "../sunday-decisions.js";
 import { namesACheck } from "./background-wording.js";
-import type { ToolEnvelope } from "./contract.js";
+import { NATIVE_TOOL_ALLOWLIST, type ToolEnvelope } from "./contract.js";
 import { parseAnswer, type AnswerKind } from "./fixed.js";
 import { checkTime } from "./session.js";
 import { FACT_LISTS, localIso, NO_TEAM, OVERVIEW_FOLLOW_UP, OVERVIEW_GROUP, OVERVIEW_ROOM, OVERVIEW_UNCONFIRMED, rowAt, type HarnessData, type HarnessTools, type RowSources, type Scope, type UnverifiedPart } from "./tools.js";
@@ -482,12 +482,16 @@ function factsIn(evidence: readonly ToolEnvelope[]): Map<string, Fact> {
   });
   return out;
 }
-/** Ozzie's order: the order the tools gave the facts in, with each list of people in label order. Never the model's. */
-function ordered(facts: readonly Fact[]): Fact[] {
-  const byId = [...facts].sort((a, b) => a.id - b.id);
+/**
+ * Ozzie's order: the order the tools gave the facts in, with each list of people in label order. Never the model's.
+ * `rank`: which tool's results come first (composeRead: the tools' fixed order, not the order they were looked up in);
+ * by default the order they were looked up in.
+ */
+function ordered(facts: readonly Fact[], rank: (f: Fact) => number = () => 0): Fact[] {
+  const byId = [...facts].sort((a, b) => rank(a) - rank(b) || a.id - b.id);
   const group = (f: Fact) => f.list !== null && PERSON_LISTS.has(f.list) ? `${f.envelope}:${f.list}` : `#${f.id}`;
   const first = new Map<string, number>();
-  for (const f of byId) if (!first.has(group(f))) first.set(group(f), f.id);
+  byId.forEach((f, i) => { if (!first.has(group(f))) first.set(group(f), i); });
   return byId.sort((a, b) => first.get(group(a))! - first.get(group(b))! ||
     (labelNumber(a.row["person"]) || 0) - (labelNumber(b.row["person"]) || 0) || a.id - b.id);
 }
@@ -567,9 +571,10 @@ function grouped(rows: readonly { tone: string; text: string }[], lead: Row | nu
 
 /**
  * Ozzie's lines for the chosen facts, in Ozzie's order, the notes said after them, and what puts in the words only this
- * Mac knows (`local`, held as labels of their own until then; nothing to put in without it).
+ * Mac knows (`local`, held as labels of their own until then; nothing to put in without it). `rank`: as for `ordered`.
  */
-function composeLines(facts: readonly string[], evidence: readonly ToolEnvelope[], day: Day, local: OnThisMac | null = null): { lines: string[]; after: string[]; fill: (shown: string) => string } {
+function composeLines(facts: readonly string[], evidence: readonly ToolEnvelope[], day: Day, local: OnThisMac | null = null,
+  rank?: (f: Fact) => number): { lines: string[]; after: string[]; fill: (shown: string) => string } {
   const system = otherSystemOf(evidence);
   const all = factsIn(evidence);
   const picked = facts.flatMap(id => all.get(id) ?? []);
@@ -587,7 +592,7 @@ function composeLines(facts: readonly string[], evidence: readonly ToolEnvelope[
   // A room or follow-up chosen both from the overview and from its own tool is said once, in its own tool's fuller words.
   const ownRows = new Set(picked.filter(f => f.tool !== "sunday.overview" && f.list !== null).flatMap(keysOf));
   const chosen = byTeam(ordered(picked.filter(f => !(f.tool === "sunday.overview" && f.list === "findings"
-    && (f.row["kind"] === OVERVIEW_ROOM || f.row["kind"] === OVERVIEW_FOLLOW_UP) && keysOf(f).some(k => ownRows.has(k))))));
+    && (f.row["kind"] === OVERVIEW_ROOM || f.row["kind"] === OVERVIEW_FOLLOW_UP) && keysOf(f).some(k => ownRows.has(k)))), rank));
   // Each fact's sentence as it was always written (`key`, with every date and each overview row's own tone), which decides
   // what is said once; what is shown can leave out what the answer already said.
   const rendered = chosen.flatMap(f => {
@@ -666,6 +671,22 @@ export function composeFacts(facts: readonly string[], evidence: readonly ToolEn
 }
 
 /**
+ * Every fact a task's lookups read, said as an answer choosing them all would say them, without an answer's limit on how
+ * many: in Ozzie's order (`ordered`), each said once. The results are taken in the tools' fixed order
+ * (NATIVE_TOOL_ALLOWLIST: the overview first, so its rows, and the fuller sentences said in their place, stand in the
+ * Services page's own order), never the order the AI looked them up in. For a job's write-up Ozzie writes itself when the
+ * AI's answer listed more facts than Ozzie checks in one answer (owner decision 2026-12-02, issue 75). Never the AI's ids,
+ * and only what the results hold: background checks never reach a tool result. `facts`: every id said from, for where
+ * they came from (chosenSources); `fill` as for an answer.
+ */
+export function composeRead(evidence: readonly ToolEnvelope[], day: DayWords | null = null, local: OnThisMac | null = null): { paragraphs: string[]; facts: string[]; fill: (shown: string) => string } {
+  const facts = [...factsIn(evidence).keys()];
+  const tools: readonly string[] = NATIVE_TOOL_ALLOWLIST;
+  const { lines, after, fill } = composeLines(facts, evidence, day, local, f => tools.indexOf(f.tool));
+  return { paragraphs: lines.length ? [...lines, ...after] : [], facts, fill };
+}
+
+/**
  * The paragraphs for a verified answer (verify.ts), in placeholder form. A fact without a sentence is left out rather
  * than guessed at; an answer left with nothing to say says what wasn't covered. `day`: the watched service's day words
  * (the brief's `day`), so the answer names its real day and page; without them it uses the plan's date and neutral words,
@@ -715,11 +736,12 @@ export function overviewRowSources(row: Row, unconfirmed: readonly string[]): st
  * check's own read time and with each source's own completeness (`rows`, tools.ts rowSources; the overview's own when
  * unknown): the overview's source is Planning Center Services, so without these "Based on" wouldn't name the source of a
  * follow-up it says, and a Calendar read that didn't complete would go unsaid beside the room it left uncertain.
+ * `answer`: the answer's text, or the ids Ozzie said itself (composeRead).
  */
-export function chosenSources(answer: string, evidence: readonly ToolEnvelope[], rows: RowSources | null): Pick<ToolEnvelope, "source" | "check_time" | "completeness">[] {
+export function chosenSources(answer: string | readonly string[], evidence: readonly ToolEnvelope[], rows: RowSources | null): Pick<ToolEnvelope, "source" | "check_time" | "completeness">[] {
   const all = factsIn(evidence), out: Pick<ToolEnvelope, "source" | "check_time" | "completeness">[] = [];
   const unconfirmed = rows?.unconfirmed ?? ["Planning Center Calendar", "Planning Center People"];
-  for (const id of parseAnswer(answer)?.facts ?? []) {
+  for (const id of typeof answer === "string" ? parseAnswer(answer)?.facts ?? [] : answer) {
     const f = all.get(id);
     if (!f || f.tool !== "sunday.overview" || f.list !== "findings") continue;
     const envelope = evidence[f.envelope]!;
