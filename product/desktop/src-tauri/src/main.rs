@@ -45,6 +45,8 @@ mod card_names;
 mod church_sources;
 // B1 Church, Breeze and Genesis, read-only: keys through the native key window, reads through core/church-systems.
 mod church_systems;
+// Church rules saved to a file the person sends themselves, and added from one (issue 67): Ozzie's own panels only.
+mod rules_file;
 mod key_sheet;
 // "Let Ozzie make changes you confirm, one at a time": add one person to an open role in Planning
 // Center, unconfirmed with the request waiting, after the leader's yes (core `change`). Off by default.
@@ -2048,6 +2050,8 @@ fn main() {
             church_sources::church_source_set,
             church_sources::church_source_remove,
             church_sources::church_sources_forget_all,
+            rules_file::rules_file_save,
+            rules_file::rules_file_open,
             church_sources::church_link_add,
             church_sources::church_link_read,
             church_sources::church_link_remove,

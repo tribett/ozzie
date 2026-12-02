@@ -504,6 +504,16 @@ body { background: #FAF6EE; }
 .oz .quit-question { width: 100%; max-width: 480px; display: flex; flex-direction: column; gap: 12px; padding: 22px 24px; border-radius: 14px; background: var(--surface); color: var(--ink); border: 1px solid var(--line-strong); box-shadow: 0 18px 50px rgba(0, 0, 0, .25); }
 .oz .quit-question h2 { display: flex; align-items: center; gap: 8px; }
 .oz .quit-question .find-next { flex-wrap: wrap; gap: 8px 12px; }
+/* "Add these rules?" (rules-share.tsx, issue 67): the same question over the page, its list scrolling when long. */
+.oz .rules-preview { max-width: 560px; max-height: calc(100vh - 32px); overflow-y: auto; }
+.oz .rules-preview-list { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 8px; }
+.oz .rules-preview-list li > span { display: block; }
+/* Its groups (Kids teams, Notices, Stop flagging, Always prepare): a heading, the list, and any note under it. */
+.oz .rules-preview-group { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
+.oz .rules-preview-group h3 { font-size: var(--t-md); margin: 0; }
+.oz .rules-share .find-next { flex-wrap: wrap; gap: 8px 12px; }
+.oz .rules-share-said { margin-top: 10px; }
+.oz .rules-share-more { display: block; margin-top: 4px; }
 /* Drop-down menus (audit item 22b): WebKit draws a native select about 22px tall whatever its height says, so the page
    draws them instead: 44px tall, with their own arrow in the text colour. */
 .oz select { -webkit-appearance: none; appearance: none; min-height: 44px; padding: 8px 40px 8px 14px; border: 1px solid var(--control); border-radius: 10px;

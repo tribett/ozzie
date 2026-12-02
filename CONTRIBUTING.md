@@ -56,6 +56,46 @@ change touches and what is closed on purpose.
    model, or to anything in the rules above needs a second, independent
    review. Say so in the pull request.
 
+## Proposing a suggested Church rule
+
+Church rules shows a few ready-made rules ("Suggested rules") for a church's
+own teams or roles whose names fit one, for example "Nursery: at least 2
+confirmed people at each service time." Each is added only when a person
+presses Add, and they can change or remove it afterwards. The rules live in
+[core/rules-library/](core/rules-library/README.md), which explains the file
+format. Anyone can propose one by pull request. Copy this checklist into the
+pull request and tick each line:
+
+- [ ] **A kind Ozzie already checks.** The rule uses a kind listed in
+      `LIBRARY_KINDS` (`core/src/rules-library.ts`). A new kind of check is a
+      separate change with its own issue and tests, not a library rule.
+- [ ] **True for every church system.** The sentence is true on Planning
+      Center, B1 Church and Breeze, as each one really counts (Planning Center
+      at each service time; B1 Church by team; Breeze by role name), and the
+      rule offers nothing on a system that can't check it (Genesis has no
+      volunteer schedules).
+- [ ] **Plain English.** One short sentence a church leader reads without
+      help. None of the words the app never uses (see "Plain language").
+- [ ] **No names.** No person's name, and no example church's real team or
+      people, in the rule, its words or its example.
+- [ ] **No scoring or ranking of people.** The rule counts roles and
+      schedules. It never rates, ranks or labels a person.
+- [ ] **Nothing on the never-list.** Nothing in
+      [docs/handoff/NEVER-LIST.md](docs/handoff/NEVER-LIST.md): no message
+      sent, no pastoral or spiritual content, no change to a church's system.
+- [ ] **Matching words that fit.** The `words` are the church's own words a
+      team or role with this need is usually called, lowercase, and you have
+      thought about teams they would wrongly fit. A team or role name
+      with one of the library's `exclude` words (one that greets families at
+      the door) isn't matched; add to them rather than narrowing a rule.
+- [ ] **Tests pass.** `core/test/rules-library.test.ts` reads every file in
+      the library strictly and checks each `example` is the sentence Ozzie
+      says for it.
+- [ ] **Left for the project owner.** Leave `owner_yes` as `null`. A rule is
+      offered in the app only after an independent review and the project
+      owner's yes for that rule in a release, which sets `owner_yes` to that
+      day's date.
+
 ## Licence
 
 Ozzie is licensed under Apache-2.0. By contributing you agree that your

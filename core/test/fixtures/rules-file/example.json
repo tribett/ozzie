@@ -1,0 +1,66 @@
+{
+  "format": "ozzie-church-rules",
+  "version": 1,
+  "system": "planning-center",
+  "kids": [
+    {
+      "id": "7593352",
+      "min_confirmed": 2,
+      "name": "Nursery, Nursery Lead"
+    },
+    {
+      "id": "7593354",
+      "min_confirmed": 1,
+      "name": "Lyrics"
+    }
+  ],
+  "notices": [
+    {
+      "kind": "needs-people",
+      "level": "right-away"
+    },
+    {
+      "kind": "streak",
+      "level": "briefing"
+    }
+  ],
+  "stop": [
+    {
+      "kind": "lead-missing",
+      "scope": {
+        "team_id": "7593352"
+      },
+      "labels": {
+        "team": "Nursery"
+      }
+    },
+    {
+      "kind": "room-overlap",
+      "scope": {
+        "room_id": "887596"
+      },
+      "labels": {
+        "room": "Fellowship Hall"
+      }
+    },
+    {
+      "kind": "streak",
+      "scope": {
+        "team_id": "7593350",
+        "position": "Greeter"
+      },
+      "labels": {}
+    }
+  ],
+  "always": [
+    {
+      "kind": "pending",
+      "action": "prepare-reminder",
+      "scope": {
+        "team_id": "7593354",
+        "position": "Lyrics"
+      },
+      "labels": {}
+    }
+  ]
+}

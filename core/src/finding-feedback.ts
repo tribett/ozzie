@@ -86,6 +86,9 @@ const NEVER_HIDDEN: ReadonlySet<string> = new Set(["worth-a-look"]);
  */
 const NEVER_STOPPED: ReadonlySet<string> = new Set(["worth-a-look", "needs-people", "too-few-confirmed", "background-check"]);
 
+/** Whether "Stop flagging this" can ever apply to a kind (rules-file.ts reads a shared file by the same rule). */
+export const stoppableKind = (kind: string) => !NEVER_STOPPED.has(kind);
+
 const hasScope = (s: FeedbackScope) => SCOPE_KEYS.some(k => s[k] !== undefined);
 const omit = (s: FeedbackScope, key: keyof FeedbackScope): FeedbackScope => Object.fromEntries(Object.entries(s).filter(([k]) => k !== key)) as FeedbackScope;
 /** Every part an entry names matches the finding. An entry that names nothing matches nothing. */

@@ -1,0 +1,39 @@
+{
+  "format": "ozzie-rules-library",
+  "version": 1,
+  "exclude": ["check-in", "checkin", "greeter", "greeters", "guest", "guests"],
+  "rules": [
+    {
+      "id": "nursery-two-confirmed",
+      "kind": "kids-count",
+      "words": ["nursery", "infant", "infants", "babies"],
+      "min_confirmed": 2,
+      "example": "Nursery: at least 2 confirmed people at each service time.",
+      "owner_yes": "2026-12-01"
+    },
+    {
+      "id": "toddlers-two-confirmed",
+      "kind": "kids-count",
+      "words": ["toddler", "toddlers"],
+      "min_confirmed": 2,
+      "example": "Toddlers: at least 2 confirmed people at each service time.",
+      "owner_yes": "2026-12-02"
+    },
+    {
+      "id": "preschool-two-confirmed",
+      "kind": "kids-count",
+      "words": ["preschool", "pre-school", "pre-k", "prek"],
+      "min_confirmed": 2,
+      "example": "Preschool: at least 2 confirmed people at each service time.",
+      "owner_yes": "2026-12-02"
+    },
+    {
+      "id": "kids-two-confirmed",
+      "kind": "kids-count",
+      "words": ["kids", "children", "childrens", "elementary"],
+      "min_confirmed": 2,
+      "example": "Kids: at least 2 confirmed people at each service time.",
+      "owner_yes": "2026-12-02"
+    }
+  ]
+}

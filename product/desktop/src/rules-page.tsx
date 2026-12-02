@@ -17,6 +17,9 @@ import { useSystemWords, type SystemWords } from "./church-system.js";
 import { dayName, pageRef, procedurePurpose, SERVICES } from "./day-phrases.js";
 import { procedureTitle } from "./harness-words.js";
 import { ProcedureBody } from "./procedure-text.js";
+import { RulesShare, type RulesFilePanels } from "./rules-share.js";
+import { SuggestedRules } from "./suggested-rules.js";
+import type { RulesHere } from "../../../core/src/rules-file.js";
 
 /**
  * A room's rule, stored with the other rules. "Not shared" is the only room rule, with its setup
@@ -64,7 +67,7 @@ export const SYSTEM_RULES = (w: SystemWords) => w.system === "genesis"
 export const LEAD_EMPTY_HELP = "Leave a team's box empty if that team doesn't need a scheduled lead.";
 
 /** Church rules are the church's own settings. Changing one re-checks what was already read; it never reads or writes Planning Center. */
-export function RulesPage({ rules, onChange, positions, leaders = {}, names = {}, rooms = [], procedures = null, focus = null, keptElsewhere = [], church = null, procedureDay, systemKids = null }: {
+export function RulesPage({ rules, onChange, positions, leaders = {}, names = {}, rooms = [], procedures = null, focus = null, keptElsewhere = [], church = null, procedureDay, systemKids = null, panels, fictional = false, peopleGranted = false }: {
   rules: SundayRules; onChange: (r: SundayRules) => void; positions: PositionLabel[];
   /** Team leaders Planning Center lists, by team (null when that read didn't complete). Names resolve on this Mac. */
   leaders?: Record<string, string[] | null>; names?: Record<string, string>;
@@ -85,6 +88,15 @@ export function RulesPage({ rules, onChange, positions, leaders = {}, names = {}
    * what its last check offers to mark. Null for Planning Center, which keeps its own Kids teams section.
    */
   systemKids?: { system: OtherSystem; church: string; choices: readonly KidsChoice[]; untied: number } | null;
+  /** The save and open panels for sharing these rules (tests pass their own; the app's are native). */
+  panels?: RulesFilePanels | undefined;
+  /**
+   * The example church is showing: its teams are invented, so nothing is suggested for them, and no rules file is saved or
+   * added while it shows (review M2).
+   */
+  fictional?: boolean;
+  /** Whether the Planning Center connection includes People, which the background-check read needs (review M1). */
+  peopleGranted?: boolean;
 }) {
   const d = useDay();
   const w = useSystemWords();
@@ -96,14 +108,20 @@ export function RulesPage({ rules, onChange, positions, leaders = {}, names = {}
   const setRoom = (id: string, next: { setup_minutes: number } | null) => onChange(withRoomRule(rules, id, next));
   const teams = [...new Map(positions.map(p => [p.team_id, positions.filter(x => x.team_id === p.team_id).map(x => x.name)])).entries()];
   // With more than one service watched, each team says its service ("Greeter team · Youth Night"): two services' teams
-  // with the same roles are told apart (polish 2026-11-21).
-  const services = useTeamServices();
+  // with the same roles are told apart (polish 2026-11-21). `services` is read above, beside the rules file's view.
   // What the person typed, untrimmed, so a space between words survives; the rule itself is stored trimmed.
   const [typed, setTyped] = useState<Record<string, string>>({});
   const leadFor = (team: string) => rules.sundayLeads.find(l => l.team_id === team)?.lead_position ?? "";
   const setLead = (team: string, value: string) => {
     setTyped(t => ({ ...t, [team]: value }));
     onChange({ ...rules, sundayLeads: [...rules.sundayLeads.filter(l => l.team_id !== team), ...(value.trim() ? [{ team_id: team, lead_position: value.trim() }] : [])] });
+  };
+  // Sharing these rules by file (issue 67), for this church as its latest check has it. Genesis has no service rules.
+  const services = useTeamServices();
+  const here: RulesHere | null = w.system === "genesis" || fictional ? null : {
+    system: w.system, church: other && systemKids?.system === w.system ? systemKids.church : null,
+    positions, rooms: other ? [] : rooms, kidsChoices: other && systemKids?.system === w.system ? systemKids.choices : [],
+    ...(!other && services ? { services } : {}), ...(!other ? { peopleGranted } : {}),
   };
   const leaderText = (team: string) => {
     const ids = Object.hasOwn(leaders, team) ? leaders[team] : undefined;
@@ -121,8 +139,11 @@ export function RulesPage({ rules, onChange, positions, leaders = {}, names = {}
       <h2 className="h3">What Ozzie checks with {w.name}</h2>
       <p className="find-body">{SYSTEM_RULES(w)}</p>
     </section>}
-    {other && systemKids && w.system === systemKids.system && <SystemKidsRules rules={rules} onChange={onChange} system={systemKids.system} church={systemKids.church}
-      choices={systemKids.choices} untied={systemKids.untied} />}
+    {other && systemKids && w.system === systemKids.system && <><SystemKidsRules rules={rules} onChange={onChange} system={systemKids.system} church={systemKids.church}
+      choices={systemKids.choices} untied={systemKids.untied} />
+      {/* Suggested rules (issue 68): B1 Church's teams, by their name and roles; Breeze's roles, by name. */}
+      {!fictional && <SuggestedRules rules={rules} onChange={onChange} system={systemKids.system} church={systemKids.church}
+        candidates={systemKids.choices.map(c => ({ id: c.id, name: c.name, words: [c.name, ...c.roles] }))} />}</>}
     {keptElsewhere.length > 0 && <p className="banner"><Icon name="info" small /><span>Rules you set for the teams and rooms of {churchList(keptElsewhere)} are kept for {keptElsewhere.length === 1 ? "that church" : "those churches"} and don't apply here. They come back if Ozzie uses {keptElsewhere.length === 1 ? "that church" : "one of them"} again.</span></p>}
     {!other && <><section className="find" id="streak-rules">
       <h2 className="h3">Serving many weeks in a row</h2>
@@ -153,6 +174,11 @@ export function RulesPage({ rules, onChange, positions, leaders = {}, names = {}
       </div>)}
     </section>
     <KidsTeamsRules rules={rules} onChange={onChange} teams={teams} words={d} services={services} />
+    {/* Suggested rules (issue 68): a team fits by its positions' names, and is named as the kids section names it. */}
+    {!fictional && <SuggestedRules rules={rules} onChange={onChange} system="planning-center" candidates={teams.map(([team, names]) => {
+      const service = services && Object.hasOwn(services, team) ? services[team] : undefined;
+      return { id: team, name: `${names.join(", ")}${service ? ` · ${service}` : ""}`, mark: names.join(", "), words: names };
+    })} />}
     {church}
     <section className="find rule-rooms" id="rooms-rules">
       <h2 className="h3">Rooms</h2>
@@ -181,6 +207,7 @@ export function RulesPage({ rules, onChange, positions, leaders = {}, names = {}
     </section></>}
     {notice}
     <FromYourCards feedback={controls} />
+    {here && <RulesShare rules={rules} onChange={onChange} here={here} {...(panels ? { panels } : {})} />}
     {/* The AI's procedures read Planning Center's checks only (Ask, jobs, who could help): not shown for another system. */}
     {!other && procedures && procedures.length > 0 && <HowOzzieChecks procedures={procedures} focus={focus} day={procedureDay} />}
   </div>;
