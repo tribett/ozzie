@@ -54,8 +54,8 @@ const need = (b: SundayBrief, role: string) => b.findings.find(f => f.kind === "
 const mark = (f: Finding, choice: SundayDecision["choice"] = "covered-outside") => decide(f, choice, "A parent is covering", AT);
 /** An add made through Ozzie this session, as the Services page keeps its result (change-card.tsx ChangeResult). */
 const added = (f: Finding, plan: string, over: Partial<ChangeResult> = {}): ChangeResult => ({
-  id: 1, ask: { key: f.key, plan, service: WEEKEND, team: f.position!.team_id, role: f.position!.name, person: "512", full: "Sam Whitcombe", at: null },
-  plan, day: "2026-11-22", sentence: "", tone: "made", row: "9990001", undo: "can", addedAt: "2026-11-20T15:20:00Z", answer: null, offAt: null, ...over,
+  id: 1, ask: { key: f.key, plan, serviceTypeId: "1500", service: WEEKEND, team: f.position!.team_id, role: f.position!.name, person: "512", full: "Sam Whitcombe", at: null },
+  plan, day: "2026-11-22", sentence: "", tone: "made", mayBeOn: true, row: "9990001", undo: "can", addedAt: "2026-11-20T15:20:00Z", answer: null, offAt: null, ...over,
 });
 
 // Recorded from 0.5.7's code (d6c36f32) with no marks.

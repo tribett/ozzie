@@ -96,10 +96,11 @@ describe("whether Ozzie's window is on screen", () => {
     expect(s.count()).toBe(0);
   });
 
-  it("is the one way App asks whether its window is on screen", () => {
+  it("is the one way App asks whether its window is on screen (through on-screen-first.ts, with iOS's word on an iPhone or iPad)", () => {
     const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
-    expect(app).toContain("const onScreen = createWindowVisible(");
-    expect(app).toContain("useEffect(() => onScreen.subscribe(setShown), []);");
+    const first = readFileSync(new URL("../src/on-screen-first.ts", import.meta.url), "utf8");
+    expect(first.match(/createWindowVisible\(/g)).toHaveLength(1);
+    expect(app).toContain("useEffect(() => thisPageOnScreen().screen.subscribe(setShown), []);");
     expect(app.match(/visibilityState|hasFocus/g) ?? []).toEqual([]);
   });
 });

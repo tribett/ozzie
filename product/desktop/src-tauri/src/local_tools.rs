@@ -180,13 +180,13 @@ pub const MAX_IMAGE_PIXELS: u64 = 40_000_000;
 pub const MAX_TEXT_BYTES: usize = 16 * 1024;
 /// The Vision reader's pieces of text with their boxes, as JSON lines (the text itself is at most
 /// MAX_TEXT_BYTES; the reader refuses more).
-const MAX_PIECES_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_PIECES_BYTES: usize = 64 * 1024;
 const RECOGNITION_TIMEOUT: Duration = Duration::from_secs(30);
 /// Preparing compiles Apple's models the first time: about two minutes at most observed.
 const PREPARE_TIMEOUT: Duration = Duration::from_secs(300);
 /// Ozzie's fixed practice picture: two printed lines ("Ozzie is getting ready / to read cards on
 /// this Mac"), rendered once with Core Text. No person, no card.
-const PRACTICE_PICTURE: &[u8] = include_bytes!("../helpers/practice.png");
+pub(crate) const PRACTICE_PICTURE: &[u8] = include_bytes!("../helpers/practice.png");
 
 #[derive(Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -320,6 +320,7 @@ pub(crate) fn home() -> Option<PathBuf> {
 }
 
 /// The per-user cache folder macOS gives every program (/private/var/folders/…/C).
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 fn darwin_user_cache_dir() -> Option<PathBuf> {
     unsafe extern "C" {
         fn confstr(name: i32, buf: *mut std::ffi::c_char, len: usize) -> usize;
@@ -334,6 +335,11 @@ fn darwin_user_cache_dir() -> Option<PathBuf> {
     buf.truncate(len - 1);
     let path = PathBuf::from(String::from_utf8(buf).ok()?);
     path.canonicalize().ok()
+}
+/// Android has no `confstr` (spike, issue 76): the library would not load. No Mac card reader runs there anyway.
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+fn darwin_user_cache_dir() -> Option<PathBuf> {
+    None
 }
 
 /// Where Ozzie's Vision reader runs from and where Apple's recognizer keeps its compiled models.
@@ -396,8 +402,9 @@ impl CardReader {
     }
 }
 
-/// One piece of text the Vision reader found, with Vision's confidence in it (0 to 1) and its box
-/// (0 to 1 from the top left).
+/// One piece of text the Vision reader found, with Vision's confidence in it (0 to 1), its box
+/// (0 to 1 from the top left) and, when the reader gives it, the line's slope (photo heights down
+/// per photo width across, from its top corners).
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 struct Piece {
     t: String,
@@ -406,12 +413,15 @@ struct Piece {
     y: f64,
     w: f64,
     h: f64,
+    #[serde(default)]
+    s: Option<f64>,
 }
 
 /// A piece read with this confidence or less is unclear. Vision's accurate reader reported only
 /// 0.3, 0.5 or 1.0 on Ozzie's fictional cards, and its 0.5 readings were already garbled. Many
-/// misreadings still come back at 1.0, so a clear piece is never proof the reading is right.
-const UNCLEAR_AT_OR_BELOW: f64 = 0.5;
+/// misreadings still come back at 1.0, so a clear piece is never proof the reading is right. An
+/// iPhone's reader is the same Vision request (phone_cards.rs), so it uses this too.
+pub const UNCLEAR_AT_OR_BELOW: f64 = 0.5;
 
 /// A card's recognized text, and the lines of it (from 0) holding a piece read unclearly.
 #[derive(Debug, PartialEq, Eq)]
@@ -424,17 +434,192 @@ pub struct CardLines {
 /// printed label and the handwriting beside it read as one line ("Name: Alex Harbor") the way the
 /// card-field suggestions (core/src/card-fields.ts) expect. A piece joins a line when its height
 /// overlaps every piece already on it by at least half of the shorter one, so one tall piece can't
-/// pull in the row below. A gap of more than twice the taller line's height before the next line
+/// pull in the row below. A card photographed tilted is read straightened first, by the slope its
+/// readers' lines give (`card_slant`), so a label stays beside its words; a card read with no slant
+/// is read as it always was. A gap of more than twice the taller line's height before the next line
 /// is kept as an empty line, so printed words far below a request never read as more of it. A
 /// line is unclear when any of its pieces is. Nothing is repaired or reworded; malformed output
 /// from the reader is a failure, never a guess.
 pub fn card_lines(out: &[u8]) -> Result<CardLines, LocalToolError> {
+    card_lines_with(out, UNCLEAR_AT_OR_BELOW)
+}
+
+/// A slant this small or smaller is none: an upright card's long lines read within about 0.03 of level (Apple Vision on
+/// the fictional card), and a tilt of under a degree keeps each label beside its words anyway.
+const LEVEL: f64 = 0.02;
+/// A left edge drifting less than this, photo widths per photo height, hasn't moved: a pixel's unevenness, not a tilt.
+const UNEVEN: f64 = 0.01;
+/// A line narrower than this tells little about the card's tilt (a short label's corners can be off by 0.09).
+const WIDE: f64 = 0.1;
+
+/// The card's slant, photo heights down per photo width across: the middle of its lines' slopes, each counted by its
+/// width, from its wide lines (from all of them when none is wide); none when no line has a slope, or when it is within
+/// `LEVEL` of level. A slope steeper than 1 (45 degrees on a square photo) isn't a card's tilt and is left out.
+///
+/// Handwriting slopes on an upright card too, and most of a filled-in card's width is handwriting (review of
+/// 7ad018a2). So the lines' slant is kept only when the card's left edge drifts the way a card turned by that slant
+/// would (`left_drift_agrees`): on a tilted card the left edges of its lines, one under another on the card, move
+/// sideways down the photo; on an upright card with sloping handwriting they stay put. (A gate on how much of the wide
+/// lines' width reads level was tried and dropped: a card turned 1 degree read as level and lost a label.)
+fn card_slant(pieces: &[Piece]) -> f64 {
+    let slant = lines_slant(pieces);
+    if slant == 0.0 {
+        return 0.0;
+    }
+    if left_drift_agrees(pieces, slant) == Some(false) {
+        return 0.0;
+    }
+    slant
+}
+
+/// Whether the card's left edge drifts as a card turned by `slant` would; none when it can't be told (fewer than
+/// three lines starting near the left edge, or spread over less than four of their own line heights). The lines
+/// starting within 0.15 of the leftmost, with nothing to their left at their height (printed labels, a heading, not
+/// the words beside a label), start one under another on the card; turned, their left edges move sideways by
+/// `slant` divided by the photo's width over height, squared, for each photo height down, against it (a card turned
+/// so its lines fall to the right leans its left edge to the left going down), by at least an eighth of it for
+/// photos up to about 2.8 times as wide as they are tall (less where the handwriting slopes the same way as the
+/// tilt: about 2.2 to 2.4 for cards turned 3 to 6 degrees with handwriting 2 degrees more), and never by less than
+/// `UNEVEN`. The drift is a repeated median: for each line start, the middle of its slopes to the others, and the
+/// middle of those, so one odd start (a request begun further in, a date in the margin) can't swing it when there
+/// are four or more; with only three it still can, and the card is then read as that verdict says. A left edge that
+/// doesn't move, or moves the other way, is an upright card with sloping handwriting. The span is measured in the
+/// lines' own heights, not the photo's or the text's, so neither a card photographed small in a tall photo nor
+/// stray words above or below it stop it being told (reviews of b9ed814f and 53b9b2d1).
+fn left_drift_agrees(pieces: &[Piece], slant: f64) -> Option<bool> {
+    let leftmost = pieces.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
+    // A line with another to its left at the same height is a value beside its label, not the start of a line.
+    let first_on_its_line = |p: &Piece| {
+        !pieces
+            .iter()
+            .any(|q| q.x < p.x - 0.01 && q.y < p.y + p.h && p.y < q.y + q.h)
+    };
+    let starts: Vec<&Piece> = pieces
+        .iter()
+        .filter(|p| p.x <= leftmost + 0.15 && first_on_its_line(p))
+        .collect();
+    if starts.len() < 3 {
+        return None;
+    }
+    let column: Vec<(f64, f64)> = starts.iter().map(|p| (p.y + p.h / 2.0, p.x)).collect();
+    let mut heights: Vec<f64> = starts.iter().map(|p| p.h).collect();
+    heights.sort_by(f64::total_cmp);
+    let line_height = heights[heights.len() / 2];
+    let (low, high) = column
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), (y, _)| {
+            (l.min(*y), h.max(*y))
+        });
+    if high - low < 4.0 * line_height {
+        return None;
+    }
+    // For each line start, the middle of its slopes to the others; the drift is the middle of those (a repeated
+    // median: one odd start, a request begun further in or a date in the margin, moves none of them far).
+    let mut each: Vec<f64> = Vec::new();
+    for (i, (y1, x1)) in column.iter().enumerate() {
+        let mut slopes: Vec<f64> = column
+            .iter()
+            .enumerate()
+            .filter(|(j, (y2, _))| *j != i && (y2 - y1).abs() > 1e-9)
+            .map(|(_, (y2, x2))| (x2 - x1) / (y2 - y1))
+            .collect();
+        if slopes.is_empty() {
+            continue;
+        }
+        slopes.sort_by(f64::total_cmp);
+        each.push(slopes[slopes.len() / 2]);
+    }
+    if each.is_empty() {
+        return None;
+    }
+    each.sort_by(f64::total_cmp);
+    let drift = each[each.len() / 2];
+    Some(drift * slant < 0.0 && drift.abs() >= (slant.abs() / 8.0).max(UNEVEN))
+}
+
+/// The middle of the lines' slopes, each counted by its width, from the wide lines (all lines when none is wide), or
+/// none within `LEVEL` of level.
+fn lines_slant(pieces: &[Piece]) -> f64 {
+    let sloped: Vec<(f64, f64)> = pieces
+        .iter()
+        .filter_map(|p| p.s.filter(|s| s.abs() <= 1.0).map(|s| (s, p.w)))
+        .collect();
+    let mut chosen: Vec<(f64, f64)> = sloped.iter().copied().filter(|(_, w)| *w >= WIDE).collect();
+    if chosen.is_empty() {
+        chosen = sloped;
+    }
+    chosen.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let half = chosen.iter().map(|(_, w)| w).sum::<f64>() / 2.0;
+    let mut sum = 0.0;
+    let slant = chosen
+        .into_iter()
+        .find(|(_, w)| {
+            sum += w;
+            sum >= half
+        })
+        .map_or(0.0, |(s, _)| s);
+    if slant.abs() <= LEVEL { 0.0 } else { slant }
+}
+
+/// `pieces` in rows, top to bottom, as read straightened by `slant`: each piece's middle lowered by `slant` times the
+/// middle of its width, and its box as tall as its words (an upright box around words tilted by `slant` is taller by
+/// about `slant` times its width; never less than a quarter of it). A row's top and bottom are in those straightened
+/// terms, so the gap kept as an empty line is measured as on an upright card; each row holds indices into `pieces`.
+/// With no slant, every box is as the reader gave it.
+fn rows_at(pieces: &[Piece], slant: f64) -> Vec<(f64, f64, Vec<usize>)> {
+    let height = |p: &Piece| (p.h - slant.abs() * p.w).max(0.25 * p.h);
+    let middle = |p: &Piece| p.y + p.h / 2.0 - slant * (p.x + p.w / 2.0);
+    // With no slant, the reader's own top and bottom, to the last bit, as before any straightening.
+    let top = |p: &Piece| {
+        if slant == 0.0 {
+            p.y
+        } else {
+            middle(p) - height(p) / 2.0
+        }
+    };
+    let bottom = |p: &Piece| {
+        if slant == 0.0 {
+            p.y + p.h
+        } else {
+            middle(p) + height(p) / 2.0
+        }
+    };
+    let mut order: Vec<usize> = (0..pieces.len()).collect();
+    order.sort_by(|&a, &b| middle(&pieces[a]).total_cmp(&middle(&pieces[b])));
+    let same_row = |a: &Piece, b: &Piece| {
+        bottom(a).min(bottom(b)) - top(a).max(top(b)) >= 0.5 * height(a).min(height(b))
+    };
+    let mut rows: Vec<(f64, f64, Vec<usize>)> = Vec::new();
+    for i in order {
+        let piece = &pieces[i];
+        let (piece_top, piece_bottom) = (top(piece), bottom(piece));
+        match rows.last_mut() {
+            Some((row_top, row_bottom, row))
+                if row.iter().all(|&j| same_row(&pieces[j], piece)) =>
+            {
+                *row_top = row_top.min(piece_top);
+                *row_bottom = row_bottom.max(piece_bottom);
+                row.push(i);
+            }
+            _ => rows.push((piece_top, piece_bottom, vec![i])),
+        }
+    }
+    rows
+}
+
+/// `card_lines` for a reader whose confidence is on its own scale: a piece read with `unclear_at_or_below` or less is
+/// unclear. The Mac's Vision reader uses UNCLEAR_AT_OR_BELOW; a phone's ML Kit reader its own (phone_cards.rs).
+pub(crate) fn card_lines_with(
+    out: &[u8],
+    unclear_at_or_below: f64,
+) -> Result<CardLines, LocalToolError> {
     let mut pieces = Vec::new();
     for line in out.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
         let piece: Piece = serde_json::from_slice(line).map_err(|_| LocalToolError::Failed)?;
         let sane = |v: f64| v.is_finite() && (-0.01..=1.01).contains(&v);
         if ![piece.x, piece.y, piece.w, piece.h].into_iter().all(sane)
             || piece.h <= 0.0
+            || piece.s.is_some_and(|s| !s.is_finite())
             || !(0.0..=1.0).contains(&piece.c)
         {
             return Err(LocalToolError::Failed);
@@ -444,21 +629,15 @@ pub fn card_lines(out: &[u8]) -> Result<CardLines, LocalToolError> {
             pieces.push(Piece { t: text, ..piece });
         }
     }
-    pieces.sort_by(|a, b| (a.y + a.h / 2.0).total_cmp(&(b.y + b.h / 2.0)));
-    let same_row =
-        |a: &Piece, b: &Piece| (a.y + a.h).min(b.y + b.h) - a.y.max(b.y) >= 0.5 * a.h.min(b.h);
-    let mut rows: Vec<(f64, f64, Vec<Piece>)> = Vec::new();
-    for piece in pieces {
-        let (top, bottom) = (piece.y, piece.y + piece.h);
-        match rows.last_mut() {
-            Some((row_top, row_bottom, row)) if row.iter().all(|p| same_row(p, &piece)) => {
-                *row_top = row_top.min(top);
-                *row_bottom = row_bottom.max(bottom);
-                row.push(piece);
-            }
-            _ => rows.push((top, bottom, vec![piece])),
-        }
-    }
+    let best = rows_at(&pieces, card_slant(&pieces));
+    let mut slots: Vec<Option<Piece>> = pieces.into_iter().map(Some).collect();
+    let rows: Vec<(f64, f64, Vec<Piece>)> = best
+        .into_iter()
+        .map(|(top, bottom, row)| {
+            let row = row.into_iter().filter_map(|i| slots[i].take()).collect();
+            (top, bottom, row)
+        })
+        .collect();
     let mut lines: Vec<String> = Vec::new();
     let mut unclear = Vec::new();
     let mut above: Option<(f64, f64)> = None;
@@ -469,7 +648,7 @@ pub fn card_lines(out: &[u8]) -> Result<CardLines, LocalToolError> {
             lines.push(String::new());
         }
         above = Some((bottom, bottom - top));
-        if row.iter().any(|p| p.c <= UNCLEAR_AT_OR_BELOW) {
+        if row.iter().any(|p| p.c <= unclear_at_or_below) {
             unclear.push(lines.len());
         }
         row.sort_by(|a, b| a.x.total_cmp(&b.x));
@@ -1453,12 +1632,23 @@ enum Recognizer {
     None,
 }
 
+pub(crate) use std::num::NonZeroU32 as ChoiceId;
+
+// Keep the raw photo body on Apple platforms and the bounded base64 body on Android.
+pub(crate) fn card_choice(request: &tauri::ipc::Request<'_>) -> Result<ChoiceId, LocalToolError> {
+    request.headers().get("x-card-choice")
+        .and_then(|value| value.to_str().ok()?.parse().ok())
+        .ok_or(LocalToolError::InvalidInput)
+}
+
 /// One card at a time. The image goes to the recognizer on stdin and its text comes back on
 /// stdout. `cancel` (the review closed, or Ozzie is quitting) kills the reading in progress.
 #[derive(Default)]
 pub struct Cards {
     busy: AtomicBool,
     generation: AtomicU64,
+    // As on phones, a synchronous cancel can overtake the asynchronous chooser.
+    cancelled: Mutex<std::collections::VecDeque<ChoiceId>>,
     /// Unset until decided; then what reads cards for the rest of this launch.
     recognizer: Mutex<Option<Recognizer>>,
     /// Ozzie is quitting: stop preparing too.
@@ -1532,10 +1722,31 @@ impl Cards {
             _ => CardReaderStatus::Ready,
         }
     }
-    pub fn read(&self, image: Vec<u8>) -> Result<CardText, LocalToolError> {
+    // On the Mac the page's nonzero choice is itself the generation. Zero means closed.
+    pub(crate) fn begin(&self, choice: ChoiceId) {
+        let cancelled = self.cancelled.lock().unwrap_or_else(|e| e.into_inner());
+        if !cancelled.contains(&choice) {
+            self.generation.store(choice.get().into(), Ordering::SeqCst);
+        }
+    }
+
+    pub(crate) fn current(&self, choice: ChoiceId) -> bool {
+        self.generation.load(Ordering::SeqCst) == u64::from(choice.get())
+            && !self.closing.load(Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    fn read(&self, image: Vec<u8>) -> Result<CardText, LocalToolError> {
+        self.begin(ChoiceId::MIN);
+        self.read_for(image, ChoiceId::MIN)
+    }
+
+    fn read_for(&self, image: Vec<u8>, choice: ChoiceId) -> Result<CardText, LocalToolError> {
+        let since = u64::from(choice.get());
+        if !self.current(choice) {
+            return Err(LocalToolError::Cancelled);
+        }
         let kind = card_image_check(&image).map_err(LocalToolError::from)?;
-        // A review that closes while the reader is still being prepared drops this card.
-        let since = self.generation.load(Ordering::SeqCst);
         match self.recognizer() {
             Recognizer::Vision(reader) => {
                 let out = self.read_with(
@@ -1600,12 +1811,22 @@ impl Cards {
         }
         Ok(out)
     }
-    pub fn cancel(&self) {
-        self.generation.fetch_add(1, Ordering::SeqCst);
+    fn cancel(&self, choice: ChoiceId) {
+        let mut cancelled = self.cancelled.lock().unwrap_or_else(|e| e.into_inner());
+        if self.generation
+            .compare_exchange(choice.get().into(), 0, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+            && !cancelled.contains(&choice)
+        {
+            if cancelled.len() == 64 {
+                cancelled.pop_front();
+            }
+            cancelled.push_back(choice);
+        }
     }
     fn close(&self) {
         self.closing.store(true, Ordering::SeqCst);
-        self.cancel();
+        self.generation.store(0, Ordering::SeqCst);
     }
 }
 
@@ -1850,7 +2071,7 @@ impl Voice {
 #[derive(Default)]
 pub struct LocalTools {
     speech: Arc<Speech>,
-    cards: Arc<Cards>,
+    pub(crate) cards: Arc<Cards>,
     voice: Arc<Voice>,
 }
 impl LocalTools {
@@ -1868,6 +2089,10 @@ pub async fn speak_briefing(
     text: String,
     tools: tauri::State<'_, LocalTools>,
 ) -> Result<Playback, LocalToolError> {
+    // On an iPhone or iPad Ozzie starts no program and looks at no file outside its own container.
+    if cfg!(target_os = "ios") {
+        return Err(LocalToolError::Unavailable);
+    }
     let speech = tools.speech.clone();
     tauri::async_runtime::spawn_blocking(move || speech.speak(&text))
         .await
@@ -1880,6 +2105,8 @@ pub fn stop_briefing(tools: tauri::State<'_, LocalTools>) {
 }
 
 /// The Visitor cards page opened: prepare the reader (a minute or two the first time on a Mac).
+// The Mac's; a phone has its own with the same name (phone_cards.rs).
+#[cfg(desktop)]
 #[tauri::command]
 pub async fn prepare_card_reader(
     tools: tauri::State<'_, LocalTools>,
@@ -1891,25 +2118,37 @@ pub async fn prepare_card_reader(
 }
 
 /// The review closed (finished, discarded, interrupted or left): stop any card being read.
+// The Mac's; a phone has its own with the same name (phone_cards.rs).
+#[cfg(desktop)]
 #[tauri::command]
-pub fn cancel_card_reading(tools: tauri::State<'_, LocalTools>) {
-    tools.cards.cancel();
+pub fn cancel_card_reading(
+    app: tauri::AppHandle,
+    tools: tauri::State<'_, LocalTools>,
+    choice: ChoiceId,
+) {
+    tools.cards.cancel(choice);
+    // Keep this command synchronous. Tauri runs a main-thread call inline, even inside runModal.
+    #[cfg(target_os = "macos")]
+    let _ = app.run_on_main_thread(move || crate::card_picker::cancel_panel(choice));
 }
 
 /// The webview sends the image as a raw binary body (no JSON copy of the bytes).
+// The Mac's; a phone has its own with the same name (phone_cards.rs).
+#[cfg(desktop)]
 #[tauri::command]
 pub async fn read_card_text(
     request: tauri::ipc::Request<'_>,
     tools: tauri::State<'_, LocalTools>,
 ) -> Result<CardText, LocalToolError> {
+    let choice = card_choice(&request)?;
     let tauri::ipc::InvokeBody::Raw(image) = request.body() else {
         return Err(LocalToolError::InvalidInput);
     };
-    // Checked once, in `Cards::read`, off the async runtime: the check of a crafted file was
+    // Checked once, in `Cards::read_for`, off the async runtime: the check of a crafted file was
     // seconds (review G, L-2).
     let image = image.clone();
     let cards = tools.cards.clone();
-    tauri::async_runtime::spawn_blocking(move || cards.read(image))
+    tauri::async_runtime::spawn_blocking(move || cards.read_for(image, choice))
         .await
         .map_err(|_| LocalToolError::Failed)?
 }
@@ -2005,12 +2244,40 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn mac_cancel_before_the_picker_task_runs_keeps_that_choice_closed() {
+        let cards = Cards::default();
+        *cards.recognizer.lock().unwrap() = Some(Recognizer::None);
+        let first = ChoiceId::MIN;
+        let next = ChoiceId::new(2).unwrap();
+        cards.cancel(first);
+        cards.begin(next);
+        cards.begin(first);
+        assert_eq!(cards.read_for(png(64, 64), first), Err(LocalToolError::Cancelled));
+        assert_eq!(cards.read_for(png(64, 64), next), Ok(CardText::NotAvailable));
+    }
+
+    #[test]
+    fn late_card_cannot_borrow_the_next_mac_reviews_generation() {
+        let cards = Cards::default();
+        *cards.recognizer.lock().unwrap() = Some(Recognizer::None);
+        let first = ChoiceId::MIN;
+        let next = ChoiceId::new(2).unwrap();
+        cards.begin(first);
+        cards.cancel(first);
+        cards.begin(next);
+        cards.cancel(first);
+        assert_eq!(cards.read_for(png(64, 64), next), Ok(CardText::NotAvailable));
+        assert_eq!(cards.read_for(png(64, 64), first).unwrap_err(), LocalToolError::Cancelled);
+    }
+
+    #[test]
     fn a_cancelled_reading_is_killed_and_its_text_dropped() {
         let cards = Arc::new(Cards::default());
+        cards.begin(ChoiceId::MIN);
         let other = cards.clone();
         let canceller = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(200));
-            other.cancel();
+            other.cancel(ChoiceId::MIN);
         });
         let started = Instant::now();
         let since = cards.generation.load(Ordering::SeqCst);
@@ -2027,6 +2294,8 @@ pub(crate) mod tests {
         canceller.join().unwrap();
         assert!(started.elapsed() < Duration::from_secs(2));
         // The next card isn't refused because of the old one.
+        let next = ChoiceId::new(2).unwrap();
+        cards.begin(next);
         let since = cards.generation.load(Ordering::SeqCst);
         assert_eq!(
             cards.read_with(
@@ -2039,7 +2308,7 @@ pub(crate) mod tests {
             Ok(b"Name: Fictional".to_vec())
         );
         // A review that closed while the reader was still being prepared never starts its card.
-        cards.cancel();
+        cards.cancel(next);
         assert_eq!(
             cards.read_with(
                 plain(&["/bin/cat"]),
@@ -3891,6 +4160,9 @@ pub(crate) mod tests {
     fn piece(t: &str, x: f64, y: f64, w: f64, h: f64) -> String {
         piece_read(t, 1.0, x, y, w, h)
     }
+    fn piece_sloped(t: &str, x: f64, y: f64, w: f64, h: f64, s: f64) -> String {
+        serde_json::json!({ "t": t, "c": 1.0, "x": x, "y": y, "w": w, "h": h, "s": s }).to_string()
+    }
     fn piece_read(t: &str, c: f64, x: f64, y: f64, w: f64, h: f64) -> String {
         serde_json::json!({ "t": t, "c": c, "x": x, "y": y, "w": w, "h": h }).to_string()
     }
@@ -3927,6 +4199,568 @@ pub(crate) mod tests {
             })
             .unwrap(),
             serde_json::json!({ "status": "read", "text": "Name: Alex Harbor", "unclearLines": [0] })
+        );
+    }
+
+    #[test]
+    fn a_tilted_card_still_reads_each_label_beside_its_words() {
+        // Apple Vision's pieces, slopes included, for helpers/fixtures/fictional-labeled-card.png turned 3, 5 and 8
+        // degrees (issue 82: on the owner's Pixel a photo a little tilted read "Prayer request:" on a line of its own,
+        // after its words). Straightened by its lines' slope, each label reads beside its words.
+        let three = [
+            piece_sloped(
+                "VISITOR CARD - FICTIONAL TEST SAMPLE C",
+                0.0405,
+                0.0997,
+                0.4522,
+                0.0759,
+                -0.0756,
+            ),
+            piece_sloped(
+                "Invented person, reserved example address and phone. Not real handwriting.",
+                0.0430,
+                0.1522,
+                0.5260,
+                0.0711,
+                -0.0803,
+            ),
+            piece_sloped("Name:", 0.0509, 0.3045, 0.0640, 0.0259, 0.0000),
+            piece_sloped("Phone:", 0.0552, 0.4059, 0.0669, 0.0285, 0.0056),
+            piece_sloped("Email:", 0.0576, 0.5047, 0.0621, 0.0336, -0.0450),
+            piece_sloped("Alex Harbor", 0.2828, 0.2671, 0.1509, 0.0402, 0.0000),
+            piece_sloped("202-555-0142ł", 0.2823, 0.3606, 0.1936, 0.0533, -0.0673),
+            piece_sloped(
+                "alex.harbor@example.org",
+                0.2899,
+                0.4609,
+                0.2951,
+                0.0582,
+                -0.0508,
+            ),
+            piece_sloped("Prayer request:", 0.0609, 0.6055, 0.1458, 0.0345, 0.0000),
+            piece_sloped(
+                "Please call me about the orientation.",
+                0.2941,
+                0.5495,
+                0.4347,
+                0.0672,
+                -0.0678,
+            ),
+        ];
+        let five = [
+            piece_sloped(
+                "VISITOR CARD - FICTIONAL TEST SAMPLE C",
+                0.0436,
+                0.1179,
+                0.4418,
+                0.0976,
+                -0.1281,
+            ),
+            piece_sloped(
+                "Invented person, reserved example address and phone. Not real handwriting.",
+                0.0455,
+                0.1648,
+                0.5164,
+                0.0937,
+                -0.1296,
+            ),
+            piece_sloped("Name:", 0.0547, 0.3332, 0.0635, 0.0293, -0.0482),
+            piece_sloped("Phone:", 0.0610, 0.4328, 0.0669, 0.0273, 0.0000),
+            piece_sloped("Email:", 0.0657, 0.523589, 0.0619, 0.0359, -0.1032),
+            piece_sloped("Alex Harbor", 0.2811, 0.2767, 0.1499, 0.0606, -0.1314),
+            piece_sloped("202-555-0142", 0.2879, 0.3754, 0.1857, 0.0531, -0.1297),
+            piece_sloped(
+                "alex.harbor@example.org",
+                0.2949,
+                0.4591,
+                0.2882,
+                0.0743,
+                -0.1150,
+            ),
+            piece_sloped("Prayer request:", 0.0717, 0.6140, 0.1445, 0.0480, -0.1020),
+            piece_sloped(
+                "Please call me about the orientation.",
+                0.2993,
+                0.5361,
+                0.4282,
+                0.0865,
+                -0.1161,
+            ),
+        ];
+        let eight = [
+            piece_sloped(
+                "VISITOR CARD - FICTIONAL TEST SAMPLE C",
+                0.0445,
+                0.1489,
+                0.4242,
+                0.1100,
+                -0.1943,
+            ),
+            piece_sloped(
+                "Invented person, reserved example address and phone. Not real handwriting.",
+                0.0479,
+                0.1818,
+                0.5001,
+                0.1229,
+                -0.1978,
+            ),
+            piece_sloped("Name:", 0.0603, 0.3730, 0.0627, 0.0289, -0.0842),
+            piece_sloped("Phone:", 0.0702, 0.4598, 0.0675, 0.0324, -0.0959),
+            piece_sloped("Email:", 0.0784, 0.5481, 0.0617, 0.0381, -0.1737),
+            piece_sloped("Alex Harbor", 0.2798, 0.2908, 0.1448, 0.0735, -0.2413),
+            piece_sloped("202-555-0142", 0.2883, 0.3767, 0.1853, 0.0731, -0.1927),
+            piece_sloped(
+                "alex.harbor@example.org",
+                0.2925,
+                0.4512,
+                0.2903,
+                0.0956,
+                -0.1699,
+            ),
+            piece_sloped("Prayer request:", 0.0881, 0.6259, 0.1409, 0.0536, -0.1695),
+            piece_sloped(
+                "Please call me about the orientation.",
+                0.3083,
+                0.5165,
+                0.4142,
+                0.1128,
+                -0.1901,
+            ),
+        ];
+        for (turn, card) in [("3", &three[..]), ("5", &five[..]), ("8", &eight[..])] {
+            let read = text_of(card.join("\n").as_bytes()).unwrap();
+            for line in [
+                "Name: Alex Harbor",
+                "Email: alex.harbor@example.org",
+                "Prayer request: Please call me about the orientation.",
+            ] {
+                assert!(
+                    read.lines().any(|l| l == line),
+                    "turned {turn}: {line} in {read:?}"
+                );
+            }
+            assert!(
+                read.lines().any(|l| l.starts_with("Phone: 202-555-014")),
+                "turned {turn}: {read:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_upright_card_with_sloping_handwriting_reads_as_it_always_did() {
+        // Apple Vision's pieces for upright fictional cards, printed labels level and handwriting falling to the right
+        // (drawn for the reviews of 7ad018a2 and b9ed814f): 5 and 3 degrees with no printed heading, 5 with one, and 5
+        // on a card photographed small in a tall photo. The lines' slant is the handwriting's; the labels' left edges
+        // don't drift, so the card reads upright and each label keeps its words. Straightened by the handwriting, each
+        // of these read a label apart from its words.
+        let five = [
+            piece_sloped("Name:", 0.0404, 0.2639, 0.0690, 0.0320, 0.0544),
+            piece_sloped("Alex Harbor", 0.2780, 0.2613, 0.1691, 0.0581, 0.0000),
+            piece_sloped("Phone:", 0.0406, 0.3874, 0.0728, 0.0270, -0.0115),
+            piece_sloped("202-555-0142", 0.2764, 0.3704, 0.2517, 0.0916, 0.1277),
+            piece_sloped("Email:", 0.0407, 0.5054, 0.0654, 0.0283, 0.0000),
+            piece_sloped(
+                "alex.harbor@example.org",
+                0.2813,
+                0.4915,
+                0.3275,
+                0.0997,
+                0.1441,
+            ),
+            piece_sloped("Prayer request:", 0.0405, 0.6250, 0.1574, 0.0370, 0.0159),
+            piece_sloped(
+                "Please pray for my mother who is having",
+                0.0379,
+                0.7058,
+                0.4925,
+                0.1206,
+                0.1308,
+            ),
+            piece_sloped(
+                "surgery on Tuesday.",
+                0.0372,
+                0.7979,
+                0.2545,
+                0.0856,
+                0.1236,
+            ),
+        ];
+        let three = [
+            piece_sloped("Name:", 0.0404, 0.2639, 0.0690, 0.0320, 0.0544),
+            piece_sloped("Alex Harbor", 0.2814, 0.2576, 0.1611, 0.0489, 0.0170),
+            piece_sloped("Phone:", 0.0406, 0.3874, 0.0728, 0.0270, -0.0115),
+            piece_sloped("202-555-0142", 0.2660, 0.3795, 0.2602, 0.0586, 0.0088),
+            piece_sloped("Email:", 0.0407, 0.5054, 0.0654, 0.0283, 0.0000),
+            piece_sloped(
+                "alex.harbor@example.org",
+                0.2774,
+                0.4896,
+                0.3333,
+                0.0937,
+                0.0811,
+            ),
+            piece_sloped("Prayer request:", 0.0405, 0.6250, 0.1574, 0.0370, 0.0159),
+            piece_sloped(
+                "Please pray for my mother who is having",
+                0.0351,
+                0.7032,
+                0.5003,
+                0.1109,
+                0.0806,
+            ),
+            piece_sloped(
+                "surgery on Tuesday.",
+                0.0379,
+                0.7988,
+                0.2528,
+                0.0723,
+                0.0757,
+            ),
+        ];
+        let headed = [
+            piece_sloped(
+                "VISITOR CARD - FICTIONAL TEST SAMPLE",
+                0.0375,
+                0.0687,
+                0.4667,
+                0.0438,
+                0.0000,
+            ),
+            piece_sloped(
+                "Invented person; please fill in and drop in the plate.",
+                0.0375,
+                0.1375,
+                0.5167,
+                0.0375,
+                0.0000,
+            ),
+            piece_sloped("Name:", 0.0407, 0.2658, 0.0683, 0.0283, 0.0000),
+            piece_sloped("Phone:", 0.0407, 0.3854, 0.0742, 0.0287, -0.0054),
+            piece_sloped("Email:", 0.0407, 0.5054, 0.0654, 0.0283, 0.0000),
+            piece_sloped("Alex Harbor", 0.2802, 0.2533, 0.1634, 0.0672, 0.1153),
+            piece_sloped("202-555-0142", 0.2762, 0.3671, 0.2518, 0.0958, 0.1463),
+            piece_sloped(
+                "alex.harbor@example.org",
+                0.2813,
+                0.4915,
+                0.3275,
+                0.0997,
+                0.1441,
+            ),
+            piece_sloped("Prayer request:", 0.0405, 0.6250, 0.1574, 0.0370, 0.0159),
+            piece_sloped(
+                "Please pray for my mother who is having",
+                0.0379,
+                0.7058,
+                0.4925,
+                0.1206,
+                0.1308,
+            ),
+            piece_sloped(
+                "surgery on Tuesday.",
+                0.0372,
+                0.7979,
+                0.2545,
+                0.0856,
+                0.1236,
+            ),
+        ];
+        let tall = [
+            piece_sloped("Alex Harbor", 0.3141, 0.3943, 0.1395, 0.0302, 0.0625),
+            piece_sloped("Name:", 0.1059, 0.4014, 0.0634, 0.0160, 0.0271),
+            piece_sloped("202-555-0142", 0.3141, 0.4444, 0.2091, 0.0349, 0.0692),
+            piece_sloped("Phone:", 0.1081, 0.4522, 0.0648, 0.0149, -0.0117),
+            piece_sloped("Email:", 0.1085, 0.5029, 0.0581, 0.0145, 0.0000),
+            piece_sloped(
+                "alex.harbor@example.org",
+                0.3121,
+                0.4941,
+                0.2818,
+                0.0450,
+                0.0769,
+            ),
+            piece_sloped("Prayer request:", 0.1085, 0.5550, 0.1357, 0.0150, 0.0000),
+            piece_sloped(
+                "Please pray for my mother who is having",
+                0.1060,
+                0.5874,
+                0.4215,
+                0.0530,
+                0.0659,
+            ),
+            piece_sloped(
+                "surgery on Tuesday.",
+                0.1065,
+                0.6272,
+                0.2175,
+                0.0371,
+                0.0605,
+            ),
+        ];
+        // Small in a tall photo with a printed heading, handwriting falling 3 degrees: barely past level, and the
+        // labels' left edges differ by a pixel's unevenness, not by a tilt.
+        let tall_headed = [
+            piece_sloped(
+                "VISITOR CARD - FICTIONAL TEST SAMPLE",
+                0.108527,
+                0.319767,
+                0.393411,
+                0.014733,
+                0.000000,
+            ),
+            piece_sloped(
+                "Invented person; please fill in and drop in the plate.",
+                0.106589,
+                0.345930,
+                0.441860,
+                0.016070,
+                0.000000,
+            ),
+            piece_sloped("Name:", 0.108477, 0.401044, 0.060179, 0.014772, -0.003944),
+            piece_sloped("Phone:", 0.108215, 0.452532, 0.064612, 0.014296, 0.002285),
+            piece_sloped("Email:", 0.107967, 0.502955, 0.059117, 0.015445, 0.017971),
+            piece_sloped(
+                "Alex Harbor",
+                0.315251,
+                0.396276,
+                0.136962,
+                0.022509,
+                -0.006877,
+            ),
+            piece_sloped(
+                "202-555-0142",
+                0.314757,
+                0.445542,
+                0.207669,
+                0.027901,
+                0.039474,
+            ),
+            piece_sloped(
+                "alex.harbor@example.org",
+                0.312644,
+                0.494332,
+                0.282135,
+                0.038890,
+                0.056818,
+            ),
+            piece_sloped(
+                "Prayer request:",
+                0.108527,
+                0.555000,
+                0.135659,
+                0.015000,
+                0.000000,
+            ),
+            piece_sloped(
+                "Please pray for my mother who is having",
+                0.107098,
+                0.587450,
+                0.419675,
+                0.040987,
+                0.039474,
+            ),
+            piece_sloped(
+                "surgery on Tuesday.",
+                0.107103,
+                0.625492,
+                0.216377,
+                0.034005,
+                0.046296,
+            ),
+        ];
+        // The same tall photo with two stray words above and below the card (the Mac's keyboard and Dock, as in the
+        // owner's Pixel check): they mustn't stop the card being told upright (review of 53b9b2d1).
+        let mut cluttered = tall.to_vec();
+        cluttered.push(piece("F12", 0.5, 0.02, 0.03, 0.02));
+        cluttered.push(piece("Pocket Casts", 0.4, 0.95, 0.08, 0.02));
+        for card in [
+            &five[..],
+            &three[..],
+            &headed[..],
+            &tall[..],
+            &cluttered[..],
+            &tall_headed[..],
+        ] {
+            let read = text_of(card.join("\n").as_bytes()).unwrap();
+            for line in [
+                "Name: Alex Harbor",
+                "Phone: 202-555-0142",
+                "Email: alex.harbor@example.org",
+            ] {
+                assert!(read.lines().any(|l| l == line), "{line} in {read:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_tilted_card_with_its_request_written_further_in_is_still_straightened() {
+        // Apple Vision's pieces for a fictional card turned 6 degrees in a landscape photo, its handwritten request
+        // starting 45 pixels further in than the labels (drawn for the review of 53b9b2d1). The request's lines start
+        // at the left too but further in; the repeated median keeps them from swinging the drift, and each label reads
+        // beside its words.
+        let card = [
+            piece_sloped("Name:", 0.1220, 0.2414, 0.0614, 0.0380, 0.2141),
+            piece_sloped("Phone:", 0.1148, 0.3421, 0.0657, 0.0377, 0.1955),
+            piece_sloped("Alex Harbor", 0.3234, 0.2668, 0.1450, 0.0596, 0.0119),
+            piece_sloped("202-555-0142", 0.3135, 0.3583, 0.2188, 0.0892, 0.1552),
+            piece_sloped("Email:", 0.1083, 0.4417, 0.0594, 0.0393, 0.2141),
+            piece_sloped(
+                "alex.harbor@example.org",
+                0.3054,
+                0.4632,
+                0.2900,
+                0.1045,
+                0.1531,
+            ),
+            piece_sloped("Prayer request:", 0.1013, 0.5453, 0.1358, 0.0532, 0.1851),
+            piece_sloped(
+                "Please pray for my mother who is having",
+                0.1124,
+                0.6119,
+                0.4323,
+                0.1351,
+                0.1667,
+            ),
+            piece_sloped(
+                "surgery on Tuesday.",
+                0.1140,
+                0.6918,
+                0.2158,
+                0.0807,
+                0.1606,
+            ),
+        ];
+        let read = text_of(card.join("\n").as_bytes()).unwrap();
+        for line in [
+            "Name: Alex Harbor",
+            "Phone: 202-555-0142",
+            "Email: alex.harbor@example.org",
+        ] {
+            assert!(read.lines().any(|l| l == line), "{line} in {read:?}");
+        }
+    }
+
+    #[test]
+    fn a_card_whose_left_edge_moved_by_a_pixels_unevenness_has_not_drifted() {
+        // Three labels one under another whose left edges differ by 0.0007 of the photo's width each 0.1 of its height
+        // down: a drift of 0.007, an eighth of a slant of 0.05 and more, but under `UNEVEN`, so not a tilt (review of
+        // 243d6d12). The same labels moved by 0.003 each 0.1 down have drifted.
+        let labels = |step: f64| {
+            ["Name:", "Phone:", "Email:"]
+                .iter()
+                .enumerate()
+                .map(|(i, t)| Piece {
+                    t: (*t).into(),
+                    c: 1.0,
+                    x: 0.11 - step * i as f64,
+                    y: 0.3 + 0.1 * i as f64,
+                    w: 0.06,
+                    h: 0.02,
+                    s: Some(0.05),
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(left_drift_agrees(&labels(0.0007), 0.05), Some(false));
+        assert_eq!(left_drift_agrees(&labels(0.003), 0.05), Some(true));
+    }
+
+    /// `out`'s pieces as a reader would give them for the card turned `degrees` (clockwise) in a photo `aspect` times as
+    /// wide as it is tall, shrunk a little about the middle so every box stays inside: each box the upright one around
+    /// its turned corners, and each slope the turn's.
+    fn turned(out: &str, degrees: f64, aspect: f64) -> String {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let turn = |x: f64, y: f64| {
+            let (x, y) = (x * aspect - aspect / 2.0, y - 0.5);
+            (
+                (aspect / 2.0 + 0.85 * (x * cos - y * sin)) / aspect,
+                0.5 + 0.85 * (x * sin + y * cos),
+            )
+        };
+        out.lines()
+            .map(|line| {
+                let mut piece: serde_json::Value = serde_json::from_str(line).unwrap();
+                let (x, y, w, h) = ["x", "y", "w", "h"]
+                    .map(|k| piece[k].as_f64().unwrap())
+                    .into();
+                let corners = [
+                    turn(x, y),
+                    turn(x + w, y),
+                    turn(x, y + h),
+                    turn(x + w, y + h),
+                ];
+                let (left, right) = corners
+                    .iter()
+                    .fold((f64::MAX, f64::MIN), |(a, b), c| (a.min(c.0), b.max(c.0)));
+                let (top, bottom) = corners
+                    .iter()
+                    .fold((f64::MAX, f64::MIN), |(a, b), c| (a.min(c.1), b.max(c.1)));
+                piece["x"] = left.into();
+                piece["y"] = top.into();
+                piece["w"] = (right - left).into();
+                piece["h"] = (bottom - top).into();
+                piece["s"] = (aspect * sin / cos).into();
+                piece.to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn a_turned_card_reads_as_it_does_upright_empty_line_and_all() {
+        // Turned either way up to 11 degrees, in a landscape photo and in a portrait one, SAMPLE_D reads exactly as it
+        // does upright: each label beside its value, and the empty line that keeps the printed footer out of the request
+        // (review of d458b2d6). So does a card with one field filled in, and a request that runs onto a second line.
+        let partly = [
+            piece("Name:", 0.05, 0.20, 0.07, 0.03),
+            piece("Alex Harbor", 0.28, 0.19, 0.18, 0.045),
+            piece("Phone:", 0.05, 0.28, 0.07, 0.03),
+            piece("Email:", 0.05, 0.36, 0.07, 0.03),
+            piece("Prayer request:", 0.05, 0.46, 0.15, 0.03),
+            piece(
+                "Please pray for my mother who is having",
+                0.05,
+                0.52,
+                0.85,
+                0.05,
+            ),
+            piece("surgery on Tuesday.", 0.05, 0.58, 0.25, 0.05),
+        ]
+        .join("\n");
+        for card in [SAMPLE_D, partly.as_str()] {
+            let upright = card_lines(card.as_bytes()).unwrap();
+            for (aspect, most) in [(1.5, 11.0), (0.75, 8.0)] {
+                for degrees in [-11.0, -8.0, -5.0, -3.0, -1.0, 1.0, 3.0, 5.0, 8.0, 11.0] {
+                    if f64::abs(degrees) > most {
+                        continue;
+                    }
+                    assert_eq!(
+                        card_lines(turned(card, degrees, aspect).as_bytes()).unwrap(),
+                        upright,
+                        "turned {degrees} in a photo {aspect} times as wide as tall"
+                    );
+                }
+            }
+        }
+        // Further turned in a portrait photo, a box straightened by its slope comes out a little short (by the cosine of
+        // twice the turn, which needs the photo's shape to undo), so a gap can read as an empty line one more time: never
+        // fewer, so the footer still stays out of the request, and every label still reads beside its value.
+        for degrees in [-11.0, 11.0] {
+            let read = card_lines(turned(SAMPLE_D, degrees, 0.75).as_bytes())
+                .unwrap()
+                .text;
+            for line in [
+                "Name: Casey Brook",
+                "Phone: 202-555-0163",
+                "Email: casey.brook@example.org",
+                "Request: I would like to help with the food pantry.\n\nNo real person or church is represented.",
+            ] {
+                assert!(read.contains(line), "turned {degrees}: {line} in {read:?}");
+            }
+        }
+        assert_eq!(
+            card_lines(partly.as_bytes()).unwrap().text,
+            "Name: Alex Harbor\nPhone:\nEmail:\n\nPrayer request:\nPlease pray for my mother who is having\nsurgery on \
+             Tuesday."
         );
     }
 

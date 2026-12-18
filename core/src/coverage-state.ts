@@ -169,7 +169,7 @@ function sealed(result: CoverageTransition): CoverageTransition {
   if (result.state) {
     checked(result.state, stateCheck);
     if (!stateInvariants(result.state)) throw new Error("invalid");
-    result.state.findings.sort((a, b) => a.id.localeCompare(b.id));
+    result.state.findings.sort((a, b) => a.id.localeCompare(b.id, "en"));
   }
   const freeze = (v: unknown): void => {
     if (!v || typeof v !== "object" || Object.isFrozen(v)) return;
@@ -189,8 +189,8 @@ function factsFor(p: PositionAssessment, raw: CoveragePosition): CoverageFacts {
     interval: raw.interval && normalizeInterval(raw.interval),
     assignments: raw.assignments.value.map(a => ({ assignment_id: a.assignment_id, status: a.status,
       intervals: a.intervals.filter(t => clock(t.starts_at) && clock(t.ends_at))
-        .map(normalizeInterval).sort((a, b) => a.starts_at.localeCompare(b.starts_at) || a.ends_at.localeCompare(b.ends_at)),
-    })).sort((a, b) => a.assignment_id.localeCompare(b.assignment_id)) };
+        .map(normalizeInterval).sort((a, b) => a.starts_at.localeCompare(b.starts_at, "en") || a.ends_at.localeCompare(b.ends_at, "en")),
+    })).sort((a, b) => a.assignment_id.localeCompare(b.assignment_id, "en")) };
 }
 function updateFinding(state: CoverageState, p: PositionAssessment, kind: FindingKind, facts: CoverageFacts,
   evidence: CoverageFinding["evidence"], problem: boolean, clear: boolean): void {
@@ -317,7 +317,7 @@ function applyTransition(previous: CoverageState, access: CoverageAccess, event:
   state.required_scope_ids = [...new Set([...state.required_scope_ids, ...event.input.required_scope_ids])].sort();
   state.verification.observed_at = result.evaluated_at;
   state.verification.issues = [...new Map(issues.map(i => [JSON.stringify(i), i])).entries()]
-    .sort(([a], [b]) => a.localeCompare(b)).map(([, value]) => value);
+    .sort(([a], [b]) => a.localeCompare(b, "en")).map(([, value]) => value);
   state.verification.status = issues.length ? "unverified" : "verified";
   if (issues.length) {
     // Missing mapping is uncertainty, never evidence that confirmed leadership was lost.
@@ -328,7 +328,7 @@ function applyTransition(previous: CoverageState, access: CoverageAccess, event:
     }
     return { status: "applied", code: "observed", state };
   }
-  const scopes = result.scopes.filter(s => state.required_scope_ids.includes(s.scope_id)).sort((a, b) => a.scope_id.localeCompare(b.scope_id));
+  const scopes = result.scopes.filter(s => state.required_scope_ids.includes(s.scope_id)).sort((a, b) => a.scope_id.localeCompare(b.scope_id, "en"));
   state.source_clocks = scopes.map(({ scope_id, check_time }) => ({ scope_id, check_time }));
   state.verification.last_successful_check_time = scopes.reduce((oldest, s) =>
     Date.parse(s.check_time) < Date.parse(oldest) ? s.check_time : oldest, scopes[0]!.check_time);
@@ -339,9 +339,9 @@ function applyTransition(previous: CoverageState, access: CoverageAccess, event:
     updateFinding(state, p, "required-lead", facts, evidence, p.lead === "missing", p.lead === "confirmed" || p.lead === "not-required");
     updateFinding(state, p, "role-mapping", facts, evidence, false, true);
   }
-  state.findings.sort((a, b) => a.id.localeCompare(b.id));
+  state.findings.sort((a, b) => a.id.localeCompare(b.id, "en"));
   state.checked_positions = result.positions.map(p => ({ team_id: p.team_id, position_id: p.position_id,
     facts: factsFor(p, event.input.positions.find(v => v.position_id === p.position_id && v.team_id === p.team_id)!) }))
-    .sort((a, b) => a.team_id.localeCompare(b.team_id) || a.position_id.localeCompare(b.position_id));
+    .sort((a, b) => a.team_id.localeCompare(b.team_id, "en") || a.position_id.localeCompare(b.position_id, "en"));
   return { status: "applied", code: "observed", state };
 }

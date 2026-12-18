@@ -2,13 +2,15 @@
 //! picture types the card reader opens (helpers/card-reader.swift: PNG, JPEG and HEIC, the format
 //! an iPhone saves photos in). The page asks
 //! for the panel and gets back photos, never a path, and it cannot name a file for this Mac to
-//! read: the command takes no arguments. The panel's filter is a convenience; what keeps anything
+//! read: the command takes only a review number. The panel's filter is a convenience; what keeps anything
 //! else out is the check here on every chosen file before its bytes go anywhere: a regular file
 //! (not a link, folder, package or device), opened without following links, within the review's
 //! limits, and a PNG, JPEG or HEIC by its own bytes with a sensible picture size. The reader checks the
 //! bytes again before it runs. Photos live only in memory for this one call: nothing is saved,
 //! logged or kept here after they are handed to the page.
-use crate::local_tools::{CardImageKind, CardImageProblem, MAX_IMAGE_BYTES, card_image_check};
+use crate::local_tools::{
+    CardImageKind, CardImageProblem, ChoiceId, MAX_IMAGE_BYTES, card_image_check,
+};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -40,11 +42,25 @@ pub enum CardPickError {
     TooManyPixels,
     /// It couldn't be opened or changed while being read.
     Unreadable,
+    /// A phone only (phone_cards.rs): the person said no when Android asked for the camera. (When Android won't ask,
+    /// because the camera is off for Ozzie in Settings, the phone's window says so itself and offers the phone's
+    /// photos instead.) No text from Android comes with it.
+    #[cfg_attr(desktop, allow(dead_code))]
+    CameraOff,
+    /// A phone only: its camera couldn't be used before any photo was taken. There is none, it couldn't be set up, or
+    /// once bound it reported an error CameraX doesn't recover from (stream setup, fatal, Do Not Disturb, the camera
+    /// taken away, or one it doesn't know), or closed with an error. A camera that is switched off doesn't end with
+    /// this: the window waits for "Try the camera again" (CameraTrouble in the plugin).
+    #[cfg_attr(desktop, allow(dead_code))]
+    NoCamera,
 }
 
 /// One chosen photo: a plain file, not followed through a link, read within the limit, and a PNG,
 /// JPEG or HEIC by its bytes. A file swapped for another between the check and the read is refused.
-pub fn read_card_photo(path: &Path) -> Result<(CardImageKind, Vec<u8>), CardPickError> {
+fn read_card_photo(
+    path: &Path,
+    current: &mut impl FnMut() -> bool,
+) -> Result<Option<(CardImageKind, Vec<u8>)>, CardPickError> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let before = std::fs::symlink_metadata(path).map_err(|_| CardPickError::Unreadable)?;
     // A link, folder (a package is one), pipe, socket or device is never a card photo.
@@ -53,6 +69,9 @@ pub fn read_card_photo(path: &Path) -> Result<(CardImageKind, Vec<u8>), CardPick
     }
     if before.len() > MAX_IMAGE_BYTES as u64 {
         return Err(CardPickError::TooLarge);
+    }
+    if !current() {
+        return Ok(None);
     }
     // No following a link put in its place, and never waiting on a pipe put in its place.
     let file = std::fs::OpenOptions::new()
@@ -69,9 +88,21 @@ pub fn read_card_photo(path: &Path) -> Result<(CardImageKind, Vec<u8>), CardPick
         return Err(CardPickError::TooLarge);
     }
     let mut bytes = Vec::with_capacity(opened.len() as usize);
-    file.take(MAX_IMAGE_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| CardPickError::Unreadable)?;
+    let mut file = file.take(MAX_IMAGE_BYTES as u64 + 1);
+    // Straight into the photo's own buffer, a piece at a time.
+    const PIECE: u64 = 64 * 1024;
+    while current() {
+        let read = file.by_ref().take(PIECE).read_to_end(&mut bytes);
+        if (read.map_err(|_| CardPickError::Unreadable)? as u64) < PIECE {
+            return card_photo(bytes).map(Some);
+        }
+    }
+    Ok(None)
+}
+
+/// One photo's bytes, wherever they came from (a file here, a phone's camera or photos in phone_cards.rs): at most
+/// 8 MB, and a PNG, JPEG or HEIC by its bytes with a sensible picture size.
+pub fn card_photo(bytes: Vec<u8>) -> Result<(CardImageKind, Vec<u8>), CardPickError> {
     if bytes.len() > MAX_IMAGE_BYTES {
         return Err(CardPickError::TooLarge);
     }
@@ -84,14 +115,22 @@ pub fn read_card_photo(path: &Path) -> Result<(CardImageKind, Vec<u8>), CardPick
 
 /// Every chosen photo, or none: one that can't be used refuses the whole choice, as the review
 /// does, so the person chooses again rather than missing a card.
-pub fn read_card_photos(paths: &[PathBuf]) -> Result<Vec<(CardImageKind, Vec<u8>)>, CardPickError> {
+fn read_card_photos(
+    paths: &[PathBuf],
+    mut current: impl FnMut() -> bool,
+) -> Result<Vec<(CardImageKind, Vec<u8>)>, CardPickError> {
     if paths.len() > MAX_CARDS {
         return Err(CardPickError::TooMany);
     }
     let mut photos = Vec::with_capacity(paths.len());
     let mut total = 0usize;
     for path in paths {
-        let photo = read_card_photo(path)?;
+        if !current() {
+            return Ok(Vec::new());
+        }
+        let Some(photo) = read_card_photo(path, &mut current)? else {
+            return Ok(Vec::new());
+        };
         total += photo.1.len();
         if total > MAX_BATCH_BYTES {
             return Err(CardPickError::TooMuchTogether);
@@ -141,10 +180,29 @@ fn card_photo_types()
     Ok(NSArray::from_retained_slice(&types))
 }
 
+// The only AppKit panel a review can close. Never borrow the slot across either AppKit call:
+// runModal runs a nested main loop, and cancel: can itself deliver callbacks.
+#[cfg(target_os = "macos")]
+thread_local! {
+    static PANEL: std::cell::RefCell<Option<(ChoiceId, objc2::rc::Retained<objc2_app_kit::NSOpenPanel>)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn cancel_panel(choice: ChoiceId) {
+    let open = PANEL.with_borrow(Clone::clone);
+    if let Some((owner, panel)) = open {
+        if owner == choice {
+            // SAFETY: only the main thread has a panel, and cancel: accepts a nil sender.
+            unsafe { panel.cancel(None) };
+        }
+    }
+}
+
 /// The open panel, on the main thread (AppKit requires it): files only, several at once, PNG, JPEG
 /// and HEIC offered. `Ok(vec![])` when the person cancels.
 #[cfg(target_os = "macos")]
-fn run_panel() -> Result<Vec<PathBuf>, CardPickError> {
+fn run_panel(choice: ChoiceId, current: impl Fn() -> bool) -> Result<Vec<PathBuf>, CardPickError> {
     use objc2::msg_send;
     use objc2_app_kit::{NSModalResponseOK, NSOpenPanel};
     use objc2_foundation::{MainThreadMarker, NSString};
@@ -165,7 +223,13 @@ fn run_panel() -> Result<Vec<PathBuf>, CardPickError> {
         "Choose PNG, JPEG or HEIC (iPhone) photos of visitor cards: up to 8 at a time, 8 MB each.",
     )));
     panel.setPrompt(Some(&NSString::from_str("Choose")));
-    if panel.runModal() != NSModalResponseOK {
+    if !current() {
+        return Ok(Vec::new());
+    }
+    PANEL.set(Some((choice, panel.clone())));
+    let response = panel.runModal();
+    PANEL.set(None);
+    if response != NSModalResponseOK || !current() {
         return Ok(Vec::new());
     }
     let urls = panel.URLs();
@@ -183,7 +247,7 @@ fn run_panel() -> Result<Vec<PathBuf>, CardPickError> {
         .collect()
 }
 #[cfg(not(target_os = "macos"))]
-fn run_panel() -> Result<Vec<PathBuf>, CardPickError> {
+fn run_panel(_: ChoiceId, _: impl Fn() -> bool) -> Result<Vec<PathBuf>, CardPickError> {
     Err(CardPickError::Unavailable)
 }
 
@@ -206,23 +270,70 @@ impl Drop for Picking {
 
 /// "Choose card photos": shows the panel and replies with the checked photos as one binary body
 /// (`frame`); an empty body when the person cancels.
+// The Mac's; a phone has its own with the same name (phone_cards.rs).
+#[cfg(desktop)]
 #[tauri::command]
 pub async fn choose_card_photos(
     app: tauri::AppHandle,
+    tools: tauri::State<'_, crate::local_tools::LocalTools>,
+    choice: ChoiceId,
 ) -> Result<tauri::ipc::Response, CardPickError> {
-    let _picking = Picking::begin()?;
+    let picking = Picking::begin()?;
+    tools.cards.begin(choice);
     let (send, receive) = std::sync::mpsc::channel();
+    let cards = tools.cards.clone();
     app.run_on_main_thread(move || {
-        let _ = send.send(run_panel());
+        let paths = if cards.current(choice) {
+            run_panel(choice, || cards.current(choice))
+        } else {
+            Ok(Vec::new())
+        };
+        // A slow disk must not hold the next review's panel slot.
+        drop(picking);
+        let _ = send.send(paths);
     })
     .map_err(|_| CardPickError::Unavailable)?;
-    let photos = tauri::async_runtime::spawn_blocking(move || {
+    let cards = tools.cards.clone();
+    let reply = tauri::async_runtime::spawn_blocking(move || {
         let paths = receive.recv().map_err(|_| CardPickError::Unavailable)??;
-        read_card_photos(&paths)
+        let photos = read_card_photos(&paths, || cards.current(choice))?;
+        Ok(if cards.current(choice) {
+            frame(&photos)
+        } else {
+            Vec::new()
+        })
     })
     .await
-    .map_err(|_| CardPickError::Unavailable)??;
-    Ok(tauri::ipc::Response::new(frame(&photos)))
+    .map_err(|_| CardPickError::Unavailable)?;
+    Ok(tauri::ipc::Response::new(if tools.cards.current(choice) {
+        reply?
+    } else {
+        Vec::new()
+    }))
+}
+
+/// "Copy the reviewed list" on a phone (phone_cards.rs `copy_card_list`): closed codes only, never the list's words.
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CardCopyError {
+    /// No clipboard here: the Mac (whose page copies by itself), or a phone whose card plugin didn't start.
+    Unavailable,
+    /// A phone only: empty, or longer than any list of 8 checked cards (phone_cards.rs `MAX_LIST_BYTES`).
+    #[cfg_attr(desktop, allow(dead_code))]
+    InvalidInput,
+    /// A phone only: its clipboard refused it.
+    #[cfg_attr(desktop, allow(dead_code))]
+    Failed,
+}
+
+/// The Mac copies the reviewed list from the page, as it always has (cards-page.tsx `writeClipboard`), and never calls
+/// this. It is here so one list of commands serves the Mac and a phone (main.rs), and answers `unavailable`, touching
+/// nothing.
+#[cfg(desktop)]
+#[tauri::command]
+pub fn copy_card_list(text: String) -> Result<(), CardCopyError> {
+    drop(text);
+    Err(CardCopyError::Unavailable)
 }
 
 #[cfg(test)]
@@ -250,6 +361,56 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    fn read_card_photo(path: &Path) -> Result<(CardImageKind, Vec<u8>), CardPickError> {
+        super::read_card_photo(path, &mut || true).map(Option::unwrap)
+    }
+
+    fn read_card_photos(paths: &[PathBuf]) -> Result<Vec<(CardImageKind, Vec<u8>)>, CardPickError> {
+        super::read_card_photos(paths, || true)
+    }
+
+    #[test]
+    fn an_ended_choice_never_opens_the_first_file() {
+        let missing = Scratch::new("ended").0.join("missing.png");
+        assert_eq!(super::read_card_photos(&[missing], || false), Ok(vec![]));
+    }
+
+    #[test]
+    fn ending_between_files_drops_the_first_and_never_opens_the_second() {
+        let dir = Scratch::new("between");
+        let paths = [
+            dir.file("first.png", &png(1200, 800)),
+            dir.0.join("missing.png"),
+        ];
+        // Allow exactly the checks it takes to read the first file.
+        let mut remaining = 0;
+        super::read_card_photos(&paths[..1], || {
+            remaining += 1;
+            true
+        })
+        .unwrap();
+        let photos = super::read_card_photos(&paths, || {
+            remaining -= 1;
+            remaining >= 0
+        });
+        assert_eq!(photos, Ok(vec![]));
+    }
+
+    #[test]
+    fn ending_during_one_large_photo_discards_the_whole_batch() {
+        let dir = Scratch::new("during");
+        let mut bytes = png(1200, 800);
+        bytes.resize(MAX_IMAGE_BYTES, 0);
+        let paths = [dir.file("first.png", &bytes)];
+        let mut checks = 0;
+        let photos = super::read_card_photos(&paths, || {
+            checks += 1;
+            checks <= 8
+        })
+        .unwrap();
+        assert!(photos.is_empty());
     }
 
     #[test]

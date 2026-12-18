@@ -35,6 +35,8 @@ import { DraftActions, type OpenDraft } from "./draft-actions.js";
 import { PlanTurn, type PlanActions, type PlanContext } from "./responsibility-views.js";
 import { useSystemWords, type SystemWords } from "./church-system.js";
 import { MANY_SERVICES, watchesSeveral } from "./services-merge.js";
+import { onPhone } from "./phone.js";
+import { onThisDevice, onThisPhone, thisDevice } from "./phone-words.js";
 import { isVoiceShortcut, listenInto, LISTENING_NOTE, nativeVoice, VOICE_HINT, VOICE_SHORTCUT, voiceOff, type Voice, type VoiceStatus } from "./voice.js";
 
 type Page = "sunday" | "today" | "connection" | "cards";
@@ -47,7 +49,18 @@ const MODEL_HOW = "The names Ozzie read from Planning Center, and its roles and 
  * what Ozzie does with it (no kids teams, background checks, rooms or follow-ups; who could help only where the system
  * ties a team to each role).
  */
-export function helpFor(w: SystemWords, several = false): { intro: string; can: readonly string[]; never: string; try: string; first: string } {
+export function helpFor(w: SystemWords, several = false, phone = onPhone()): { intro: string; can: readonly string[]; never: string; try: string; first: string } {
+  const help = helpOnMac(w, several);
+  if (!phone) return help;
+  // On a phone (issue 76): no AI can be set up there yet, so no look at who could help and no question to ask the AI is
+  // suggested. Visitor cards are read on the phone's own page, on this phone. Taking on keeping an eye needs no AI
+  // (`routeQuestion`).
+  const can = help.can.filter(c => c !== HELP.can[1]).map(c => c === HELP.can[5] ? onThisDevice(c, true) : c);
+  return { ...help, can, try: several ? HELP_TRY_PHONE.several : HELP_TRY_PHONE.one };
+}
+/** What Ask suggests trying on a phone: a request Ozzie takes on with no AI. */
+export const HELP_TRY_PHONE = { one: "You could say “Keep an eye on the service”.", several: "You could say “Keep an eye on my services”." } as const;
+function helpOnMac(w: SystemWords, several: boolean): { intro: string; can: readonly string[]; never: string; try: string; first: string } {
   // Several services are watched only on Planning Center: its two lines about the service then say "services".
   if (w.system === "planning-center" && !w.unchosen) {
     return several ? { ...HELP, can: HELP.can.map((c, i) => i === 0 ? HELP_SERVICES.check : i === 3 ? HELP_SERVICES.keep : c), try: HELP_SERVICES.try } : HELP;
@@ -99,6 +112,10 @@ export type AskFn = (typed: string, signal: AbortSignal) => Promise<AskTurn>;
  */
 export const isCardsRequest = (typed: string) => /\b(?:visitor|newcomer|guest|welcome|connect(?:ion)?)\s+cards?\b/i.test(typed);
 export const CARDS_POINTER = "Visitor cards are read on this Mac, on the Visitor cards page: choose the photos there and check each card against its photo. Nothing from them goes to an AI model or is added to Planning Center.";
+/** On a phone, which reads them on its own Visitor cards page (docs/planning/mobile-cards.md, slices 4 and 5). */
+export const CARDS_POINTER_PHONE = "Visitor cards are read on this phone, on the Visitor cards page: take or choose the photos there and check each card against its photo. Ozzie sends nothing from them to an AI model and adds nothing to Planning Center.";
+/** Ask's way to visitor cards on this device. */
+export const cardsPointer = (): string => onPhone() ? onThisPhone(CARDS_POINTER_PHONE) : CARDS_POINTER;
 
 /** "What can you do?", "help", "How do you work?" and the like, as the whole question: answered here in fixed words. */
 const HELP_ASK = new RegExp("^(?:(?:hey|hi|ok|okay)[\\s,]+)?(?:ozzie[\\s,:]+)?(?:help|what\\s+can\\s+(?:you|ozzie)\\s+(?:do|help\\s+(?:me\\s+)?with)(?:\\s+for\\s+(?:me|us))?(?:\\s+here)?" +
@@ -126,9 +143,19 @@ export function routeQuestion(typed: string, s: {
   if (!s.modelReady) return s.canAsk && kidsWording(typed) ? { kind: "ask" } : { kind: "no-model" };
   return s.canAsk ? { kind: "ask" } : { kind: "loading" };
 }
+/**
+ * Whether Ask answers a question routed to `route` itself, with no AI (Find's phone row, re-review L2): help in fixed
+ * words, a request it takes on as a plan to confirm, and kids teams and background checks with no model ready (an "ask"
+ * then runs on this device alone). Not cards (a pointer to their own page), not "start" (nothing read yet), and not a
+ * question waiting for a model.
+ */
+export const answersWithoutAi = (route: Route, modelReady: boolean): boolean =>
+  route.kind === "help" || route.kind === "plan" || (route.kind === "ask" && !modelReady);
 
 export const ASK_NOTE = "Ozzie replaces the names it read from Planning Center with labels before asking the AI. It can't recognise a name it never read, so please don't type other personal details.";
 /** The line at the top of Ask before any question. */
+/** On a phone, where AI can't be set up yet (issue 76): nothing asked here reaches an AI. */
+export const ASK_NOTE_PHONE = "AI can't be set up on this phone yet, so Ozzie sends nothing you ask here to an AI.";
 export const ASK_INTRO = "Ask about what Ozzie has already read. Ozzie prepares and explains; you decide.";
 /** Once there is an answer, the two notes above fold under this. */
 export const ASK_ABOUT = "About Ask and the names Ozzie reads";
@@ -160,7 +187,7 @@ export function DraftCard({ text, open }: { text: string; open?: OpenDraft | und
 export function answerAccount(answer: ShownAnswer): Account {
   // Written by Ozzie after the AI's answer was set aside: the AI was asked, but it chose none of this.
   if (answer.composedHere) return { started: "You asked a question.", looked: answer.steps, ai: aiText("ask", undefined, answer.aiSteps, false), ended: COMPOSED_ENDED };
-  const ended = answer.local ? "Answered on this Mac." : answer.end === "nothing-needs-a-decision" ? "Nothing needed a decision."
+  const ended = answer.local ? `Answered on ${thisDevice()}.` : answer.end === "nothing-needs-a-decision" ? "Nothing needed a decision."
     : answer.end === "not-covered" || answer.notCovered ? "What Ozzie read didn't answer it, and the answer says so."
       : answer.end === "draft" ? "Answered with a draft note for you to read and send yourself." : "Answered.";
   return { started: "You asked a question.", looked: answer.steps, ai: aiText("ask", answer.local ? "on-this-mac" : undefined, answer.aiSteps, true), ended };
@@ -186,9 +213,9 @@ export function HowItWorks({ answer }: { answer: ShownAnswer }) {
       <DayProvider value={day}><ProcedureBody body={answer.procedure.body} /></DayProvider>
     </>}
     <TaskAccount account={answerAccount(answer)} />
-    {answer.local ? <p className="small">{say(LOCAL_HOW)}</p>
+    {answer.local ? <p className="small">{say(onThisDevice(LOCAL_HOW))}</p>
       : answer.composedHere ? <p className="small">{say(composedHow(day))}</p>
-      : <p className="small">{say(MODEL_HOW)}</p>}
+      : <p className="small">{say(onThisDevice(MODEL_HOW))}</p>}
     {answer.added && <p className="small">{addedHow(day)}</p>}
   </div>;
 }
@@ -205,7 +232,7 @@ export function Answer({ answer, onOpen }: { answer: ShownAnswer; onOpen: (page:
     </div>}
     {/* A line ending in a colon heads the lines under it ("Needs a decision:", "On the Sunday page, needing a decision:"). */}
     {answer.body && <div className="ask-lines">{onDayPage(answer.body, d).split(/\n{2,}/).map((p, i) => <p key={i} className={p.endsWith(":") ? "ask-group" : undefined}>{p}</p>)}</div>}
-    {answer.local && <p className="small">{LOCAL_NOTE}</p>}
+    {answer.local && <p className="small">{onThisDevice(LOCAL_NOTE)}</p>}
     {answer.composedHere && <p className="small">{composedNote(services ?? d)}</p>}
     {answer.draft && <DraftCard text={answer.draft} />}
     <div className="ask-src">
@@ -224,7 +251,7 @@ export function Answer({ answer, onOpen }: { answer: ShownAnswer; onOpen: (page:
 function cardBadge(turn: Turn): { label: string; tone: string } {
   switch (turn.state) {
     case "answered": return turn.answer.notCovered || turn.answer.gaps.length ? { label: "Worth a look", tone: "b-look" }
-      : { label: turn.answer.local ? "Answered on this Mac" : "Answered", tone: "b-ok" };
+      : { label: turn.answer.local ? `Answered on ${thisDevice()}` : "Answered", tone: "b-ok" };
     case "asking": return { label: "Reading…", tone: "b-muted" };
     case "help": return { label: "What Ozzie can do", tone: "b-muted" };
     case "cards": return { label: "Visitor cards", tone: "b-muted" };
@@ -260,9 +287,10 @@ export function AskCard({ turn, page, onOpen, plans, headRef }: {
  * No AI works, in the panel and in a turn: one sentence and one step on, to "Ozzie can do more with AI" over the page
  * (walk-through, 2026-11-18: "Set one up under Settings" was a dead end).
  */
-function NeedsModel() {
+function NeedsModel({ panel = false }: { panel?: boolean }) {
+  // On a phone, above any question, what Ask does there without AI (issue 76); under a question, that it needed AI.
   return <div className="panel-info"><Icon name="info" /><div className="stack-tight">
-    <p>{NEEDS_AI.ask}</p>
+    <p>{onPhone() ? panel ? NEEDS_AI.panelPhone : NEEDS_AI.askPhone : NEEDS_AI.ask}</p>
     <ChooseAiButton /></div></div>;
 }
 
@@ -276,10 +304,10 @@ export function turnAnnouncement(turn: Turn | undefined): string {
   switch (turn.state) {
     case "asking": return "Reading what Ozzie already has…";
     case "plan": return "Ozzie prepared a plan. Nothing starts until you confirm it.";
-    case "cards": return "Visitor cards are read on the Visitor cards page, on this Mac.";
+    case "cards": return onThisDevice("Visitor cards are read on the Visitor cards page, on this Mac.");
     case "help": return "Ozzie listed what it can do here. Nothing was sent.";
     case "start": return ASK_START;
-    case "no-model": return NEEDS_AI.ask;
+    case "no-model": return onPhone() ? NEEDS_AI.askPhone : NEEDS_AI.ask;
     case "refused": case "problem": case "cancelled": return turn.text;
     case "answered": {
       const a = turn.answer;
@@ -307,7 +335,7 @@ export function TurnBody({ turn, page, onOpen, plans }: { turn: Turn; page?: str
   const help = helpFor(w, Boolean(turn.several));
   switch (turn.state) {
     case "plan": return plans ? <div className="body"><PlanTurn parsed={turn.parsed} context={plans.context} actions={plans.actions} /></div> : null;
-    case "cards": return <div className="body"><p>{w.say(CARDS_POINTER)}</p>
+    case "cards": return <div className="body"><p>{w.say(cardsPointer())}</p>
       {page !== "cards" && <div><button type="button" className="btn btn-secondary btn-sm" onClick={() => onOpen("cards")}><Icon name="user" small />Open Visitor cards</button></div>}</div>;
     case "help": return <div className="body stack-tight">
       <p>{help.intro}</p>
@@ -398,6 +426,9 @@ export function AskPanel(props: {
   const several = watchesSeveral(brief?.day);
   const words = useSystemWords();
   const voice = props.voice ?? nativeVoice;
+  // No speaking on a phone yet (issue 76): listening is the Mac's own helper (local_tools.rs, helpers/listen.swift), so
+  // the microphone, its shortcut and its notes aren't shown there.
+  const phone = onPhone();
   // "Choose how Ozzie uses AI" from inside the panel closes the panel as it opens the AI screens, which the panel would
   // otherwise cover (live in the release app, 2026-11-18). The same button elsewhere is unchanged.
   const chooseAi = useContext(ChooseAiContext);
@@ -413,6 +444,7 @@ export function AskPanel(props: {
   const nextId = useRef(1 + Math.max(0, ...(props.initialTurns ?? []).map(t => t.id)));
   const running = useRef<AbortController | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const answersRef = useRef<HTMLDivElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLElement>(null);
   // An earlier question reopened: its button leaves the list, so the keyboard goes to the reopened card's question.
@@ -422,9 +454,27 @@ export function AskPanel(props: {
   const current = turns.find(t => t.id === shownId) ?? turns.at(-1);
   const earlier = turns.filter(t => t !== current).reverse().slice(0, EARLIER_SHOWN);
   useEffect(() => { if (props.open) inputRef.current?.focus(); }, [props.open]);
-  // Keep the card on show in view, at its top.
-  useEffect(() => { cardRef.current?.scrollIntoView?.({ block: "start" }); }, [current?.id, current?.state]);
   const shownHead = useRef<HTMLElement | null>(null);
+  const submitted = useRef<number | null>(null);
+  // On a phone with no room to read beside its keyboard, the answer gets the keyboard's place until the box is tapped again.
+  const reading = useRef(false);
+  useEffect(() => {
+    const card = cardRef.current, answers = answersRef.current, panel = panelRef.current, head = shownHead.current;
+    if (!card || !answers || !panel) return;
+    if (!phone) { card.scrollIntoView?.({ block: "start" }); return; }
+    // Only the answers: scrollIntoView would also move the panel under the person's finger.
+    const toTop = (el: HTMLElement) => { answers.scrollTop += el.getBoundingClientRect().top - answers.getBoundingClientRect().top - 12; };
+    toTop(reading.current && head ? head : card);
+    if (!head) return;
+    if (submitted.current === current?.id) {
+      const room = answerReadable([panel, answers].map(x => x.getBoundingClientRect()), head.getBoundingClientRect(), card.getBoundingClientRect(), window.visualViewport);
+      // As little room as this goes to the answer's words, not to the label over the question.
+      if (!room) { reading.current = true; toTop(head); }
+      if (!room || current.state !== "asking") submitted.current = null;
+      if (room) return;
+    } else if (!reading.current || panel.contains(document.activeElement)) return; // Back only when the question's own line was replaced.
+    head.tabIndex = -1; head.focus({ preventScroll: true });
+  }, [current?.id, current?.state, phone]);
   useEffect(() => {
     if (!focusShown) return;
     setFocusShown(false);
@@ -437,10 +487,11 @@ export function AskPanel(props: {
   // Closing Ask while listening stops it and keeps nothing.
   useEffect(() => {
     if (!props.open) { if (listeningRef.current) void voice.cancel().catch(() => undefined); return; }
+    if (phone) return;
     let live = true;
     voice.status().then(s => { if (live) setVoiceStatus(s); }, () => { if (live) setVoiceStatus({ status: "not-available" }); });
     return () => { live = false; };
-  }, [props.open, voice]);
+  }, [props.open, voice, phone]);
   useEffect(() => () => { if (listeningRef.current) void voice.cancel().catch(() => undefined); }, [voice]);
   const ready = Boolean(brief && modelReady && props.ask);
   // Something can always be asked once Ozzie is loaded (the app always can take something on): what Ozzie can do, a
@@ -454,6 +505,7 @@ export function AskPanel(props: {
    * Escape no longer closes Ask). Never taken from the page. The answer itself is said by the status line at the end.
    */
   const backToBox = () => {
+    if (reading.current) return;
     const at = document.activeElement;
     if (!at || at.tagName === "BODY" || !document.contains(at) || panelRef.current?.contains(at)) inputRef.current?.focus();
   };
@@ -479,6 +531,7 @@ export function AskPanel(props: {
   const ask = async (typed: string) => {
     if (!canType || busy || listening !== "no" || !typed.trim()) return;
     setVoiceNote(null);
+    submitted.current = nextId.current; reading.current = false;
     const question = typed.trim();
     // A church on another system: asking Ozzie to take something it can't do there yet is read the same way, and answered
     // with what can't be done there (props.jobsNotHere), never sent to the AI as a question; the rest is planned (props.plans).
@@ -540,26 +593,29 @@ export function AskPanel(props: {
   const answered = turns.length > 0;
   // What speaking does, or why it's off: under the question box until there is an answer, then folded with the other
   // notes so the answer keeps the room at any zoom (audit item 8). Listening, and what just happened, always show.
-  const voiceAbout = off ?? (voiceStatus?.status === "ready" && canType ? VOICE_HINT : null);
+  const voiceAbout = phone ? null : off ?? (voiceStatus?.status === "ready" && canType ? VOICE_HINT : null);
   const voiceLine = listening === "on" ? LISTENING_NOTE : listening === "ending" ? "Finishing the last words…"
     : voiceNote ?? (answered ? null : voiceAbout);
   const notes = <>
     <p className="small">{ASK_INTRO}</p>
     {/* Genesis (round 5): answered here from what was read; nothing is asked of an AI. */}
-    <p className="small ask-note"><Icon name="lock" small />{props.answerHere ? "Ozzie answers Genesis questions on this Mac from what it read. Nothing is sent to an AI." : words.say(ASK_NOTE)}</p>
+    <p className="small ask-note"><Icon name="lock" small />{props.answerHere ? `Ozzie answers Genesis questions on ${thisDevice()} from what it read. Nothing is sent to an AI.` : phone ? onThisPhone(ASK_NOTE_PHONE) : words.say(ASK_NOTE)}</p>
     {answered && voiceAbout && <p className="small">{voiceAbout}</p>}
   </>;
   return <ChooseAiContext.Provider value={closeThenChoose}><aside ref={panelRef} id="ask-panel" className="convo ask-panel" aria-label="Ask Ozzie" hidden={!props.open}
     onKeyDown={e => {
       if (e.key === "Escape") props.onClose();
       else if (isVoiceShortcut(e)) { e.preventDefault(); void toggleVoice(); }
+      // Typing or pasting with a keyboard that isn't on screen: the box gets the focus before this key does its work.
+      else if (reading.current && document.activeElement === shownHead.current && (e.metaKey || e.ctrlKey ? /^v$/iu : /^\S$/u).test(e.key)) inputRef.current?.focus();
     }}>
+    {phone && <div className="phone-grabber" aria-hidden="true" />}
     {/* Named with what it's for (spec §6): "Ask Ozzie", and under it, quieter, "Questions about your services", each kept on
         one line (owner's read of 0.3.2: "Ask Ozzie (questions about Sunday)" wrapped into two columns at 380 px). */}
     <div className="convo-head"><AskIcon /><div className="ask-head"><span className="ask-head-title">Ask Ozzie</span>
       <span className="ask-head-scope">Questions about {props.answerHere ? "what Genesis shares" : SERVICES}</span></div><span className="spacer" />
       <button type="button" className="ibtn" aria-label="Close Ask Ozzie" onClick={props.onClose}><Icon name="x" /></button></div>
-    <div className="ask-scroll">
+    <div ref={answersRef} className="ask-scroll">
       {!answered && !props.notHere && notes}
       {/* No button to the page already on screen. */}
       {props.notHere && <div className="panel-info"><Icon name="info" /><p>{props.notHere}</p></div>}
@@ -572,7 +628,7 @@ export function AskPanel(props: {
           : props.connection === "connected" ? `Nothing has been checked yet. Check Planning Center on ${pageRef()}. You can also open the fictional example there, or ask what Ozzie can do.`
           : `Nothing has been checked yet. Connect Planning Center in Settings, or check Planning Center on ${pageRef()}. You can also open the fictional example there, or ask what Ozzie can do.`)}</p>
         {props.page !== "sunday" && <div><button type="button" className="btn btn-secondary btn-sm" onClick={() => props.onOpen("sunday")}>{OPEN_SERVICES}</button></div>}</div></div>}
-      {!modelReady && !props.notHere && !props.answerHere && <NeedsModel />}
+      {!modelReady && !props.notHere && !props.answerHere && <NeedsModel panel />}
       {brief?.mode === "fictional" && <p className="banner dashed"><Icon name="info" small />Fictional example. Answers use invented data.</p>}
       {brief?.mode === "recording" && <p className="banner dashed"><Icon name="clock" small />A saved copy of a check from {time(brief.completed_at)}. Not a current check.</p>}
       {brief && !answered && <BasedOn text={basedOnBrief(brief)} />}
@@ -595,17 +651,26 @@ export function AskPanel(props: {
         placeholder={listening !== "no" ? "Listening…" : ready ? `Ask about ${SERVICES}…` : props.plans ? "Ask Ozzie to keep an eye on something…"
           : canType ? "Ask what Ozzie can do…" : undefined}
         onChange={e => { setInput(e.target.value); setVoiceNote(null); }}
+        onFocus={() => { reading.current = false; }}
         onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void ask(input); } }} />
       <div className="composer-row"><span className="small">{input.length ? `${input.length}/${MAX_QUESTION_CHARS}` : ""}</span><span className="spacer" />
         {busy && <button type="button" className="btn btn-secondary btn-sm" onClick={() => running.current?.abort()}>Cancel this question</button>}
-        <button type="button" className={`ibtn ask-mic${listening !== "no" ? " is-on" : ""}`}
+        {!phone && <button type="button" className={`ibtn ask-mic${listening !== "no" ? " is-on" : ""}`}
           aria-label={listening !== "no" ? "Stop listening" : "Speak your question"}
           aria-keyshortcuts={VOICE_SHORTCUT} aria-describedby="ask-voice-line"
           title={listening !== "no" ? "Stop listening (⌘⇧L)" : "Speak your question (⌘⇧L)"}
-          disabled={listening === "ending" || (listening === "no" && !micUsable)} onClick={() => { void toggleVoice(); }}><MicIcon /></button>
+          disabled={listening === "ending" || (listening === "no" && !micUsable)} onClick={() => { void toggleVoice(); }}><MicIcon /></button>}
         <button type="submit" className="btn btn-primary btn-sm" disabled={!canType || busy || listening !== "no" || !input.trim()}>{busy ? <Icon name="spinner" small spin /> : null}Ask</button></div>
     </form>
     <p className="small ask-voice" id="ask-voice-line" role="status" aria-live="polite">{voiceLine ?? ""}</p>
     <p className="sr-only" role="status" aria-live="polite">{props.open ? turnAnnouncement(current) : ""}</p>
   </aside></ChooseAiContext.Provider>;
+}
+
+/** Whether the question and the start of its answer (some two lines, or all of a shorter one) are in sight in every box around them. */
+export function answerReadable(around: readonly Pick<DOMRect, "top" | "bottom">[], question: Pick<DOMRect, "top" | "bottom">,
+  answer: Pick<DOMRect, "bottom">, view: Pick<VisualViewport, "offsetTop" | "height"> | null): boolean {
+  const top = Math.max(view?.offsetTop ?? 0, ...around.map(b => b.top));
+  const bottom = Math.min(view ? view.offsetTop + view.height : Infinity, ...around.map(b => b.bottom));
+  return question.top >= top && bottom >= Math.min(answer.bottom, question.bottom + 60);
 }

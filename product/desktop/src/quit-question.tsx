@@ -10,6 +10,7 @@ import { Icon } from "./icons.js";
 import { useModal } from "./modal.js";
 import { quitting } from "./background.js";
 import type { Readiness } from "./proactive.js";
+import { useBackCloses } from "./back-button.js";
 
 export interface QuitAsk { cards: number; checks: boolean }
 
@@ -55,6 +56,7 @@ export function QuitQuestion({ ask, onQuit, onKeep, undo = null }: { ask: QuitAs
   // Keeping Ozzie running is where focus starts: the safe answer. The window under it is inert while it is open, and
   // "Keep Ozzie running" gives focus back to where it was (accessibility audit S2).
   useModal(question, keep);
+  useBackCloses(true, onKeep);
   const words = quitWords(ask, undo);
   return <div className="quit-scrim">
     <div className="quit-question" role="alertdialog" aria-modal="true" aria-labelledby="quit-title" aria-describedby="quit-body" ref={question}

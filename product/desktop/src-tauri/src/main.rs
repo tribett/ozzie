@@ -1,4 +1,3 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 use ozzie_native_auth::agent::{self, AgentError, AgentStepReply};
 use ozzie_native_auth::contact::CheckedPeople;
 use ozzie_native_auth::hosted::{self, Account, HostedConfig, ManagedError};
@@ -9,7 +8,6 @@ use ozzie_native_auth::model::{
 use ozzie_native_auth::name_guard::NameGuard;
 use ozzie_native_auth::shared_check::{self, ShareError, SharedSystem};
 use ozzie_native_auth::{
-    callback::CallbackServer,
     connections::{Connections, ConnectionsError, Decision, Purpose, StatusView, SwitchAnswer},
     credentials::MacKeychain,
     in_use::UseFile,
@@ -24,6 +22,18 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use std::time::Duration;
+// The page's card commands, by the same names on each: the Mac's own reader and photo panel on the Mac, the phone's
+// reader on a phone (phone_cards.rs; Ozzie's plugin, plugins/cards). Copying the list natively is the phones' alone: the
+// Mac's page copies by itself, and its `copy_card_list` answers unavailable (card_picker.rs).
+#[cfg(desktop)]
+use {
+    card_picker::{choose_card_photos, copy_card_list},
+    local_tools::{cancel_card_reading, prepare_card_reader, read_card_text},
+};
+#[cfg(mobile)]
+use phone_cards::{
+    cancel_card_reading, choose_card_photos, copy_card_list, prepare_card_reader, read_card_text,
+};
 use tauri::{Emitter, Manager};
 
 use ozzie_native_auth::lifetime;
@@ -37,7 +47,9 @@ mod always_on;
 mod app_menu;
 // The leader's own calendars on Today, read-only: Apple Calendar on this Mac and private calendar links.
 mod calendars;
-// Visitor cards: Ozzie's own images-only photo panel (no path ever comes from the page).
+// Visitor cards: Ozzie's own images-only photo panel (no path ever comes from the page). On a phone only its closed
+// codes are used: phone_cards.rs answers its command there.
+#[cfg_attr(mobile, allow(dead_code))]
 mod card_picker;
 // Visitor cards: whether a card's name is already in Planning Center People, while the cards are checked.
 mod card_names;
@@ -53,26 +65,67 @@ mod key_sheet;
 mod changes;
 // "Open in Mail" / "Open in Messages" on drafts: a new, unsent message the person sends.
 mod draft_apps;
+// "Looks good — I'll send it" on a phone: the note to the phone's own share sheet (the Mac's answers unavailable).
+mod phone_share;
+// On a phone the Mac's card reader in it goes unused: phone_cards.rs reads cards there.
+#[cfg_attr(mobile, allow(dead_code))]
 mod local_tools;
 // The small program another AI app starts to read Ozzie's shared check (helpers/share.swift).
 mod share_bundle;
 mod share_helper;
 // "A notice on your phone": the Mac's fixed notices, also to the leader's phone through ntfy.sh.
 mod phone_notice;
+// A check while Ozzie is closed, with no window (slice 3 of docs/planning/mobile-checks-while-closed.md).
+mod closed_check;
+// Android's checks while Ozzie is closed (slice 4): WorkManager's run through JNI, Keeping watch's commands for it and
+// for notices, and a tapped notice opening Today. Elsewhere its commands answer "off" or "unknown" and do nothing.
+mod closed_android;
+// The iPhone's checks while Ozzie is closed (slice 5): its background tasks' runs, its renewal as Ozzie leaves the screen,
+// and Ozzie's own notices there (Swift in plugins/cards). Its decisions are tested here too; not in the Mac app.
+#[cfg(any(test, target_os = "ios"))]
+mod closed_ios;
 // "Open in Planning Center" on the Sunday page (audit item 25): a fixed Planning Center address and a digits-only id.
 mod planning_center_pages;
 // Siri and Shortcuts: the switch, the copy their helper answers from (helpers/shortcuts.swift), and
 // the pages an ozzie:// link opens.
 mod shortcuts;
-// New versions of Ozzie from the public release, installed only on the person's click.
+// New versions of Ozzie from the public release, installed only on the person's click. On a phone (spike, issue 76) a
+// stand-in that offers none: the store brings new versions there.
+// (Two plain declarations, not `cfg_attr(…, path)`, so the public export can see which file each one needs.)
+#[cfg(desktop)]
+mod updater;
+#[cfg(mobile)]
+#[path = "updater_phone.rs"]
 mod updater;
 // "Move Ozzie to your Applications folder": asked first when Ozzie was opened from its disk image, Downloads or elsewhere.
+// On a phone (spike, issue 76) a stand-in: the store put Ozzie where it runs, and it is never moved.
+#[cfg(desktop)]
+mod install_place;
+#[cfg(mobile)]
+#[path = "install_place_phone.rs"]
 mod install_place;
 // View › Bigger Text, Smaller Text and Actual Size: the page's zoom, kept across launches (accessibility audit B1).
 mod text_size;
+// iPhone and Android: the page's stored values a check while Ozzie is closed needs, kept in watch.json (core watch_file).
+mod watch;
 // The test copy of Ozzie, a build variant for click-throughs (docs/build/test-copy.md, private repository): off unless
 // built as one.
 mod test_copy;
+// Only the iPhone and Android apps (issue 76; docs/planning/mobile-basics.md): the sign-in's way back through
+// ozzie.church, and what they alone do at start.
+#[cfg(mobile)]
+mod phone;
+// The sign-in sheet on a phone (docs/planning/mobile-basics.md, "The sign-in sheet"): what the plugin's answer means,
+// and which addresses it may open. Tested here too; not in the Mac app.
+#[cfg(any(test, mobile))]
+mod sign_in_sheet;
+// The iPhone's folders left out of its backups (docs/planning/mobile-basics.md "Backups"); its folder list is tested here.
+#[cfg(any(test, target_os = "ios"))]
+mod phone_backups;
+// Visitor cards on a phone (docs/planning/mobile-cards.md): the four card commands, answered by the phone's own reader
+// (Android: Ozzie's plugin, plugins/cards). Tested here too; not in the Mac app.
+#[cfg(any(test, mobile))]
+mod phone_cards;
 /// Whether `identifier` (the bundle identifier this build's Tauri config gave it) is the one this build's Keychain names
 /// belong to: the real app's in the real app, the test copy's in the test copy (native-auth variant.rs). A build where
 /// they differ would mix the two copies' data and Keychain items, so `main` stops before touching either.
@@ -117,6 +170,20 @@ impl Default for Consumer {
             Arc::default(),
         )
     }
+}
+/// The process's one Planning Center connection, made at its first use. Tauri's state holds a clone, and so will a
+/// check while Ozzie is closed, which runs with no window (docs/planning/mobile-checks-while-closed.md 2.4): Planning
+/// Center replaces the sign-in's renewal token each time it is renewed, so a second connection would leave one of the
+/// two with a spent token.
+fn shared_consumer() -> Consumer {
+    static SHARED: std::sync::OnceLock<Consumer> = std::sync::OnceLock::new();
+    SHARED.get_or_init(Consumer::default).clone()
+}
+/// The process's one turn on that connection (`SundayChecks`), shared the same way, so the page's checks and a check
+/// while Ozzie is closed never read at once.
+fn shared_turns() -> SundayChecks {
+    static SHARED: std::sync::OnceLock<SundayChecks> = std::sync::OnceLock::new();
+    SHARED.get_or_init(SundayChecks::default).clone()
 }
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -265,11 +332,30 @@ type SundayChecks = sunday_check::Turns;
 /// (up to 10 s waiting for the connection, then the identity check and one page) can take about this
 /// long at the very worst; one that first renews the sign-in (`renewed_auth`: up to `RENEWAL_WAITS`
 /// for a sign-in or Disconnect under way, then a token request and an identity check, each limited
-/// to 15 s) can take longer, and a check waiting for it then answers `busy`.
+/// to 15 s) can take longer, and a check waiting for it then answers `busy`. A check while Ozzie is
+/// closed on Android can hold it longer too (several services at Planning Center's rate limit): a
+/// check that gives up on one answers `busy-closed` (`check_turn`).
 const CHECK_WAITS_FOR_PICKER: Duration = Duration::from_secs(75);
+/// The turn for a check, waiting up to `wait` for whoever holds it. Given up while a check while Ozzie is closed held
+/// it: `busy-closed`, which the page counts as no failure (that run is checking, and its result reaches the page through
+/// watch.json; a Check now the person pressed says what it says for busy); otherwise `busy` (review 3, L1).
+fn check_turn(checks: &SundayChecks, wait: Duration) -> Result<sunday_check::Turn, ConsumerError> {
+    checks.take_waiting(Reader::Check, wait).map_err(|holder| {
+        ConsumerError::SundayCheck(if holder == Reader::Closed { "busy-closed" } else { SourceError::Busy.reason() })
+    })
+}
 /// How long a renewal waits for a sign-in, a check of the saved sign-in, a church-switch answer or
 /// Disconnect under way to finish before the read answers `busy` (`renewed_auth`).
 const RENEWAL_WAITS: Duration = Duration::from_secs(10);
+/// How long what the person does (Sign in, Check saved connection and launch's check of it, the church-switch answer,
+/// Disconnect, a sign-out's retry or removal) waits for a transition under way to finish before it answers `busy`: an
+/// iPhone's renewal while Ozzie is on screen, every five minutes and as it comes on screen with the page's launch,
+/// holds it a moment (review round 2, R5). Never longer than a renewal waits for them.
+const PERSON_WAITS: Duration = Duration::from_secs(10);
+/// The transition's turn for something the person did, waiting up to `wait` for one under way (`PERSON_WAITS`).
+fn person_turn(consumer: &Consumer, wait: Duration) -> Result<(std::sync::MutexGuard<'_, ()>, u64), ConsumerError> {
+    consumer.1.enter_within(wait).ok_or(ConsumerError::Authentication(AuthError::Busy))
+}
 struct Running(Arc<AtomicBool>);
 impl Drop for Running {
     fn drop(&mut self) {
@@ -342,8 +428,9 @@ async fn connect_planning_center(
     registrations: Option<bool>,
     purpose: Option<SignInFor>,
     again: Option<String>,
-) -> Result<ConnectionStatus, ConsumerError> {
+) -> Result<StatusView, ConsumerError> {
     let consumer = consumer.inner().clone();
+    let requested = consumer.1.stamp();
     let ask = match again {
         // A sign-in again is for the church these IDs sign in to, never another one's access.
         Some(church) if church != organization => {
@@ -360,7 +447,7 @@ async fn connect_planning_center(
         ),
     };
     tauri::async_runtime::spawn_blocking(move || {
-        sign_in(&consumer, &app, ask, |consumer| {
+        sign_in(&consumer, &app, ask, requested, |consumer| {
             Ok(consumer
                 .0
                 .prepare(client_id, organization, registered, Purpose::SignIn)?)
@@ -385,8 +472,9 @@ async fn connect_planning_center_app(
     registrations: Option<bool>,
     purpose: Option<SignInFor>,
     again: Option<String>,
-) -> Result<ConnectionStatus, ConsumerError> {
+) -> Result<StatusView, ConsumerError> {
     let consumer = consumer.inner().clone();
+    let requested = consumer.1.stamp();
     let ask = match again {
         Some(church) => Ask::Again(church),
         None => Ask::Chosen(
@@ -413,7 +501,7 @@ async fn connect_planning_center_app(
             }
             Ask::Chosen(..) => None,
         };
-        sign_in(&consumer, &app, ask, |consumer| match bound {
+        sign_in(&consumer, &app, ask, requested, |consumer| match bound {
             Some(church) => Ok(consumer
                 .0
                 .prepare(String::new(), church, true, Purpose::SignIn)?),
@@ -428,18 +516,28 @@ async fn connect_planning_center_app(
 fn planning_center_app() -> bool {
     app_client_id().is_some()
 }
+/// The return address a registration typed under Advanced must have in Planning Center: this build's own
+/// (`oauth::REDIRECT_URI`), the loopback on the Mac and the ozzie.church link on a phone.
+#[tauri::command]
+fn planning_center_return_address() -> &'static str {
+    ozzie_native_auth::oauth::REDIRECT_URI
+}
 /// Starts a browser sign-in on the controller `prepare` makes and waits for nothing: the
 /// loopback receiver finishes it, and the app polls `connection_status`. A watcher brings Ozzie
-/// forward when the browser part ends (`watch_sign_in`).
+/// forward when the browser part ends (`watch_sign_in`). Answers as `connection_status` would.
 fn sign_in(
     consumer: &Consumer,
     app: &tauri::AppHandle,
     ask: Ask,
+    requested: u64,
     prepare: impl FnOnce(&Consumer) -> Result<Arc<AuthController>, ConsumerError>,
-) -> Result<ConnectionStatus, ConsumerError> {
+) -> Result<StatusView, ConsumerError> {
     // The test copy starts no sign-in: nothing is prepared, no address is listened on and no browser is opened.
     if ozzie_native_auth::variant::IS_TEST_COPY {
         return Err(ConsumerError::NotInTestCopy);
+    }
+    if !consumer.1.current(requested) {
+        return Err(AuthError::Cancelled.into());
     }
     {
         // Before this sign-in can add a grant, the church in use gets its rooms-and-groups answer (re-check NH1).
@@ -453,46 +551,116 @@ fn sign_in(
                 (scopes, purpose, Some(church))
             }
         };
-        let (_transition, generation) = consumer
-            .1
-            .enter()
-            .ok_or(ConsumerError::Authentication(AuthError::Busy))?;
-        let auth = prepare(consumer)?;
-        // This sign-in replaced any earlier one: from now on, its purpose is the one a grant is judged by (for a sign-in
-        // again, only when Planning Center granted it for that church).
-        app.state::<SignIns>()
-            .started(purpose, auth.clone(), church);
-        let url = auth.begin_with(scopes)?;
-        if !consumer.1.current(generation) {
-            auth.cancel();
-            return Err(AuthError::Cancelled.into());
-        }
-        let receiver = match CallbackServer::start(auth.clone()) {
-            Ok(receiver) => receiver,
-            Err(error) => {
-                auth.cancel();
-                return Err(error.into());
-            }
-        };
-        consumer.0.attach_receiver(&auth, receiver)?;
-        if !consumer.1.current(generation) {
-            consumer.0.stop_current();
-            return Err(AuthError::Cancelled.into());
-        }
-        // This is an allowlisted authorization URL containing challenge/state only.
-        // Callback codes and credential values are never passed to a process.
-        let opened = std::process::Command::new("/usr/bin/open")
-            .arg(&url)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
-        if !opened.is_ok_and(|status| status.success()) {
-            consumer.stop();
-            return Err(ConsumerError::BrowserUnavailable);
-        }
+        // Prepared and begun under the person's turn, which is let go before a phone is asked to open the page
+        // (`begin_then_open`; review round 4, finding 1).
+        let (auth, began) = begin_then_open(
+            consumer,
+            requested,
+            |generation| {
+                let auth = prepare(consumer)?;
+                // This sign-in replaced any earlier one: from now on, its purpose is the one a grant is judged by (for a
+                // sign-in again, only when Planning Center granted it for that church).
+                app.state::<SignIns>()
+                    .started(purpose, auth.clone(), church);
+                let url = auth.begin_with(scopes)?;
+                let began = auth.began();
+                if !consumer.1.current(generation) {
+                    auth.cancel();
+                    return Err(AuthError::Cancelled.into());
+                }
+                #[cfg(desktop)]
+                {
+                    let receiver = match ozzie_native_auth::callback::CallbackServer::start(auth.clone()) {
+                        Ok(receiver) => receiver,
+                        Err(error) => {
+                            auth.cancel();
+                            return Err(error.into());
+                        }
+                    };
+                    consumer.0.attach_receiver(&auth, receiver)?;
+                    if !consumer.1.current(generation) {
+                        consumer.0.stop_current();
+                        return Err(AuthError::Cancelled.into());
+                    }
+                    // This is an allowlisted authorization URL containing challenge/state only.
+                    // Callback codes and credential values are never passed to a process.
+                    let opened = std::process::Command::new("/usr/bin/open")
+                        .arg(&url)
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .status();
+                    if !opened.is_ok_and(|status| status.success()) {
+                        consumer.stop();
+                        return Err(ConsumerError::BrowserUnavailable);
+                    }
+                }
+                Ok(Begun { auth, url, began })
+            },
+            // A phone has no loopback receiver (issue 76): the page opens in a sheet over Ozzie, or the browser where
+            // there is none, and Planning Center's return to ozzie.church comes back to this sign-in natively (phone.rs).
+            // When nothing could open it, that ended this sign-in's own attempt there, unless a return already held it
+            // (core `end_waiting`): never Cancel's stop, which stops whatever sign-in is current, even one whose return
+            // is being checked (review round 2, finding 3).
+            |begun| {
+                #[cfg(mobile)]
+                let opened = phone::open_sign_in(app, &begun.url, &begun.auth);
+                #[cfg(not(mobile))]
+                let opened = {
+                    let _ = begun;
+                    true
+                };
+                opened
+            },
+        )?;
         watch_sign_in(app.clone(), auth.clone());
-        auth.status().map_err(ConsumerError::from)
+        // The page's answer is the church as a status read now finds it (`connection_status`), settled, with this
+        // sign-in's number, read as it began: the page judges this sign-in only from statuses with that number (core
+        // `ConnectionStatus::began`), never from one read before it began or about whatever replaced it (review round 3,
+        // finding 4).
+        let view = consumer.0.view()?;
+        app.state::<SignIns>().note();
+        let mut view = match view {
+            Some(view) => view,
+            None => consumer.0.view_of(auth.status()?),
+        };
+        view.sign_in = Some(began);
+        Ok(view)
     }
+}
+/// What `sign_in` begins under the person's turn (`begin_then_open`): the sign-in's controller, its page and its number.
+struct Begun {
+    auth: Arc<AuthController>,
+    /// The page, for a phone to open (the Mac's browser was handed it under the turn).
+    #[cfg_attr(not(mobile), allow(dead_code))]
+    url: String,
+    began: u64,
+}
+/// Takes the person's turn (`person_turn`), confirms no Cancel or Disconnect arrived while waiting for it
+/// (`requested`, stamped when the request arrived; review round 9, finding 1), and runs `begin` under it, with the
+/// turn's generation: the sign-in prepared and begun, and on the Mac its loopback receiver attached and the browser
+/// handed the page. Then lets the turn go, and only then `open` asks a phone to open the page (false: nothing could,
+/// which ended that attempt there, and the sign-in says so). Android's plugin call waits for its native answer with no
+/// bound, and another sign-in, a check of the saved sign-in and Disconnect take this same turn, so none of them waits
+/// for the phone (review round 4, finding 1). What keeps a page from opening for an attempt that is over is that
+/// attempt's own look just before the phone is asked (the sheet's `Attempt::open`), never a lock held across the
+/// phone's call (review round 3).
+fn begin_then_open(
+    consumer: &Consumer,
+    requested: u64,
+    begin: impl FnOnce(u64) -> Result<Begun, ConsumerError>,
+    open: impl FnOnce(&Begun) -> bool,
+) -> Result<(Arc<AuthController>, u64), ConsumerError> {
+    let begun = {
+        let (_transition, generation) = person_turn(&consumer, PERSON_WAITS)?;
+        if !consumer.1.current(requested) {
+            return Err(ConsumerError::Authentication(AuthError::Cancelled));
+        }
+        begin(generation)?
+    };
+    if !open(&begun) {
+        return Err(ConsumerError::BrowserUnavailable);
+    }
+    Ok((begun.auth, begun.began))
 }
 /// How often the sign-in watcher looks, and for how long at most (the attempt's own five minutes, and a little).
 const WATCH_EVERY: Duration = Duration::from_millis(250);
@@ -565,34 +733,46 @@ async fn check_saved_connection(
 ) -> Result<StatusView, ConsumerError> {
     let consumer = consumer.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let (_transition, generation) = consumer
-            .1
-            .enter()
-            .ok_or(ConsumerError::Authentication(AuthError::Busy))?;
-        let auth = consumer
-            .0
-            .prepare_check(client_id, organization, registered)?;
-        if !consumer.1.current(generation) {
-            auth.cancel();
-            return Err(AuthError::Cancelled.into());
-        }
-        let status = auth.refresh()?;
-        consumer.0.after_check(&auth);
-        // Launch: the church's rooms-and-groups answer is decided from the scopes it holds now, before any new grant.
-        if status.state == ConnectionState::Connected
-            && let Ok(dir) = app.path().app_data_dir()
-        {
-            decide_before_grant(
-                &dir,
-                &status.organization,
-                status.scopes.is_some_and(|scopes| scopes.operations()),
-                &app.state::<SignIns>(),
-            );
-        }
-        Ok(consumer.0.view_of(status))
+        check_saved(&consumer, client_id, organization, registered, |status| {
+            // Launch: the church's rooms-and-groups answer is decided from the scopes it holds now, before any new grant.
+            if let Ok(dir) = app.path().app_data_dir() {
+                decide_before_grant(
+                    &dir,
+                    &status.organization,
+                    status.scopes.is_some_and(|scopes| scopes.operations()),
+                    &app.state::<SignIns>(),
+                );
+            }
+        })
     })
     .await
     .map_err(|_| ConsumerError::NativeUnavailable)?
+}
+/// `check_saved_connection` under the person's turn; `connected` runs for a saved sign-in that checked out connected.
+fn check_saved(
+    consumer: &Consumer,
+    client_id: String,
+    organization: String,
+    registered: bool,
+    connected: impl FnOnce(&ConnectionStatus),
+) -> Result<StatusView, ConsumerError> {
+    let (_transition, generation) = person_turn(&consumer, PERSON_WAITS)?;
+    let auth = consumer
+        .0
+        .prepare_check(client_id, organization, registered)?;
+    if !consumer.1.current(generation) {
+        auth.cancel();
+        return Err(AuthError::Cancelled.into());
+    }
+    let status = {
+        let _hold = renewal_hold();
+        auth.refresh()?
+    };
+    consumer.0.after_check(&auth);
+    if status.state == ConnectionState::Connected {
+        connected(&status);
+    }
+    Ok(consumer.0.view_of(status))
 }
 #[tauri::command]
 async fn disconnect_planning_center(
@@ -603,7 +783,7 @@ async fn disconnect_planning_center(
     let consumer = consumer.inner().clone();
     let changes = changes.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        disconnect_and_leave(&consumer, |left| changes::left(&app, &changes, left))
+        disconnect_and_leave(&consumer, PERSON_WAITS, |left| changes::left(&app, &changes, left))
     })
     .await
     .map_err(|_| ConsumerError::NativeUnavailable)?
@@ -611,13 +791,15 @@ async fn disconnect_planning_center(
 /// Disconnect, then, whatever it returned, `leave` the church being left: its changes are dropped and
 /// turned off (`changes::left`). The person asked to leave it, so this holds when the revoke is out of
 /// reach, the Keychain refuses a read or the delete, the wait for a read in flight ends `NotRevoked`,
-/// or another sign-in step is under way (busy: the church is then read without the transition, as
+/// or another sign-in step is still under way after `wait` (busy: the church is then read without the transition, as
 /// status polls read it). Live test 2026-11-17: a refused Keychain delete left the switch on.
 fn disconnect_and_leave(
     consumer: &Consumer,
+    wait: Duration,
     leave: impl FnOnce(Option<&str>),
 ) -> Result<ConnectionStatus, ConsumerError> {
-    let Some((_transition, _)) = consumer.1.enter() else {
+    consumer.1.cancel();
+    let Ok((_transition, _)) = person_turn(consumer, wait) else {
         leave(bound_church(consumer).as_deref());
         return Err(ConsumerError::Authentication(AuthError::Busy));
     };
@@ -645,12 +827,14 @@ async fn answer_church_switch(
     let consumer = consumer.inner().clone();
     let changes = changes.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let (_transition, _) = consumer
-            .1
-            .enter()
-            .ok_or(ConsumerError::Authentication(AuthError::Busy))?;
+        let (_transition, _) = person_turn(&consumer, PERSON_WAITS)?;
         let before = bound_church(&consumer);
-        let answer = consumer.0.answer(decision, question)?;
+        // Checking either church with Planning Center restores or renews its sign-in (core's `switch_to` and `stay`):
+        // with time asked of iOS for it (review round 2, R4).
+        let answer = {
+            let _hold = renewal_hold();
+            consumer.0.answer(decision, question)?
+        };
         let after = bound_church(&consumer);
         if decision == Decision::Switch
             && let Ok(dir) = app.path().app_data_dir()
@@ -673,10 +857,7 @@ async fn retry_church_sign_out(
 ) -> Result<StatusView, ConsumerError> {
     let consumer = consumer.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let (_transition, _) = consumer
-            .1
-            .enter()
-            .ok_or(ConsumerError::Authentication(AuthError::Busy))?;
+        let (_transition, _) = person_turn(&consumer, PERSON_WAITS)?;
         Ok(consumer.0.retry()?)
     })
     .await
@@ -690,10 +871,7 @@ async fn remove_refused_sign_ins(
 ) -> Result<StatusView, ConsumerError> {
     let consumer = consumer.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let (_transition, _) = consumer
-            .1
-            .enter()
-            .ok_or(ConsumerError::Authentication(AuthError::Busy))?;
+        let (_transition, _) = person_turn(&consumer, PERSON_WAITS)?;
         Ok(consumer.0.remove_refused()?)
     })
     .await
@@ -733,9 +911,7 @@ async fn check_sunday(
         _ => false,
     };
     tauri::async_runtime::spawn_blocking(move || {
-        let _turn = checks
-            .take(Reader::Check, CHECK_WAITS_FOR_PICKER)
-            .map_err(|error| ConsumerError::SundayCheck(error.reason()))?;
+        let _turn = check_turn(&checks, CHECK_WAITS_FOR_PICKER)?;
         // Disconnecting or quitting cancels the controller, which ends the check.
         let (capture, read) = read_renewing(&consumer, |auth| {
             sunday_check::check_sunday_with(
@@ -747,6 +923,7 @@ async fn check_sunday(
                     forms: form_ids.as_deref(),
                     checkins_event: checkins_event_id.as_deref(),
                     operations,
+                    budget_ms: None,
                 },
                 &AtomicBool::new(false),
             )
@@ -1094,12 +1271,36 @@ fn renewed_auth_within(
     consumer: &Consumer,
     wait: Duration,
 ) -> Result<(Arc<AuthController>, bool), ConsumerError> {
+    renewed_auth_unless(consumer, wait, &AtomicBool::new(false))
+}
+/// The same for a check while Ozzie is closed (closed_check.rs), with its stop: set (Android took the run's time back),
+/// no renewal is started, looked at before the lock is waited for and again once it is held, just before the renewal
+/// would start (`cancelled`). One already under way finishes: cut off part way it could sign the person out (review 2,
+/// L1).
+fn renewed_auth_unless(
+    consumer: &Consumer,
+    wait: Duration,
+    stopped: &AtomicBool,
+) -> Result<(Arc<AuthController>, bool), ConsumerError> {
+    renewed_auth_due_within(consumer, wait, stopped, ozzie_native_auth::oauth::RENEW_BEFORE_MS)
+}
+/// The same, renewing a sign-in that runs out within `before_ms` rather than `RENEW_BEFORE_MS`: an iPhone's renewal
+/// while Ozzie is on screen (closed_check.rs `on_screen`), under the same lock and with the same stop.
+fn renewed_auth_due_within(
+    consumer: &Consumer,
+    wait: Duration,
+    stopped: &AtomicBool,
+    before_ms: u64,
+) -> Result<(Arc<AuthController>, bool), ConsumerError> {
+    let not_renewed = |error: SourceError| ConsumerError::SignInNotRenewed(error.reason());
+    if stopped.load(Ordering::SeqCst) {
+        return Err(not_renewed(SourceError::Cancelled));
+    }
     let auth = session_auth(consumer)?;
-    if !auth.renewal_due() {
+    if !auth.renewal_due_within(before_ms) {
         return Ok((auth, false));
     }
     let church = auth.bound_to().1.to_owned();
-    let not_renewed = |error: SourceError| ConsumerError::SignInNotRenewed(error.reason());
     let (_transition, generation) = consumer
         .1
         .enter_within(wait)
@@ -1109,16 +1310,29 @@ fn renewed_auth_within(
     let auth = session_auth(consumer)?;
     // The read was made for that church's Sunday (its plan ids are that church's): if the church in
     // use is another by now, it reads nothing (review N, 6).
-    if auth.bound_to().1 != church {
+    if auth.bound_to().1 != church || stopped.load(Ordering::SeqCst) {
         return Err(not_renewed(SourceError::Cancelled));
     }
-    let renewed = auth.renew_if_due().map_err(not_renewed)?;
+    let renewed = {
+        let _hold = renewal_hold();
+        auth.renew_if_due_within(before_ms).map_err(not_renewed)?
+    };
     // Cancelled or quitting meanwhile (`Consumer::stop`): nothing is read.
     if !consumer.1.current(generation) {
         return Err(not_renewed(SourceError::Cancelled));
     }
     Ok((auth, renewed))
 }
+/// On an iPhone or iPad, time asked of iOS while a renewal or restore of the sign-in runs (`beginBackgroundTask`): a
+/// run's time taken back, the person leaving the screen or a launch in the background would otherwise suspend Ozzie part
+/// way, and a renewal cut off there can sign the person out (review round 1, N1 and N3). iOS decides how long it gives;
+/// it promises nothing. Nothing elsewhere.
+#[cfg(target_os = "ios")]
+pub(crate) fn renewal_hold() -> tauri_plugin_ozzie_cards::closed::Hold {
+    tauri_plugin_ozzie_cards::closed::Hold::begin()
+}
+#[cfg(not(target_os = "ios"))]
+pub(crate) fn renewal_hold() {}
 /// One read on the session's connection (`renewed_auth`). When its identity check found that Planning
 /// Center no longer accepts the sign-in's access token though Ozzie's clock gave it time left (that
 /// clock doesn't count time this Mac spent asleep), and this read hadn't just renewed it, the sign-in is
@@ -1368,6 +1582,11 @@ async fn managed_connect(
     // "personal" starts that plan on the way (sign-in, then Stripe's page, one browser trip; an hour).
     plan: Option<String>,
 ) -> Result<Account, ManagedError> {
+    // On an iPhone or iPad Ozzie starts no program and looks at no file outside its own container (Ozzie's AI is set
+    // up on the Mac).
+    if cfg!(target_os = "ios") {
+        return Err(ManagedError::Unavailable);
+    }
     let managed = managed.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         managed
@@ -1546,11 +1765,28 @@ impl Ledger {
     }
 }
 fn open_ledger(app: &tauri::AppHandle) -> Option<Arc<TaskLedger>> {
-    let ledger = TaskLedger::open(&app.path().app_data_dir().ok()?).ok()?;
-    // The host is the watchdog: a task still admitted or running belonged to an earlier launch.
-    // While the app runs, the timer thread ends tasks past their ceiling (always_on::sweep_ledger).
-    ledger.recover().ok()?;
-    Some(Arc::new(ledger))
+    shared_ledger(&app.path().app_data_dir().ok()?)
+}
+/// The process's one task ledger, opened at its first use: by the window's start, or by a check while Ozzie is closed
+/// that runs with no window (closed_check.rs), so both keep their tasks in the same one. One that couldn't be opened is
+/// tried again at the next use, never kept as missing for the rest of the process (review 1, L6).
+fn shared_ledger(dir: &std::path::Path) -> Option<Arc<TaskLedger>> {
+    static SHARED: Mutex<Option<Arc<TaskLedger>>> = Mutex::new(None);
+    kept_or_opened(&SHARED, || {
+        let ledger = TaskLedger::open(dir).ok()?;
+        // The host is the watchdog: a task still admitted or running belonged to an earlier launch.
+        // While the app runs, the timer thread ends tasks past their ceiling (always_on::sweep_ledger).
+        ledger.recover().ok()?;
+        Some(ledger)
+    })
+}
+/// The one kept in `slot`, or opened now (under the lock, so never twice) and kept when it opened.
+fn kept_or_opened<T>(slot: &Mutex<Option<Arc<T>>>, open: impl FnOnce() -> Option<T>) -> Option<Arc<T>> {
+    let mut kept = slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if kept.is_none() {
+        *kept = open().map(Arc::new);
+    }
+    kept.clone()
 }
 /// Records a new agent task as admitted. Name-free fields only: `skill_id` must be a bundled
 /// procedure paired with `kind` (ask: answer-from-what-was-read; check: sunday-ready; skill: any
@@ -1828,25 +2064,82 @@ const SUNDAY_NOTICE_BODY: &str = "Sunday coverage needs attention. Open Ozzie to
 /// called Sunday; onboarding spec §5.2). The capability grants none of the notification plugin's own commands, so
 /// the webview cannot show any other notification text. While "A notice on your phone" is on, its fixed line also
 /// goes to the leader's phone, after this one, unless the page says it stays on this Mac (`local_only`: a notice
-/// only about a background check).
+/// only about a background check). On a phone, a notice held for quiet hours that the page releases names it (`held`:
+/// when it was held, a closed ISO time); it is shown through the process's one record of the last held notice shown,
+/// which a check while Ozzie is closed releases through too, so it is shown once whichever releases it first: the second
+/// is answered as sent (held_notice.rs; review 3, M). A Mac's page never passes it.
+///
+/// An async command, so no wait here ever holds the main thread: a plain command runs on it, and the record's lock is
+/// held while a closed run's notice is shown (review 4). Without `held` (every call on a Mac) the notice is still shown on
+/// the main thread, as it always was; with it, the record is taken on a blocking thread.
 #[tauri::command]
-fn notify_sunday_attention(
+async fn notify_sunday_attention(
     app: tauri::AppHandle,
     local_only: Option<bool>,
     day: Option<String>,
+    held: Option<String>,
 ) -> Result<(), &'static str> {
+    use ozzie_native_auth::held_notice::{Episode, HeldOnce, Released};
     use ozzie_native_auth::phone_notice::Line;
+    #[cfg(not(mobile))]
     use tauri_plugin_notification::NotificationExt;
+    const UNAVAILABLE: &str = "notification-unavailable";
     let line = Line::attention(day.as_deref().unwrap_or("service")).ok_or("invalid-day")?;
-    let shown = app
-        .notification()
-        .builder()
-        .title(SUNDAY_NOTICE_TITLE)
-        .body(line.text())
-        .show()
-        .map_err(|_| "notification-unavailable");
-    phone_notice::also_to_phone(&app, line, local_only);
-    shown
+    let episode = held.map(|since| Episode::of(&since).ok_or("invalid-held")).transpose()?;
+    let show = {
+        let app = app.clone();
+        move || {
+            // On a phone, Ozzie's own notice, as a closed run's (closed_android.rs `show_notice`: an immutable tap that
+            // opens Today, and not shown with the notices' channel turned off; closed_ios.rs `show_notice`: shown only
+            // while the person allows notices, its tap opening Today); the Mac keeps the plugin's.
+            #[cfg(target_os = "android")]
+            let shown = crate::closed_android::show_notice(SUNDAY_NOTICE_TITLE, line.text());
+            #[cfg(target_os = "ios")]
+            let shown = crate::closed_ios::show_notice(SUNDAY_NOTICE_TITLE, line.text());
+            #[cfg(not(mobile))]
+            let shown = app
+                .notification()
+                .builder()
+                .title(SUNDAY_NOTICE_TITLE)
+                .body(line.text())
+                .show()
+                .map_err(|_| UNAVAILABLE);
+            phone_notice::also_to_phone(&app, line, local_only);
+            shown
+        }
+    };
+    let Some(episode) = episode else {
+        // An iPhone's notice waits for iOS (closed_ios.rs `show_notice`: its permission, then the notice, up to 10 s each),
+        // so never on the main thread there (review round 1, N11).
+        #[cfg(target_os = "ios")]
+        return tauri::async_runtime::spawn_blocking(show).await.unwrap_or(Err(UNAVAILABLE));
+        #[cfg(not(target_os = "ios"))]
+        {
+            let (sent, answer) = std::sync::mpsc::channel();
+            app.run_on_main_thread(move || {
+                let _ = sent.send(show());
+            })
+            .map_err(|_| UNAVAILABLE)?;
+            return tauri::async_runtime::spawn_blocking(move || answer.recv())
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or(Err(UNAVAILABLE));
+        }
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let Ok(dir) = app.path().app_data_dir() else { return show() };
+        let mut shown = Ok(());
+        match HeldOnce::shared().release(&dir, &episode, || {
+            shown = show();
+            shown.is_ok()
+        }) {
+            Released::Shown | Released::AlreadySent => Ok(()),
+            Released::NotShown => shown,
+        }
+    })
+    .await
+    .unwrap_or(Err(UNAVAILABLE))
 }
 fn main() {
     let context = tauri::generate_context!();
@@ -1859,15 +2152,17 @@ fn main() {
         std::process::exit(78);
     }
     let smoke = std::env::args().any(|arg| arg == "--lifecycle-smoke");
-    let consumer = Consumer::default();
+    let consumer = shared_consumer();
     let cleanup = consumer.clone();
     let builder = test_copy::manage(updater::manage(
         always_on::manage(tauri::Builder::default()),
     ));
+    #[cfg(mobile)]
+    let builder = phone::plugins(builder);
     let app = builder
         .plugin(tauri_plugin_notification::init())
         .manage(consumer)
-        .manage(SundayChecks::default())
+        .manage(shared_turns())
         .manage(SessionNames::default())
         .manage(ai_setup::ModelJob::default())
         .manage(ollama_setup::OllamaJob::default())
@@ -1889,6 +2184,9 @@ fn main() {
         // At start, before any command can use it: open the task ledger and fail what an earlier
         // launch left admitted or running.
         .setup(|app| {
+            // On a phone, before anything reads a secret: a new install starts signed out (phone.rs).
+            #[cfg(mobile)]
+            phone::first_start(app);
             let _ = app.state::<Ledger>().0.set(open_ledger(app.handle()));
             // Which church Ozzie uses, kept across launches before the page's first check: only
             // that church is checked into use (core `in_use`).
@@ -1914,6 +2212,13 @@ fn main() {
             text_size::setup(app);
             always_on::setup(app)?;
             test_copy::setup(app);
+            #[cfg(mobile)]
+            phone::setup(app);
+            #[cfg(target_os = "android")]
+            closed_android::setup(app);
+            // Inside iOS's launch, as Apple wants: the background tasks' launch handlers and the notices' handler.
+            #[cfg(target_os = "ios")]
+            closed_ios::setup(app);
             Ok(())
         })
         .on_window_event(always_on::on_window_event)
@@ -1923,6 +2228,7 @@ fn main() {
             connect_planning_center,
             connect_planning_center_app,
             planning_center_app,
+            planning_center_return_address,
             cancel_connection,
             check_saved_connection,
             disconnect_planning_center,
@@ -2003,14 +2309,16 @@ fn main() {
             notify_sunday_attention,
             local_tools::speak_briefing,
             local_tools::stop_briefing,
-            local_tools::prepare_card_reader,
-            local_tools::read_card_text,
-            local_tools::cancel_card_reading,
-            card_picker::choose_card_photos,
+            prepare_card_reader,
+            read_card_text,
+            cancel_card_reading,
+            choose_card_photos,
+            copy_card_list,
             card_names::look_up_card_name,
             card_names::cancel_card_name_lookups,
             draft_apps::open_draft,
             draft_apps::open_draft_to,
+            phone_share::share_note,
             changes::changes_status,
             changes::changes_set,
             changes::change_prepare,
@@ -2087,6 +2395,18 @@ fn main() {
             updater::update_install,
             install_place::install_place,
             install_place::install_place_move,
+            closed_android::closed_checks_sync,
+            closed_android::phone_on_screen,
+            closed_android::notices_state,
+            closed_android::ask_for_notices,
+            closed_android::open_notice_settings,
+            closed_android::background_data_state,
+            closed_android::open_background_data_settings,
+            closed_android::background_refresh_state,
+            closed_android::open_background_refresh_settings,
+            watch::watch_read,
+            watch::watch_write,
+            watch::watch_copy_once,
             text_size::text_size_step
         ])
         .on_page_load(|window, _| {
@@ -2101,6 +2421,8 @@ fn main() {
     app.run(move |app, event| {
         always_on::on_run_event(app, &event);
         shortcuts::on_run_event(app, &event);
+        #[cfg(mobile)]
+        phone::on_run_event(&event);
         if matches!(
             event,
             tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
@@ -2113,6 +2435,16 @@ fn main() {
             if smoke {
                 println!("native-lifecycle: stopped; callback work cancelled and joined");
             }
+        }
+        // Android: once Android destroys Ozzie's window, the event loop ends and tao ends the process with exit(),
+        // whose clean-up of the shared libraries then runs while the web view's and Ozzie's other threads still hold
+        // their locks, so the process aborted in native code ("pthread_mutex_lock called on a destroyed mutex", issue
+        // 80). By now Tauri's plugins have had the Exit and Ozzie's own work has stopped (above); after this Tauri only
+        // drops what it holds in memory. So the process ends here at once, as exit() would, without that clean-up.
+        #[cfg(target_os = "android")]
+        if matches!(event, tauri::RunEvent::Exit) {
+            // SAFETY: _exit ends the process at once; nothing after it runs, and nothing needs to.
+            unsafe { libc::_exit(0) }
         }
     });
 }
@@ -2232,6 +2564,7 @@ mod tests {
             found: false,
             found_at_ms: None,
             organization_name: None,
+            began: 1,
         };
         let end = |state, problem| sign_in_end(&status(state, problem), false);
         assert_eq!(end(ConnectionState::Waiting, None), None);
@@ -2289,6 +2622,25 @@ mod tests {
         );
         assert!(main.contains("match sign_in_end(&status, auth.handed_over()) {"));
         assert_eq!(main.matches("sign_in(&consumer, &app, ask,").count(), 2);
+        // Both answer the page as a status read would (`connection_status`), settled, and with the number of the sign-in
+        // they began, read as it began: the page judges that sign-in only from statuses with its number (review round 3,
+        // finding 4; core `a_status_read_before_a_sign_in_began_is_older_than_it_whatever_revision_it_is_given`).
+        let sign_in = &main[main.find("fn sign_in(").unwrap()..];
+        let sign_in = &sign_in[..sign_in.find("\n}\n").unwrap()];
+        assert!(sign_in.contains(") -> Result<StatusView, ConsumerError> {"));
+        assert!(sign_in.contains(
+            "        watch_sign_in(app.clone(), auth.clone());\n"
+        ));
+        let answered = sign_in.find("        let view = consumer.0.view()?;\n        app.state::<SignIns>().note();\n").unwrap();
+        assert!(sign_in.find("watch_sign_in(app.clone(), auth.clone());").unwrap() < answered);
+        assert!(sign_in.contains("                let url = auth.begin_with(scopes)?;\n                let began = auth.began();\n"));
+        assert!(sign_in[answered..].contains("        view.sign_in = Some(began);\n        Ok(view)\n"));
+        assert_eq!(sign_in.matches("sign_in = Some(").count(), 1);
+        assert!(!sign_in.contains("auth.status().map_err(ConsumerError::from)"));
+        for command in ["async fn connect_planning_center(", "async fn connect_planning_center_app("] {
+            let body = &main[main.find(command).unwrap()..];
+            assert!(body[..body.find(" {\n").unwrap()].ends_with(") -> Result<StatusView, ConsumerError>"));
+        }
     }
 
     #[test]
@@ -2298,6 +2650,31 @@ mod tests {
             SUNDAY_NOTICE_BODY,
             "Sunday coverage needs attention. Open Ozzie to see details."
         );
+    }
+
+    #[test]
+    fn the_planning_center_connection_and_the_turn_are_one_each_in_the_process() {
+        // Tauri's state and a later run with no window (design 2.4) are handed the same connection, so a sign-in is
+        // renewed under one lock and never left spent in a second copy...
+        let (one, other) = (shared_consumer(), shared_consumer());
+        assert!(Arc::ptr_eq(&one.0, &other.0));
+        assert!(Arc::ptr_eq(&one.1, &other.1));
+        // ...and the same turn: a check holding one's holds the other's.
+        let (one, other) = (shared_turns(), shared_turns());
+        let held = one.take_now(Reader::Check).unwrap();
+        assert!(other.take_now(Reader::Check).is_err());
+        drop(held);
+        drop(other.take_now(Reader::Check).unwrap());
+        // main() manages these two, never a connection or a turn of its own.
+        let main = include_str!("main.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        let body = &main[main.find("\nfn main() {").unwrap()..];
+        assert!(body.contains("let consumer = shared_consumer();"));
+        assert!(body.contains(".manage(shared_turns())"));
+        assert!(!main.contains("SundayChecks::default()"));
+        assert_eq!(main.matches("Consumer::default").count(), 1);
     }
 
     #[test]
@@ -2346,6 +2723,55 @@ mod tests {
         assert!(checks.take(Reader::Check, long).is_ok());
         assert_eq!(sunday_picker::WAIT_FOR_CONTROLLER, Duration::from_secs(10));
         assert!(CHECK_WAITS_FOR_PICKER > sunday_picker::WAIT_FOR_CONTROLLER * 2);
+    }
+
+    #[test]
+    fn the_coverage_notice_never_holds_the_main_thread_waiting_for_the_held_record() {
+        // An async command (a plain one runs on the main thread): the held record's lock, held while a closed run's notice
+        // is shown, is never waited for on the main thread (review 4).
+        let main = include_str!("main.rs").split("#[cfg(test)]").next().unwrap();
+        let body = main
+            .split("#[tauri::command]\nasync fn notify_sunday_attention(")
+            .nth(1)
+            .expect("an async command")
+            .split("\n}\n")
+            .next()
+            .unwrap();
+        // Without `held` (every call on a Mac): shown on the main thread, as the plain command always showed it.
+        let plain = body.find("app.run_on_main_thread(").unwrap();
+        // With it: the record taken on a blocking thread, after the plain path has returned.
+        let blocking = body.rfind("tauri::async_runtime::spawn_blocking(").unwrap();
+        let record = body.find("HeldOnce::shared().release(").unwrap();
+        assert!(plain < blocking && blocking < record);
+        assert_eq!(body.matches("HeldOnce::").count(), 1);
+        // An iPhone's notice waits for iOS (up to 10 s for its permission, 10 more for the notice): there, even without
+        // `held`, never on the main thread (review round 1, N11). Nor the page's other notices (always_on.rs).
+        let iphone = &body[body.find("let Some(episode) = episode else {").unwrap()..plain];
+        assert!(iphone.contains("#[cfg(target_os = \"ios\")]\n        return tauri::async_runtime::spawn_blocking(show).await.unwrap_or(Err(UNAVAILABLE));\n        #[cfg(not(target_os = \"ios\"))]\n        {"));
+        let always_on = include_str!("always_on.rs");
+        assert!(always_on.contains("#[cfg(target_os = \"ios\")]\n#[tauri::command]\npub async fn notify_ozzie("));
+        assert!(always_on.contains("#[cfg(not(target_os = \"ios\"))]\n#[tauri::command]\npub fn notify_ozzie("));
+        let ios = &always_on[always_on.find("pub async fn notify_ozzie(").unwrap()..];
+        assert!(ios[..ios.find("\n}\n").unwrap()].contains("tauri::async_runtime::spawn_blocking(move || notice_now(&app, &kind, local_only))"));
+    }
+
+    #[test]
+    fn a_check_that_gives_up_on_a_closed_run_says_so_and_one_that_gives_up_on_anything_else_is_busy() {
+        let checks = SundayChecks::default();
+        let wait = Duration::from_millis(100);
+        let said = |held: Reader| {
+            let turn = checks.take_now(held).unwrap();
+            let answer = check_turn(&checks, wait).err().map(|e| format!("{e:?}"));
+            drop(turn);
+            answer
+        };
+        // A check while Ozzie is closed held the turn past the wait: the page counts it as no failure (review 3, L1).
+        assert_eq!(said(Reader::Closed).as_deref(), Some(r#"SundayCheck("busy-closed")"#));
+        for held in [Reader::Picker, Reader::Note, Reader::Change, Reader::Check] {
+            assert_eq!(said(held).as_deref(), Some(r#"SundayCheck("busy")"#), "{held:?}");
+        }
+        assert!(check_turn(&checks, wait).is_ok());
+        assert_eq!(serde_json::to_string(&ConsumerError::SundayCheck("busy-closed")).unwrap(), r#"{"sunday-check":"busy-closed"}"#);
     }
 
     /// Renewing the sign-in before a read, through the app's own lookup and transition lock.
@@ -3006,6 +3432,54 @@ mod tests {
         }
 
         #[test]
+        fn while_ozzie_is_on_an_iphones_screen_the_sign_in_is_renewed_once_it_runs_out_within_an_hour_and_a_half() {
+            // Owner decision 2026-12-08 (question 1, A): the checks while Ozzie is closed after it then find it fresh,
+            // with no time limit on the renewal (the 30 seconds as Ozzie leaves the screen never hold one).
+            use crate::closed_check::{on_screen_with, OnScreen, RENEW_ON_SCREEN_MS};
+            let (consumer, pco, clock) = launched();
+            let showing = AtomicBool::new(false);
+            let wait = Duration::from_secs(5);
+            // Just checked at launch: two hours left, nothing renewed.
+            assert_eq!(on_screen_with(&consumer, wait, &showing), OnScreen::Fresh);
+            assert_eq!(pco.renewals(), 1);
+            // 29 minutes later: still more than an hour and a half left.
+            clock.store(29 * 60_000, Ordering::SeqCst);
+            assert_eq!(on_screen_with(&consumer, wait, &showing), OnScreen::Fresh);
+            assert_eq!(pco.renewals(), 1);
+            // 31 minutes later it runs out within an hour and a half, so one on screen is due; a read wouldn't renew it
+            // yet, and none is made until one is asked for.
+            clock.store(31 * 60_000, Ordering::SeqCst);
+            assert!(!connected_auth(&consumer).unwrap().renewal_due());
+            assert_eq!(pco.renewals(), 1);
+            // Ozzie left the screen before it started: not started.
+            assert_eq!(on_screen_with(&consumer, wait, &AtomicBool::new(true)), OnScreen::NotRenewed);
+            assert_eq!(pco.renewals(), 1);
+            // The page's own renewal (or a sign-in, a check of the saved sign-in, Disconnect) holds the sign-in's lock:
+            // this one waits for it, finds the sign-in renewed meanwhile, and renews nothing itself. Never two at once.
+            std::thread::scope(|scope| {
+                let transition = consumer.1.enter().unwrap();
+                let waiting = scope.spawn(|| on_screen_with(&consumer, wait, &showing));
+                std::thread::sleep(Duration::from_millis(200));
+                assert!(!waiting.is_finished());
+                assert!(consumer.0.current().unwrap().renew_if_due_within(RENEW_ON_SCREEN_MS).unwrap());
+                drop(transition);
+                assert_eq!(waiting.join().unwrap(), OnScreen::Fresh);
+            });
+            assert_eq!(pco.renewals(), 2);
+            // An hour and a half before the new one runs out: renewed once, on the session's own controller.
+            clock.store(31 * 60_000 + 31 * 60_000, Ordering::SeqCst);
+            assert_eq!(on_screen_with(&consumer, wait, &showing), OnScreen::Renewed);
+            assert_eq!(pco.renewals(), 3);
+            assert_eq!(on_screen_with(&consumer, wait, &showing), OnScreen::Fresh);
+            assert_eq!(pco.renewals(), 3);
+            assert_eq!(connected_auth(&consumer).unwrap().status().unwrap().state, ConnectionState::Connected);
+            // Planning Center refused the renewal: not renewed, and said so.
+            pco.refuse.store(true, Ordering::SeqCst);
+            clock.store(31 * 60_000 + 62 * 60_000, Ordering::SeqCst);
+            assert_eq!(on_screen_with(&consumer, wait, &showing), OnScreen::NotRenewed);
+        }
+
+        #[test]
         fn a_read_two_hours_after_the_launch_renews_the_sign_in_once() {
             let (consumer, pco, clock) = launched();
             clock.store(2 * HOUR + 30 * 60_000, Ordering::SeqCst);
@@ -3105,6 +3579,34 @@ mod tests {
             assert!(started.elapsed() >= Duration::from_millis(100));
             assert_eq!(pco.renewals(), 2);
             const { assert!(RENEWAL_WAITS.as_secs() > 5) };
+        }
+
+        #[test]
+        fn a_closed_runs_renewal_is_never_started_once_android_took_its_time_back() {
+            // Review 2, L1: a renewal cut off part way could sign the person out, so a closed run stopped before its
+            // renewal starts never starts it: stopped already, it doesn't even wait for the lock; stopped while it
+            // waits, it stops there.
+            let (consumer, pco, clock) = launched();
+            clock.store(2 * HOUR + 60_000, Ordering::SeqCst);
+            let transition = consumer.1.enter().unwrap();
+            let started = std::time::Instant::now();
+            let stopped = AtomicBool::new(true);
+            assert!(renewed_auth_unless(&consumer, Duration::from_secs(5), &stopped).is_err());
+            assert!(started.elapsed() < Duration::from_secs(1));
+            let stop = AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                let reading = scope.spawn(|| renewed_auth_unless(&consumer, Duration::from_secs(5), &stop).map(|_| ()));
+                std::thread::sleep(Duration::from_millis(200));
+                assert!(!reading.is_finished());
+                stop.store(true, Ordering::SeqCst);
+                drop(transition);
+                assert!(reading.join().unwrap().is_err());
+            });
+            // Nothing renewed: only the launch's own.
+            assert_eq!(pco.renewals(), 1);
+            // Not stopped: renewed as ever.
+            assert!(renewed_auth_unless(&consumer, Duration::from_secs(5), &AtomicBool::new(false)).is_ok());
+            assert_eq!(pco.renewals(), 2);
         }
 
         #[test]
@@ -3313,7 +3815,7 @@ mod tests {
                 let changes = Changes::default();
                 refuse(&pco.refusals);
                 let held = busy.then(|| consumer.1.enter().unwrap());
-                let result = disconnect_and_leave(&consumer, |left| {
+                let result = disconnect_and_leave(&consumer, Duration::from_millis(30), |left| {
                     changes::left_in(Some(&dir), &changes, left)
                 });
                 drop(held);
@@ -3327,6 +3829,238 @@ mod tests {
                 }
             }
             let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// What the person does waits a moment for a renewal under way (an iPhone's every five minutes while Ozzie is
+        /// on screen holds the transition): Disconnect then goes through, and answers busy only past the wait (review
+        /// round 2, R5).
+        #[test]
+        fn a_persons_disconnect_waits_for_a_renewal_under_way_and_only_then_answers_busy() {
+            let (consumer, _pco, _clock) = launched();
+            assert!(bound_church(&consumer).is_some());
+            let (held, released) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
+            let left = std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let renewing = consumer.1.enter().unwrap();
+                    held.0.send(()).unwrap();
+                    std::thread::sleep(Duration::from_millis(150));
+                    drop(renewing);
+                    released.0.send(()).unwrap();
+                });
+                held.1.recv().unwrap();
+                let mut left = None;
+                let result = disconnect_and_leave(&consumer, PERSON_WAITS, |church| left = church.map(str::to_owned));
+                assert!(released.1.try_recv().is_ok(), "it waited for the renewal to end");
+                assert_eq!(result.map(|status| status.state).ok(), Some(ConnectionState::Disconnected));
+                left
+            });
+            assert_eq!(left.as_deref(), Some("1001"));
+            // A transition that outlasts the wait: busy, as before, and the church being left is still left.
+            let (consumer, _pco, _clock) = launched();
+            let holding = consumer.1.enter().unwrap();
+            let mut left = None;
+            let result = disconnect_and_leave(&consumer, Duration::from_millis(40), |church| left = church.map(str::to_owned));
+            drop(holding);
+            assert!(matches!(result, Err(ConsumerError::Authentication(AuthError::Busy))), "{result:?}");
+            assert_eq!(left.as_deref(), Some("1001"));
+            assert!(PERSON_WAITS >= Duration::from_secs(5) && PERSON_WAITS <= RENEWAL_WAITS);
+        }
+
+        /// Review round 4, finding 1: the person's turn is let go before a phone is asked to open the sign-in page.
+        /// Android's plugin call waits for its native answer with no bound, and another sign-in, a check of the saved
+        /// sign-in and Disconnect take the same turn: each goes ahead while the first sign-in's page is still being
+        /// opened, rather than waiting `PERSON_WAITS` and answering busy. Through the app's own sign-in turn
+        /// (`begin_then_open`, as `sign_in` runs it), `check_saved` and `disconnect_and_leave`, with an opener that
+        /// holds its answer until the test lets it go.
+        #[test]
+        fn a_page_a_phone_is_still_opening_never_holds_up_another_sign_in_a_check_or_disconnect() {
+            use std::sync::mpsc;
+            /// Waits up to five seconds for `done`, looking every 10 ms (`PERSON_WAITS` is ten).
+            fn soon(done: impl Fn() -> bool) -> bool {
+                let started = std::time::Instant::now();
+                while started.elapsed() < Duration::from_secs(5) && !done() {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                done()
+            }
+            // Cancel pressed while the phone is opening (the review's own sequence), and direct replacement without it.
+            for cancel_first in [true, false] {
+                let (consumer, _pco, _clock) = launched();
+                // As `sign_in` begins one under the turn (with Services, the least it asks).
+                let begin = |generation: u64| -> Result<Begun, ConsumerError> {
+                    let auth = consumer.0.prepare(
+                        "fictional-client".into(),
+                        "1001".into(),
+                        true,
+                        Purpose::SignIn,
+                    )?;
+                    let url = auth.begin_with(Scopes::default())?;
+                    let began = auth.began();
+                    if !consumer.1.current(generation) {
+                        auth.cancel();
+                        return Err(AuthError::Cancelled.into());
+                    }
+                    Ok(Begun { auth, url, began })
+                };
+                let ((opening, being_opened), (let_open, opened)) =
+                    (mpsc::channel(), mpsc::channel::<()>());
+                let consumer = &consumer;
+                std::thread::scope(|scope| {
+                    let first_requested = consumer.1.stamp();
+                    let first = scope.spawn(move || {
+                        begin_then_open(consumer, first_requested, begin, |_| {
+                            opening.send(()).unwrap();
+                            // Bounded, so a failing test ends rather than waits for ever.
+                            opened.recv_timeout(Duration::from_secs(15)).is_ok()
+                        })
+                    });
+                    being_opened
+                        .recv_timeout(Duration::from_secs(5))
+                        .expect("the page was never asked for");
+                    if cancel_first {
+                        let cancel = scope.spawn(|| consumer.stop());
+                        assert!(soon(|| cancel.is_finished()), "Cancel waited for the phone");
+                        cancel.join().unwrap();
+                    }
+                    let another_requested = consumer.1.stamp();
+                    let another = scope.spawn(move || {
+                        begin_then_open(consumer, another_requested, begin, |_| true)
+                            .map(|(auth, _)| auth.status().unwrap().state)
+                    });
+                    assert!(soon(|| another.is_finished()), "another sign-in waited for the phone");
+                    assert_eq!(another.join().unwrap().unwrap(), ConnectionState::Waiting);
+                    let check = scope.spawn(|| {
+                        check_saved(consumer, "fictional-client".into(), "1001".into(), true, |_| {})
+                            .map(|view| view.status.state)
+                    });
+                    assert!(soon(|| check.is_finished()), "the check waited for the phone");
+                    assert_eq!(check.join().unwrap().unwrap(), ConnectionState::Connected);
+                    let disconnect = scope.spawn(|| {
+                        disconnect_and_leave(consumer, PERSON_WAITS, |_| {}).map(|status| status.state)
+                    });
+                    assert!(soon(|| disconnect.is_finished()), "Disconnect waited for the phone");
+                    assert_eq!(disconnect.join().unwrap().unwrap(), ConnectionState::Disconnected);
+                    // The first page opens late: Cancel or the sign-in after it stopped it, so it stays stopped.
+                    let_open.send(()).unwrap();
+                    let (first, _) = first.join().unwrap().unwrap();
+                    assert!(first.is_cancelled());
+                });
+            }
+        }
+
+        /// Review round 9, finding 1: Cancel or Disconnect arriving while an opening request still waits for its turn
+        /// must stop that request from beginning a sign-in once it gets its turn.
+        #[test]
+        fn cancel_while_waiting_for_turn_stops_queued_opening_from_beginning_a_sign_in() {
+            use std::sync::mpsc;
+            let (consumer, _pco, _clock) = launched();
+            consumer.0.stop_current();
+            assert_ne!(consumer.0.view().unwrap().unwrap().status.state, ConnectionState::Waiting);
+
+            let begun = AtomicBool::new(false);
+            let opened = AtomicBool::new(false);
+            let begin = |generation: u64| -> Result<Begun, ConsumerError> {
+                begun.store(true, Ordering::SeqCst);
+                let auth = consumer.0.prepare(
+                    "fictional-client".into(),
+                    "1001".into(),
+                    true,
+                    Purpose::SignIn,
+                )?;
+                let url = auth.begin_with(Scopes::default())?;
+                let began = auth.began();
+                if !consumer.1.current(generation) {
+                    auth.cancel();
+                    return Err(AuthError::Cancelled.into());
+                }
+                Ok(Begun { auth, url, began })
+            };
+
+            let requested = consumer.1.stamp();
+            let (waiting_tx, waiting_rx) = mpsc::channel();
+            let held = consumer.1.enter().unwrap();
+            let result = std::thread::scope(|scope| {
+                let queued = scope.spawn(|| {
+                    waiting_tx.send(()).unwrap();
+                    begin_then_open(&consumer, requested, begin, |_| {
+                        opened.store(true, Ordering::SeqCst);
+                        true
+                    })
+                });
+                waiting_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                std::thread::sleep(Duration::from_millis(30));
+                assert!(!queued.is_finished(), "queued opening should still wait for turn");
+                consumer.stop();
+                drop(held);
+                queued.join().unwrap()
+            });
+
+            assert!(
+                matches!(result, Err(ConsumerError::Authentication(AuthError::Cancelled))),
+                "expected Cancelled, got {}",
+                result.is_ok()
+            );
+            assert!(!begun.load(Ordering::SeqCst), "must not begin a sign-in after Cancel");
+            assert!(!opened.load(Ordering::SeqCst), "must not open the sheet/browser after Cancel");
+            let state = consumer.0.view().unwrap().unwrap().status.state;
+            assert_ne!(state, ConnectionState::Waiting, "status stayed {state:?}");
+
+            // Same when Disconnect arrives while an opening request is queued for its turn.
+            let (consumer, _pco, _clock) = launched();
+            let begun = AtomicBool::new(false);
+            let opened = AtomicBool::new(false);
+            let begin_again = |generation: u64| -> Result<Begun, ConsumerError> {
+                begun.store(true, Ordering::SeqCst);
+                let auth = consumer.0.prepare(
+                    "fictional-client".into(),
+                    "1001".into(),
+                    true,
+                    Purpose::SignIn,
+                )?;
+                let url = auth.begin_with(Scopes::default())?;
+                let began = auth.began();
+                if !consumer.1.current(generation) {
+                    auth.cancel();
+                    return Err(AuthError::Cancelled.into());
+                }
+                Ok(Begun { auth, url, began })
+            };
+            let requested = consumer.1.stamp();
+            let (waiting_tx, waiting_rx) = mpsc::channel();
+            let held = consumer.1.enter().unwrap();
+            let (result, disconnected) = std::thread::scope(|scope| {
+                let queued = scope.spawn(|| {
+                    waiting_tx.send(()).unwrap();
+                    begin_then_open(&consumer, requested, begin_again, |_| {
+                        opened.store(true, Ordering::SeqCst);
+                        true
+                    })
+                });
+                waiting_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                std::thread::sleep(Duration::from_millis(30));
+                assert!(!queued.is_finished(), "queued opening should still wait for turn");
+                let leave = scope.spawn(|| disconnect_and_leave(&consumer, PERSON_WAITS, |_| {}));
+                // Wait until Disconnect has bumped the cancellation generation before dropping `held`.
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                while consumer.1.current(requested) {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "disconnect never advanced cancellation generation"
+                    );
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                drop(held);
+                (queued.join().unwrap(), leave.join().unwrap())
+            });
+            assert_eq!(disconnected.unwrap().state, ConnectionState::Disconnected);
+            assert!(
+                matches!(result, Err(ConsumerError::Authentication(AuthError::Cancelled))),
+                "expected Cancelled after Disconnect, got {}",
+                result.is_ok()
+            );
+            assert!(!begun.load(Ordering::SeqCst), "must not begin a sign-in after Disconnect");
+            assert!(!opened.load(Ordering::SeqCst), "must not open the sheet/browser after Disconnect");
+            assert_ne!(consumer.0.view().unwrap().unwrap().status.state, ConnectionState::Waiting);
         }
 
         /// A consumer with a saved sign-in for church 1001, not yet checked (`app`: a one-click
@@ -3546,5 +4280,67 @@ mod tests {
         assert_eq!(flag("OZZIE_DEV_CHECK_INS", "1"), (true, false));
         assert_eq!(flag("OZZIE_DEV_REGISTRATIONS", "1"), (false, true));
         assert_eq!(flag("OZZIE_DEV_CHECK_INS", "yes"), (false, false));
+    }
+}
+
+/// The phone's sign-in return (phone.rs; issue 76, review 2026-12-02): Planning Center's code and state arrive in Rust
+/// straight from the platform and no event the page can listen to carries them. Read as text, so it runs on the Mac.
+/// The checks on the phone projects' own files, which the public copy doesn't have yet, are in tests/phone_links.rs.
+#[cfg(test)]
+mod phone_link_tests {
+    const PHONE: &str = include_str!("phone.rs");
+    const CARGO: &str = include_str!("../Cargo.toml");
+    const CAPABILITIES: &str = include_str!("../capabilities/main.json");
+
+    #[test]
+    fn no_plugin_sends_the_return_link_to_the_page() {
+        // Tauri's deep-link plugin emits every link it sees to the page as `deep-link://new-url`: it is not used at
+        // all, in code, dependencies or configuration.
+        assert!(!CARGO.contains("tauri-plugin-deep-link"));
+        assert!(!PHONE.contains("deep_link"));
+        assert!(!include_str!("../tauri.conf.json").contains("deep-link"));
+        // phone.rs sends nothing to the page: no event, no script.
+        for call in [".emit", "emit_to", "eval(", "Emitter", "Channel"] {
+            assert!(!PHONE.contains(call), "{call}");
+        }
+        // No plugin command is granted to the page, so the browser plugin can't be driven from it.
+        assert!(!CAPABILITIES.contains("deep-link") && !CAPABILITIES.contains("opener"));
+        assert!(!ANDROID_BACK.contains("deep-link") && !ANDROID_BACK.contains("opener"));
+    }
+
+    const ANDROID_BACK: &str = include_str!("../capabilities/android-back.json");
+
+    /// What the page is granted: on every platform only listening for Ozzie's own events (main.json); on Android alone,
+    /// besides, listening for the Back button and stopping (android-back.json; back-button.ts, issue 76). The Mac's
+    /// configuration lists main.json alone, so the Android grant is never loaded there; the phone configurations are
+    /// checked in tests/phone_links.rs.
+    #[test]
+    fn the_page_is_granted_its_own_events_and_on_android_the_back_button_only() {
+        use serde_json::{json, Value};
+        let main: Value = serde_json::from_str(CAPABILITIES).unwrap();
+        assert_eq!(main["permissions"], json!(["core:event:allow-listen", "core:event:allow-unlisten"]));
+        assert!(main.get("platforms").is_none());
+        let back: Value = serde_json::from_str(ANDROID_BACK).unwrap();
+        assert_eq!(back["identifier"], json!("android-back"));
+        assert_eq!(back["platforms"], json!(["android"]));
+        assert_eq!(back["windows"], json!(["main"]));
+        assert_eq!(
+            back["permissions"],
+            json!(["core:app:allow-register-listener", "core:app:allow-remove-listener"])
+        );
+        let mac: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(mac["app"]["security"]["capabilities"], json!(["main"]));
+    }
+
+    #[test]
+    fn every_link_is_checked_strictly_before_it_is_handed_over() {
+        assert!(PHONE.contains("pub extern \"system\" fn Java_church_ozzie_app_MainActivity_signInReturned("));
+        // Every link goes through the strict check on the text it arrived as, and only then to the sign-in waiting.
+        let take = &PHONE[PHONE.find("fn take_link(").unwrap()..];
+        assert!(take.find("phone_return::is_return_link(link)").unwrap() < take.find("hand_over").unwrap());
+        assert_eq!(
+            ozzie_native_auth::oauth::PHONE_REDIRECT_URI,
+            "https://ozzie.church/auth/callback/planning-center"
+        );
     }
 }

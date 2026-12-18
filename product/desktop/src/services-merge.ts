@@ -6,8 +6,9 @@
 // own (otherOperations, 0.7.0), counted once each; the church's follow-ups stay the first service's, and a day's rooms
 // stay with the first service watched on that day. Pure: no clock, no I/O; name-free like the briefs it joins.
 import { capturePlanDate, roomsRead, sundayOperations, type AlsoOperations, type OperationsOptions, type ServiceOperations, type SundayOperations } from "../../../core/src/operations-capture.js";
-import { sundayShownCount, type SundayBrief } from "../../../core/src/sunday-brief.js";
+import { sundayShownCount, type StandingGaps, type SundayBrief } from "../../../core/src/sunday-brief.js";
 import { isOperationsRead, type SundayCapture, type SundayRules } from "../../../core/src/sunday-capture.js";
+import { unique as sortedIds } from "../../../core/src/kids-rules.js";
 import type { SundayDecision } from "../../../core/src/sunday-decisions.js";
 import type { HarnessData } from "../../../core/src/harness/tools.js";
 import { SERVICES_PAGE, SERVICES_QUESTION, type DayWords } from "../../../core/src/service-day.js";
@@ -56,6 +57,20 @@ export function roomsHolders(checks: readonly (SundayCapture | null)[], rules: S
     const same = dates.flatMap((d, j) => d === date ? [j] : []);
     return same.find(j => read[j] === "current") ?? same.find(j => read[j] !== null) ?? same[0]!;
   });
+}
+/**
+ * Whether the check `c` of a watched service shows its church-local day's rooms (Keeping watch's `holdsRooms`), as the
+ * Services page decides it: roomsHolders over every watched service's latest check, `c` in its place. `main`: the first
+ * service's latest live check; `captures`: the other services' latest, by plan (one of another church or service type is
+ * left out). Always, with one service.
+ */
+export function holdsDayRooms(c: SundayCapture, at: string, watched: { organization: string; planId: string; main: SundayCapture | null;
+  also: readonly { planId: string; serviceTypeId: string }[]; captures: Readonly<Record<string, SundayCapture>>; rules: SundayRules }): boolean {
+  const { organization, planId, main, also, captures, rules } = watched;
+  const latest = (s: { planId: string; serviceTypeId: string }) => { const x = captures[s.planId]; return x && x.organization === organization && x.service_type_id === s.serviceTypeId ? x : null; };
+  const checks = [c.plan_id === planId ? c : main?.plan_id === planId ? main : null, ...also.map(s => s.planId === c.plan_id ? c : latest(s))];
+  const i = checks.indexOf(c);
+  return i < 0 || roomsHolders(checks, rules, at)[i] === i;
 }
 /**
  * The first service's own check leaves its day's rooms to another service on the same day (roomsHolders): that one's
@@ -174,12 +189,29 @@ export function mergeParts(main: { brief: SundayBrief; decisions: readonly Sunda
     if (b.checked_at && (!checked || b.checked_at < checked)) checked = b.checked_at;
     if (status === "checked-scope-clear" && b.status !== "checked-scope-clear") status = b.status;
   }
-  return {
-    // The words for every service at once: no one service's day is said for all of them.
-    brief: { ...main.brief, findings, positions, ...(hidden.length ? { hidden } : {}), sources: { reads, failed }, not_checked: unique(notChecked), stale, checked_at: checked, status,
-      day: MANY_SERVICES },
-    decisions,
-  };
+  // The words for every service at once: no one service's day is said for all of them. Read in part if any one was, and
+  // a background-check read not finished if any one's wasn't; gaps that stand only if every one read in part has only those.
+  const brief: SundayBrief = { ...main.brief, findings, positions, ...(hidden.length ? { hidden } : {}), sources: { reads, failed }, not_checked: unique(notChecked), stale, checked_at: checked, status,
+    ...(others.some(o => o.brief.partial) ? { partial: true as const } : {}),
+    ...(others.some(o => o.brief.background_checks_unfinished) ? { background_checks_unfinished: true as const } : {}), day: MANY_SERVICES };
+  const standing = standingOf([main.brief, ...others.map(o => o.brief)]);
+  if (standing) brief.standing_gaps = standing;
+  else delete brief.standing_gaps;
+  return { brief, decisions };
+}
+
+/**
+ * The gaps that stand from check to check for several services at once (core sunday-brief.ts StandingGaps): only when
+ * every service read in part has only such gaps, so one with a gap that may clear keeps the general words for them all.
+ * Each list joined, each id once in it: someone on two services is counted once (sunday-page.tsx `standingGapsText`),
+ * and blockouts are said to repeat only while no service lists anyone's among `blockouts_other`. Null when none was
+ * read in part, or one has another gap.
+ */
+function standingOf(briefs: readonly SundayBrief[]): StandingGaps | null {
+  const partial = briefs.filter(b => b.partial);
+  if (!partial.length || !partial.every(b => b.standing_gaps)) return null;
+  const joined = (pick: (g: StandingGaps) => readonly string[]) => sortedIds(partial.flatMap(b => pick(b.standing_gaps!)));
+  return { blockouts_repeating: joined(g => g.blockouts_repeating), blockouts_other: joined(g => g.blockouts_other), background_checks: joined(g => g.background_checks) };
 }
 
 /**

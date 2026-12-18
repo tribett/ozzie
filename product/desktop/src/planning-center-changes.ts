@@ -128,8 +128,10 @@ export function planWords(service: string | null | undefined, day: string | null
   return day ? `${name} for ${day}` : name;
 }
 const planOf = (said: Said) => said.plan ?? "the plan";
-/** A first name from the name shown, or "this person" when Ozzie can't name them. */
-export const firstName = (full: string | null | undefined): string => full?.trim().split(/\s+/u)[0] || "this person";
+/** A name as two of them look the same on screen: letters composed alike, marks that draw nothing dropped, any run of spaces one, capitals aside. */
+export const alike = (name: string): string => name.normalize("NFKC").replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu, "").replace(/\s+/gu, " ").replace(/\p{Cc}/gu, "").replace(/ +/gu, " ").trim().toLowerCase();
+/** A first name from the name shown, or "this person" when Ozzie can't name them (nothing in it shows on screen). */
+export const firstName = (full: string | null | undefined): string => full?.trim().split(/\s+/u).find(part => alike(part)) ?? "this person";
 /** "Riley", "Riley and Sam", "Riley, Sam and Drew". */
 export const namesList = (names: readonly string[]): string => names.length < 2 ? names[0] ?? "" : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 
@@ -139,6 +141,19 @@ export const CHECKING = "Checking Planning Center…";
 /** The leader's yes, naming the person; "anyway" when Ozzie advised against it. */
 export const yesAdd = (name: string, advised: boolean) => `Add ${name}${advised ? " anyway" : ""} — I'll send the request in Planning Center`;
 export const dontAdd = (name: string) => `Don't add ${name}`;
+/** One of two people who share their whole name, told apart by Planning Center's own number for them (in their page's address there). */
+export const samePersonName = (full: string, person: string) => `${full} (Planning Center person ${person})`;
+/** An open role where another team on the plan has one of the same name: Planning Center's own number for the team tells them apart. */
+export const sameRoleName = (role: string, team: string) => `${role} (Planning Center team ${team})`;
+/**
+ * A watched service as a change says it: its Planning Center name, with Planning Center's own number for it where another
+ * watched service has the same name (or this one's name isn't known and others are watched), so a yes says which plan.
+ */
+export const serviceSaid = (id: string, name: string | null, watched: readonly { id: string; name: string | null }[]): string | null => {
+  const others = watched.filter(o => o.id !== id);
+  if (!name || !alike(name)) return others.length ? `Planning Center service ${id}` : null;
+  return others.some(o => alike(o.name ?? "") === alike(name)) ? `${name} (Planning Center service ${id})` : name;
+};
 export const takeOff = (name: string) => `Take ${name} off again`;
 /** Said beside the yes while it can't be used yet. */
 export const selectFirst = (name: string) => `Select the box above to add ${name} anyway.`;
@@ -172,8 +187,10 @@ export const confirmChecked = (at: string, name: string) =>
  * switch, Disconnect and turning changes off. The first line is in view; what ends it is under the fold.
  */
 export const confirmUndo = (name: string) => `Until you send the request, you can take ${name} off again here while Ozzie stays open.`;
-export const confirmUndoEnds = (name: string) =>
-  `You can't take ${name} off here after you quit Ozzie, switch churches, disconnect or turn off “Adding people in Planning Center” in Settings; then take ${name} off in Planning Center.`;
+/** `phone`: as a phone says it (issue 76), which has no Quit: Ozzie ends when the phone closes it. App passes it in. */
+export const confirmUndoEnds = (name: string, phone = false) => phone
+  ? `You can't take ${name} off here once Ozzie has been closed, or after you switch churches, disconnect or turn off “Adding people in Planning Center” in Settings; then take ${name} off in Planning Center.`
+  : `You can't take ${name} off here after you quit Ozzie, switch churches, disconnect or turn off “Adding people in Planning Center” in Settings; then take ${name} off in Planning Center.`;
 export const confirmUntil = (at: string, name: string) => `If you wait past ${at}, Ozzie will need to look at Planning Center again before adding ${name}.`;
 export const CONFIRM_EXPIRED = "This confirmation waited more than 5 minutes, so Ozzie won't use it. Nothing changed.";
 
@@ -286,6 +303,17 @@ export function outcomeSentence(o: Outcome, said: Said): string {
 }
 /** Whether a confirm's answer means a write went out (native then drops the check, so the page takes a fresh one). */
 export const wroteOut = (o: Outcome): boolean => o.result !== "not-made";
+/**
+ * Whether the person may be on the plan after this answer: added, not clear, there more than once, or there already.
+ * Not after a reading that found them on no row, or a refusal for any other reason.
+ */
+export const mayBeOnPlan = (o: Outcome): boolean => {
+  switch (o.result) {
+    case "made": case "made-after-all": case "several-rows": case "unknown": return true;
+    case "not-made": return o.reason === "already-on-plan";
+    case "refused-by-planning-center": case "nothing-changed": return false;
+  }
+};
 export const made = (o: Outcome): o is Extract<Outcome, { record: ChangeRecord }> => o.result === "made" || o.result === "made-after-all";
 
 /** What came back from "Take … off again" (possible only while the request is unsent, so it never went). */
@@ -307,8 +335,8 @@ export const UNDO_TOO_MANY = "Nothing changed. That's as many people as Ozzie ta
 /** A take-off's answer as the result card keeps it: what native code said, or that its answer never reached the page. */
 export type UndoAnswer = Undone | { result: "not-known" };
 /** The add, said in the past once anything later is known (the present-tense sentence may no longer hold). */
-export const addedPast = (name: string, role: string, at: string | null) =>
-  `You added ${name} to ${role} as unconfirmed${at ? ` at ${at}` : ""}.`;
+export const addedPast = (name: string, role: string, at: string | null, plan: string | null = null) =>
+  `You added ${name} to ${role}${plan ? ` on ${plan}` : ""} as unconfirmed${at ? ` at ${at}` : ""}.`;
 /**
  * What the result card says once "Take … off again" has an answer: only what is true now, never the add's present-tense
  * sentence. Removed is one sentence; otherwise the add in the past, then the answer. `tone` is the card's badge.
@@ -319,8 +347,9 @@ export function afterUndo(a: UndoAnswer, said: Said, addedAt: string | null, off
   switch (a.result) {
     case "removed": return { tone: "unchanged", lines: [`You added ${name} to ${role}${addedAt ? ` at ${addedAt}` : ""} and took ${name} off again at ${offAt}. The ${role} place is open again; the request was never sent.`] };
     case "already-gone": return { tone: "unchanged", lines: [past, `When Ozzie went to take ${name} off at ${offAt}, ${name} was already off ${planOf(said)} in Planning Center, so there was nothing to take off.`] };
-    // Nothing was taken off: the add stands as far as Ozzie knows.
-    case "not-removed": return { tone: "made", lines: [past, undoSentence(a, said)] };
+    // Nothing was taken off: the add stands as far as Ozzie knows. "Take … off again" can still be beside it, so it says
+    // which plan (safety review of NEVER-LIST item 11, round 5).
+    case "not-removed": return { tone: "made", lines: [addedPast(name, role, addedAt, said.plan), undoSentence(a, said)] };
     case "refused-by-planning-center": case "unknown": return { tone: "look", lines: [past, undoSentence(a, said)] };
     case "not-known": return { tone: "look", lines: [past, undoNotKnown(name)] };
   }
@@ -340,7 +369,7 @@ export const SWITCH_LABEL = "Let Ozzie add someone to an open role in Planning C
  * sentence above the switch; `confirm` to `reminders` are the facts listed under it, always in view; `undo`, `church` and
  * `people` are in its See how this works fold (People access is in view instead while the sign-in doesn't include it).
  */
-export const switchBody = (church: string | null) => ({
+export const switchBody = (church: string | null, phone = false) => ({
   lead: "With this on, you can add someone from an open role's “who could help” list on the Services page to that role, on that service's plan in Planning Center.",
   confirm: "Each one needs your confirmation on screen first. Planning Center shows you as the person who scheduled them.",
   waiting: "Planning Center lists them as unconfirmed, with the request waiting. Ozzie sends them nothing. Planning Center sends its request only when you press Send there.",
@@ -351,16 +380,19 @@ export const switchBody = (church: string | null) => ({
   kidsWhere: "That advice covers only teams marked as kids teams in Church rules, under “Kids teams” (each team's “serves with kids” box). A team that isn't marked there gets no background-check advice.",
   // Owner to settle with a test inbox (write-back-live-answers.md); kept word for word until then.
   reminders: "Ozzie hasn't confirmed whether Planning Center's automatic reminders, if your church uses them, reach someone added this way before the request is sent.",
-  undo: "Until you send the request, you can take the person off again from the Services page while Ozzie stays open; quitting Ozzie, switching churches, disconnecting or turning this off ends that.",
+  // A phone has no Quit (issue 76): what ends it there.
+  undo: phone
+    ? "Until you send the request, you can take the person off again from the Services page while Ozzie stays open. That ends if Ozzie is closed (your phone may close it once you leave it), or if you switch churches, disconnect or turn this off."
+    : "Until you send the request, you can take the person off again from the Services page while Ozzie stays open; quitting Ozzie, switching churches, disconnecting or turning this off ends that.",
   church: `This is for ${church ?? "the church Ozzie uses now"} only; another church has its own switch. It's off until you turn it on, and it turns off if you switch churches or disconnect. To turn it off, untick the box.`,
   people: "Ozzie also needs People access, to see whether Planning Center lists a person as a child or as inactive and, for kids teams, their background check. Turn it on under “Rooms, follow-ups and group events” below.",
 });
 export const NO_PEOPLE_YET = "Until then, Ozzie can't add anyone.";
 /** Said in Settings while the switch is off: nothing is changed in Planning Center then. */
 export const switchOff = (church: string | null) => `Adding people is off for ${church ?? "this church"}, so Ozzie only reads its Planning Center.`;
-export const switchProblem = (error: unknown): string => error === "not-connected"
+export const switchProblem = (error: unknown, phone = false): string => error === "not-connected"
   ? "Planning Center isn't connected, so this can't be turned on. Connect it first."
-  : error === "other-system" ? "This Mac keeps a key for B1 Church or Breeze, so Ozzie only reads and this can't be turned on."
+  : error === "other-system" ? `${phone ? "This phone" : "This Mac"} keeps a key for B1 Church or Breeze, so Ozzie only reads and this can't be turned on.`
     : "Ozzie couldn't change this just now. Try again.";
 
 // ---- Lines that say Ozzie only reads, as they read while changes are on ------------------------------------------
@@ -369,6 +401,12 @@ export const SIDEBAR_ON = "Reads Planning Center; changes it only when you confi
 export const SETTINGS_BANNER_ON = {
   strong: "Reads Planning Center; changes it only when you confirm.",
   rest: "Planning Center may grant broad access at sign-in. Ozzie adds someone to an open role only after you confirm it, and takes them off again only when you ask. It has no way to send a message through Planning Center. The connection stays on this Mac, in its Keychain.",
+} as const;
+/** The same two on a phone (issue 76): the names and the connection stay on this phone. */
+export const SIDEBAR_ON_PHONE = "Reads Planning Center; changes it only when you confirm. Names Ozzie reads stay on this phone.";
+export const SETTINGS_BANNER_ON_PHONE = {
+  strong: SETTINGS_BANNER_ON.strong,
+  rest: "Planning Center may grant broad access at sign-in. Ozzie adds someone to an open role only after you confirm it, and takes them off again only when you ask. It has no way to send a message through Planning Center. The connection stays on this phone, in its own secure storage.",
 } as const;
 export const ACTIVITY_LEDE_ON = "Ozzie reads from Planning Center and makes only the changes you confirm, one at a time; they're listed below. It has no way to send a message through Planning Center or mark anything there.";
 /** The quit question, while someone added this session can still be taken off (native code forgets that on quit). */
@@ -379,6 +417,7 @@ export const quitUndo = (names: readonly string[]) => `After you quit, Ozzie can
 export const HISTORY_TITLE = "Changes you confirmed in Planning Center";
 /** Who: the account signed in on this Mac (native records its Planning Center id, never shown); the scheduler only for an add. */
 export const HISTORY_WHO = "Each change was confirmed on this Mac and sent under the Planning Center account signed in here. For someone added, Planning Center shows that account as the scheduler.";
+export const HISTORY_WHO_PHONE = "Each change was confirmed on this phone and sent under the Planning Center account signed in here. For someone added, Planning Center shows that account as the scheduler.";
 export const HISTORY_NONE = "No changes yet. Each one you confirm is listed here.";
 /** "Thursday, Oct 1" from a date ("2026-10-01"), read as that calendar day. */
 const dayLabel = (date: string) => new Date(`${date}T12:00:00Z`).toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric", timeZone: "UTC" });

@@ -491,7 +491,7 @@ fn leaving_a_church_turns_its_changes_off() {
     let command = &command[..command.find("\n}\n").unwrap()];
     assert!(
         command.contains(
-            "disconnect_and_leave(&consumer, |left| changes::left(&app, &changes, left))"
+            "disconnect_and_leave(&consumer, PERSON_WAITS, |left| changes::left(&app, &changes, left))"
         )
     );
     // The church is read from the binding (main.rs tests every state, and every way Disconnect fails).

@@ -10,11 +10,15 @@ import type { SundayCapture } from "../../../core/src/sunday-capture.js";
 import type { SundayBrief } from "../../../core/src/sunday-brief.js";
 import { onboarding, reasonOf, type OnboardingBridge, type PlanOption, type ReadProgress, type ReadStage, type ServiceOption, type ServicePick } from "./onboarding-bridge.js";
 import { promise } from "./promises.js";
-import { eyeLine, pageRef } from "./day-phrases.js";
+import { eyeLine, eyeWhen, looksAgain, pageRef } from "./day-phrases.js";
 import { planFromAddress } from "./planning-center-forms.js";
 import type { Settings } from "./sunday-source.js";
 import { Icon } from "./icons.js";
 import { FIRST_RUN, Sheet, StepHead, useTitleFocus } from "./first-run-screens.js";
+import { onDevice } from "./phone-words.js";
+import { onPhone } from "./phone.js";
+import { closedSetupLine, useClosedChecks } from "./closed-checks.js";
+import { hasPassed, waitingText } from "./move-on.js";
 
 // ---- Words -------------------------------------------------------------------------------------------------------
 
@@ -47,6 +51,17 @@ const nameOf = (s: Pick<ServiceOption, "name">) => s.name ?? "Your service";
 export const NOT_PLANNED = {
   body: "When someone at your church makes the next plan in Planning Center Services, Ozzie finds it by itself. It looks again every hour while it's open. If it's the only service with a plan, Ozzie starts watching it by itself; otherwise it asks you on Today.",
 } as const;
+/** What the look does once plans are made: a Mac picks the only one or asks; a phone reads the soonest (getting started 4). */
+export const NOT_PLANNED_PICKS = {
+  mac: "If it's the only service with a plan, Ozzie starts watching it by itself; otherwise it asks you on Today.",
+  /** Proposed, on the owner's wording read-through (issue 76; review of bfa50888, M2). */
+  phone: "If more than one service has a plan, Ozzie starts with the one that comes soonest.",
+} as const;
+/** NOT_PLANNED_PICKS for where Ozzie is (Today's Finish card says it too: finish-list.tsx). */
+export const picksItself = (phone = onPhone()): string => phone ? NOT_PLANNED_PICKS.phone : NOT_PLANNED_PICKS.mac;
+/** NOT_PLANNED's body as shown: a phone's look said as a phone does it (`looksAgain`, `picksItself`; issue 76). */
+export const notPlannedBody = (phone?: boolean): string =>
+  NOT_PLANNED.body.replace("It looks again every hour while it's open.", looksAgain(phone)).replace(NOT_PLANNED_PICKS.mac, picksItself(phone));
 
 /** Services native listed without reading their plans (past the first 20; contract L7). */
 export const unreadServices = (pick: ServicePick) => pick.more || pick.services.some(s => s.problem === "not-read");
@@ -64,6 +79,104 @@ export function decideService(pick: ServicePick): ServiceDecision {
   if (planned.length === 1) return { kind: "one", service: planned[0]!, plan: planned[0]!.next!, zone: pick.time_zone };
   if (planned.length > 1) return { kind: "several" };
   return pick.services.length === 0 ? { kind: "no-services" } : { kind: "none", service: pick.services[0] ?? null };
+}
+
+/** Soonest dated plans first, unplaceable dates last; stable order for ties (the picker order). */
+export function comparePlanDates(a: Pick<PlanOption, "sort_date">, b: Pick<PlanOption, "sort_date">): number {
+  const at = (p: Pick<PlanOption, "sort_date">) => { const t = Date.parse(p.sort_date); return Number.isFinite(t) ? t : Infinity; };
+  return at(a) - at(b) || 0;
+}
+
+/**
+ * A phone's choice (getting started 4, owner decisions 2026-12-09): the service whose next plan is soonest, without
+ * asking first; a tie goes to the one native listed first. A plan whose day has passed (move-on.ts `hasPassed`) isn't
+ * next. Only when every service's plans were read: past the first 20, or with one not read, the soonest can't be known,
+ * so Ozzie asks, as `decideService` does. With nothing planned, what `decideService` says.
+ */
+export function soonestService(pick: ServicePick, now = new Date().toISOString()): ServiceDecision {
+  if (unreadServices(pick)) return { kind: "several" };
+  const { services } = unpassed(pick, now);
+  const first = services.map((s, i) => ({ s, i })).filter(x => x.s.next).sort((a, b) => comparePlanDates(a.s.next!, b.s.next!) || a.i - b.i)[0]?.s;
+  return first?.next ? { kind: "one", service: first, plan: first.next, zone: pick.time_zone } : decideService({ ...pick, services });
+}
+
+/** The services as a phone sees them now: a plan whose day has passed (move-on.ts `hasPassed`) isn't next. */
+const unpassed = (pick: ServicePick, now: string): ServicePick =>
+  ({ ...pick, services: pick.services.map(s => s.next && hasPassed(s.next, pick.time_zone, now) ? { ...s, next: null } : s) });
+
+/**
+ * A phone's service step, opened to choose (Check my setup's "Choose a service", or where Ozzie asks): the services to
+ * choose from, never one picked for the person, even the only one with a plan (review round 4). Ozzie picks the soonest
+ * by itself only on Today (its first answer, the hourly look, "Check Planning Center now": phone-start.tsx). With nothing
+ * planned, what `soonestService` says.
+ */
+export function listToChoose(pick: ServicePick, now = new Date().toISOString()): ServiceDecision {
+  const d = soonestService(pick, now);
+  return d.kind === "one" ? { kind: "several" } : d;
+}
+
+/** The plan a phone reads on Today, with its service's name and the church's zone (setup-flow.tsx, phone-start.tsx). */
+export interface KnownPlan { plan: PlanOption; zone: string | null; service: string | null }
+/**
+ * What a pick means, for the service step and a phone's first answer alike: the plan Settings already watch (`exact`
+ * when native listed it as that service's next plan), or one chosen before by hand, read as it is; else `decide`'s.
+ */
+export type PickStep = { kind: "watched"; service: ServiceOption | null; plan: PlanOption; zone: string | null; exact: boolean }
+  /** A phone only: the person's service, its plan's day passed and nothing planned after it. Ozzie waits, as a Mac does. */
+  | { kind: "waiting"; service: ServiceOption | null; plan: PlanOption; zone: string | null }
+  | ServiceDecision;
+/**
+ * What a phone keeps of the service it watches (App.tsx `watchedDay`, `pickedService`), for its first answer and its
+ * service step. Never on a Mac.
+ */
+export interface PhoneKept {
+  /** What this device kept of a plan's day. */
+  planOf: (planId: string) => { sort_date: string | null; times: string[]; zone?: string | null; service?: string | null } | null;
+  /**
+   * The service Ozzie picked itself, the soonest (an id only): set when it picks one, forgotten when the person chooses
+   * (review round 3). With none kept (the person chose it, or an earlier build did), the service is the person's.
+   */
+  picked: { is: (serviceTypeId: string) => boolean; set: (serviceTypeId: string) => void; forget: () => void };
+}
+/**
+ * A phone only (phone-start.tsx, the service step on a phone): what this device kept of a plan's day, so a plan chosen
+ * before whose day has passed is never read or shown as the one watched (review round 2, M3); and whether Ozzie picked
+ * its service itself, so only then does it pick the soonest again (review round 3). Never given on a Mac.
+ */
+export interface PickDay { now: string; planOf: PhoneKept["planOf"]; pickedItself: (serviceTypeId: string) => boolean }
+/** A phone's `pickStep` reading of what it keeps, now. */
+export const pickDay = (kept: PhoneKept): PickDay => ({ now: new Date().toISOString(), planOf: id => kept.planOf(id), pickedItself: id => kept.picked.is(id) });
+/**
+ * Whether a pick's one service is Ozzie choosing it, not the next plan of the service already watched (that stays
+ * whoever's it was): a phone then keeps it as Ozzie's own pick (review round 3).
+ */
+export const choosesService = (d: { service: ServiceOption }, settings: Pick<Settings, "serviceTypeId" | "planId">): boolean =>
+  !(/^\d+$/u.test(settings.planId) && d.service.id === settings.serviceTypeId);
+export function pickStep(pick: ServicePick, settings: Pick<Settings, "serviceTypeId" | "planId">, decide: (pick: ServicePick) => ServiceDecision = decideService, phone?: PickDay): PickStep {
+  const chosen = pick.services.find(x => x.id === settings.serviceTypeId && x.next?.id === settings.planId);
+  if (chosen?.next) return { kind: "watched", service: chosen, plan: chosen.next, zone: pick.time_zone, exact: true };
+  if (/^\d+$/u.test(settings.planId) && /^\d+$/u.test(settings.serviceTypeId)) {
+    // A plan chosen before (by hand, or a later one): read it as it is.
+    const service = pick.services.find(x => x.id === settings.serviceTypeId) ?? null;
+    if (!phone) {
+      const plan = { id: settings.planId, sort_date: service?.next?.id === settings.planId ? service.next.sort_date : "", title: null, series_title: null, times: [] };
+      return { kind: "watched", service, plan, zone: pick.time_zone, exact: false };
+    }
+    // On a phone, with its day kept: once that day has passed, the same service's next plan, as moving on would choose it
+    // (App.tsx `moveOn`). With none: `decide`'s (on Today, the soonest; in the step, the list), only if Ozzie picked that
+    // service itself; a service the person chose (or one not known to be Ozzie's) is kept, and Ozzie waits for its next
+    // plan, as a Mac does (review round 3). Its day unknown or still to come: read as it is, its day named.
+    const day = phone.planOf(settings.planId);
+    if (day?.sort_date && hasPassed({ sort_date: day.sort_date, times: day.times }, pick.time_zone, phone.now)) {
+      const next = service?.next && !hasPassed(service.next, pick.time_zone, phone.now) ? service.next : null;
+      if (service && next) return { kind: "one", service, plan: next, zone: pick.time_zone };
+      if (phone.pickedItself(settings.serviceTypeId)) return decide(pick);
+      return { kind: "waiting", service, plan: { id: settings.planId, sort_date: day.sort_date, title: null, series_title: null, times: day.times }, zone: pick.time_zone };
+    }
+    const plan = { id: settings.planId, sort_date: day?.sort_date ?? "", title: null, series_title: null, times: day?.times ?? [] };
+    return { kind: "watched", service, plan, zone: pick.time_zone, exact: false };
+  }
+  return decide(pick);
 }
 
 export const SERVICE = {
@@ -88,6 +201,12 @@ export const SERVICE = {
   pasteHelp: "That address doesn't show which plan it is. Open the plan in Planning Center Services and copy the address from your browser.",
   usually: "This can take a minute or two.",
   still: "Still reading. Larger churches take longer; you can wait here or come back later. Ozzie keeps going in the background.",
+  /**
+   * A phone's instead of `still` (proposed, on the owner's wording read-through): a phone pauses Ozzie soon after it is
+   * left, and a read with it (docs/planning/mobile-checks-while-closed.md), so on a phone nothing keeps going in the
+   * background and coming back later doesn't finish it.
+   */
+  keepOpen: "Keep Ozzie open until this finishes.",
   goToday: "Go to Today",
   tryAgain: "Try again",
   notNow: "Not now",
@@ -95,6 +214,8 @@ export const SERVICE = {
   copied: "Copied. Paste it into an email or message to whoever looks after Planning Center.",
   lookAgain: "Look again now",
   nextAi: "Next: choose how Ozzie uses AI",
+  /** On a phone, where the next screen says AI can't be set up there yet (issue 76): nothing to choose. */
+  nextAiPhone: "Next",
 } as const;
 
 /** Rows 7, 8 and 13, and the read's own failures (S5c), as fixed sentences. */
@@ -106,11 +227,17 @@ export const SERVICE_PROBLEM = {
   lost: (day: DayWords) => `Ozzie read part of ${day.day} but lost the connection to Planning Center. Nothing is wrong with your Planning Center. Press Try again.`,
   /** The pick couldn't reach Planning Center: nothing was read yet (review M9). */
   unreachable: "Ozzie couldn't reach Planning Center just now, so it couldn't see your services. Check that this Mac is online, then press Try again.",
+  /** The same on a phone (issue 76). */
+  unreachablePhone: "Ozzie couldn't reach Planning Center just now, so it couldn't see your services. Check that your phone is online, then press Try again.",
   busy: "Ozzie is already reading Planning Center. Wait a moment, then press Try again.",
   signIn: "Planning Center no longer accepts Ozzie's sign-in. Connect again, then Ozzie reads your service.",
 } as const;
-type Problem = { kind: "refused" | "none" | "slow" | "lost" | "busy" | "sign-in" };
-const problemOf = (error: unknown): Problem => {
+/** While a read is under way: how long it can take; on a Mac after 90 seconds, `still`; on a phone, to keep Ozzie open. */
+export const readingLine = (elapsed: number, phone = onPhone()): string =>
+  phone ? `${SERVICE.usually} ${SERVICE.keepOpen}` : elapsed >= 90 ? SERVICE.still : SERVICE.usually;
+export type Problem = { kind: "refused" | "none" | "slow" | "lost" | "busy" | "sign-in" };
+/** Which of the fixed sentences a failed pick or read gets (a phone's first read on Today says the same: phone-start.tsx). */
+export const problemOf = (error: unknown): Problem => {
   const r = `${reasonOf(error)} ${JSON.stringify(error) ?? ""}`;
   if (/sign-in-not-renewed|invalid-credentials|missing-credentials|not-connected|invalid-token/u.test(r)) return { kind: "sign-in" };
   if (/rate-limited/u.test(r)) return { kind: "slow" };
@@ -207,12 +334,16 @@ export function othersLine(others: readonly OtherResult[], first: number, total:
 type Phase =
   | { at: "loading" }
   | { at: "which"; pick: ServicePick }
+  /** A phone's step only: the plan already watched, with "Choose a different one" (its read is on Today). */
+  | { at: "watching"; service: ServiceOption | null; plan: PlanOption; zone: string | null }
   | { at: "reading"; service: ServiceOption | null; plan: PlanOption; zone: string | null; started: number }
   | { at: "result"; service: ServiceOption | null; plan: PlanOption; zone: string | null }
   | { at: "none"; service: ServiceOption | null }
+  /** A phone only: the person's service has nothing planned after its passed plan (`pickStep`'s "waiting"). */
+  | { at: "waiting"; service: ServiceOption | null; plan: PlanOption; zone: string | null; pick: ServicePick }
   | { at: "problem"; problem: Problem; during: "pick" | "read"; service: ServiceOption | null; plan: PlanOption | null; zone: string | null };
 
-export function YourService({ bridge = onboarding, settings, onSettings, church, read, result, rules, intervalMinutes, aiOffered, banner, onNext, onDeferred, onWatching, nowMs }: {
+export function YourService({ bridge = onboarding, settings, onSettings, church, read, result, rules, intervalMinutes, aiOffered, banner, onNext, onDeferred, onWatching, nowMs, onRead, kept }: {
   bridge?: OnboardingBridge; settings: Settings; onSettings: (s: Settings) => void;
   /** The church's name as Planning Center gave it (or "your church"). */
   church: string;
@@ -233,8 +364,21 @@ export function YourService({ bridge = onboarding, settings, onSettings, church,
   onWatching?: ((plan: PlanOption, zone: string | null, service: string | null) => void) | undefined;
   /** This Mac's clock (App ticks it every second). */
   nowMs: number;
+  /**
+   * A phone (getting started 4 and 8, owner decisions 2026-12-09): its read is on Today, where the answer fills in, and
+   * Ozzie picks the soonest there by itself, so this step opens only to choose: it lists the services (`listToChoose`;
+   * review round 4) and hands over only the plan the person picks; no step counter and no result screen. A plan already
+   * watched is shown with "Choose a different one".
+   */
+  onRead?: ((known: KnownPlan) => void) | undefined;
+  /**
+   * A phone, with `onRead`: what it keeps of the service it watches, so a plan whose day has passed is never shown as the
+   * one watched, and who chose the service is kept (review round 3).
+   */
+  kept?: PhoneKept | undefined;
 }) {
   const [phase, setPhase] = useState<Phase>({ at: "loading" });
+  const eyebrow = onRead ? null : SERVICE.eyebrow;
   const [events, setEvents] = useState<ReadProgress[]>([]);
   const [sheet, setSheet] = useState(false);
   const [pickNow, setPickNow] = useState(0);
@@ -248,18 +392,21 @@ export function YourService({ bridge = onboarding, settings, onSettings, church,
     setPhase({ at: "loading" });
     bridge.pickService().then(pick => {
       if (!alive) return;
-      const s = settingsRef.current;
-      const chosen = pick.services.find(x => x.id === s.serviceTypeId && x.next?.id === s.planId);
-      if (chosen?.next) { onWatching?.(chosen.next, pick.time_zone, chosen.name); setPhase({ at: "reading", service: chosen, plan: chosen.next, zone: pick.time_zone, started: Date.now() }); return; }
-      if (/^\d+$/u.test(s.planId) && /^\d+$/u.test(s.serviceTypeId)) {
-        // A plan chosen before (by hand, or a later one): read it as it is.
-        const service = pick.services.find(x => x.id === s.serviceTypeId) ?? null;
-        setPhase({ at: "reading", service, plan: { id: s.planId, sort_date: service?.next?.id === s.planId ? service.next.sort_date : "", title: null, series_title: null, times: [] }, zone: pick.time_zone, started: Date.now() });
+      // One clock for what passed: the list then always holds the plan `pickStep` found still to come.
+      const days = onRead && kept ? pickDay(kept) : undefined, now = days?.now ?? new Date().toISOString();
+      const d = pickStep(pick, settingsRef.current, onRead ? p => listToChoose(p, now) : decideService, days);
+      if (d.kind === "watched") {
+        if (d.exact) onWatching?.(d.plan, d.zone, d.service?.name ?? null);
+        setPhase(onRead ? { at: "watching", service: d.service, plan: d.plan, zone: d.zone } : { at: "reading", service: d.service, plan: d.plan, zone: d.zone, started: Date.now() });
         return;
       }
-      const d = decideService(pick);
-      if (d.kind === "one") choose(d.service, d.plan, d.zone);
-      else if (d.kind === "several") setPhase({ at: "which", pick });
+      // A phone lists only plans still to come.
+      const listed = onRead ? unpassed(pick, now) : pick;
+      if (d.kind === "waiting") { setPhase({ at: "waiting", service: d.service, plan: d.plan, zone: d.zone, pick: listed }); return; }
+      // A phone hands Today no plan the person didn't pick (review round 4): the next plan of its service, after one whose
+      // day has passed, is listed with the rest, never taken for them.
+      if (d.kind === "one" && !onRead) choose(d.service, d.plan, d.zone);
+      else if (d.kind === "one" || d.kind === "several") setPhase({ at: "which", pick: listed });
       else if (d.kind === "no-services") setPhase({ at: "problem", problem: { kind: "none" }, during: "pick", service: null, plan: null, zone: pick.time_zone });
       // With several services and nothing planned in any, the title names none of them (review L4).
       else setPhase({ at: "none", service: pick.services.length === 1 ? d.service : null });
@@ -276,6 +423,7 @@ export function YourService({ bridge = onboarding, settings, onSettings, church,
   function choose(service: ServiceOption | null, plan: PlanOption, zone: string | null) {
     onSettings({ ...settingsRef.current, ...(service ? { serviceTypeId: service.id } : {}), planId: plan.id });
     onWatching?.(plan, zone, service?.name ?? null);
+    if (onRead) { onRead({ plan, zone, service: service?.name ?? null }); return; }
     setEvents([]);
     setPhase({ at: "reading", service, plan, zone, started: Date.now() });
   }
@@ -304,19 +452,21 @@ export function YourService({ bridge = onboarding, settings, onSettings, church,
 
   if (phase.at === "loading") {
     return <section className="fr" aria-labelledby="fr-title">{banner}
-      <StepHead step={SERVICE.eyebrow} titleRef={title}>{SERVICE.findingTitle}…</StepHead>
+      <StepHead step={eyebrow} titleRef={title}>{SERVICE.findingTitle}…</StepHead>
       <p className="fr-note" role="status"><Icon name="spinner" small spin /> Reading the services your church has planned.</p>
     </section>;
   }
 
-  if (phase.at === "which") return <WhichService pick={phase.pick} banner={banner} titleRef={title} onPick={s => choose(s, s.next!, phase.pick.time_zone)}
+  // A service the person chooses is theirs (a phone keeps who chose: review round 3).
+  if (phase.at === "which") return <WhichService step={eyebrow} pick={phase.pick} banner={banner} titleRef={title} onPick={s => { kept?.picked.forget(); choose(s, s.next!, phase.pick.time_zone); }}
+    plain={Boolean(onRead) && ((phase.pick.services.length === 1 && !unreadServices(phase.pick)) || !phase.pick.services.some(s => s.next))}
     onNotNow={() => { onDeferred(); onNext("today"); }} />;
 
   if (phase.at === "none") {
     const title = serviceName ? `Planning Center has no upcoming ${serviceName} plans yet` : "Planning Center has no upcoming plans yet";
     return <section className="fr" aria-labelledby="fr-title">{banner}
-      <StepHead step={SERVICE.eyebrow} titleRef={titleRef}>{title}</StepHead>
-      <p className="fr-note">{NOT_PLANNED.body}</p>
+      <StepHead step={eyebrow} titleRef={titleRef}>{title}</StepHead>
+      <p className="fr-note">{notPlannedBody()}</p>
       <div className="fr-actions">
         <button type="button" className="btn btn-primary fr-primary" onClick={() => setPickNow(n => n + 1)}>{SERVICE.lookAgain}</button>
         <button type="button" className="fr-link" onClick={() => onNext("today")}>{SERVICE.goToday}</button>
@@ -326,8 +476,43 @@ export function YourService({ bridge = onboarding, settings, onSettings, church,
 
   if (phase.at === "problem" && phase.during === "pick") {
     return <section className="fr" aria-labelledby="fr-title">{banner}
-      <StepHead step={SERVICE.eyebrow} titleRef={title}>{SERVICE.findingTitle}</StepHead>
+      <StepHead step={eyebrow} titleRef={title}>{SERVICE.findingTitle}</StepHead>
       <PickProblem stage="pick" problem={phase.problem} church={church} day={day} onTryAgain={() => setPickNow(n => n + 1)} onNotNow={() => onNext("today")} />
+    </section>;
+  }
+
+  // "Choose a different one", over the plan watched: Ozzie watches the plan chosen and reads it (on a phone, on Today).
+  const different = (plan: PlanOption) => sheet && <ChooseDifferent bridge={bridge} current={{ service: "service" in phase ? phase.service : null, plan }} zone={readZone ?? zone}
+    onClose={() => setSheet(false)} onChoose={(service, next) => { setSheet(false); kept?.picked.forget(); choose(service, next, zone); }}
+    onAddress={(found) => {
+      setSheet(false); kept?.picked.forget(); onSettings({ ...settingsRef.current, ...found });
+      const pasted = { id: found.planId, sort_date: "", title: null, series_title: null, times: [] };
+      if (onRead) { onRead({ plan: pasted, zone, service: null }); return; }
+      setEvents([]); setPhase({ at: "reading", service: null, plan: pasted, zone, started: Date.now() });
+    }} />;
+
+  // A phone's own service with nothing planned after its passed plan: Planning Center has none yet, and Ozzie waits for it,
+  // in the Mac's words (move-on.ts `waitingText`), with Today and a way to choose another: the list of services, as its
+  // own service has no plan to choose (review rounds 3 and 4); only when another service has a plan to come, so the list
+  // is never one with nothing to choose (review round 5).
+  if (phase.at === "waiting") {
+    const { pick } = phase;
+    return <section className="fr" aria-labelledby="fr-title">
+      <StepHead step={null} titleRef={title}>{serviceName ? `Planning Center has no upcoming ${serviceName} plans yet` : "Planning Center has no upcoming plans yet"}</StepHead>
+      <p className="fr-watching"><span>{waitingText(serviceName || null)}</span>
+        {pick.services.some(s => s.next) && <button type="button" className="fr-link" onClick={() => setPhase({ at: "which", pick })}>{SERVICE.different}</button>}</p>
+      <div className="fr-actions"><button type="button" className="btn btn-primary fr-primary" onClick={() => onNext("today")}>{SERVICE.goToday}</button></div>
+    </section>;
+  }
+
+  // A phone's plan already watched: what it is, a way to change it, and Today, where its answer is.
+  if (phase.at === "watching") {
+    return <section className="fr" aria-labelledby="fr-title">
+      <StepHead step={null} titleRef={title}>{day.question}</StepHead>
+      <p className="fr-watching"><span>{SERVICE.watching(planWhen(phase.plan, zone), timesText(phase.plan, zone), serviceName)}</span>
+        <button type="button" className="fr-link" onClick={() => setSheet(true)}>{SERVICE.different}</button></p>
+      <div className="fr-actions"><button type="button" className="btn btn-primary fr-primary" onClick={() => onNext("today")}>{SERVICE.goToday}</button></div>
+      {different(phase.plan)}
     </section>;
   }
 
@@ -338,13 +523,13 @@ export function YourService({ bridge = onboarding, settings, onSettings, church,
   const shown = phase.at === "result" && result && result.capture.plan_id === plan.id ? result : null;
   return <section className="fr" aria-labelledby="fr-title">
     {!shown && banner}
-    <StepHead step={SERVICE.eyebrow} titleRef={title}>{day.question}</StepHead>
+    <StepHead step={eyebrow} titleRef={title}>{day.question}</StepHead>
     <p className="fr-watching"><span>{SERVICE.watching(planWhen(planForWords ?? plan, readZone ?? zone), timesText(planForWords ?? plan, readZone ?? zone), serviceName)}</span>
       {phase.at !== "reading" && <button type="button" className="fr-link" onClick={() => setSheet(true)}>{SERVICE.different}</button>}</p>
     {!shown && <>
       <ul className="fr-progress" aria-live="polite">{lines.map(l => <li key={l.stage} className={l.done ? "is-done" : "is-waiting"}>
         <Icon name={l.done ? "check" : "dot"} small /><span>{l.text}</span></li>)}</ul>
-      {phase.at === "reading" && <p className="fr-small" aria-live="polite"><Icon name="spinner" small spin /> {elapsed >= 90 ? SERVICE.still : SERVICE.usually}{events.length === 0 && elapsed >= 5 ? ` ${elapsed} seconds so far.` : ""}</p>}
+      {phase.at === "reading" && <p className="fr-small" aria-live="polite"><Icon name="spinner" small spin /> {readingLine(elapsed)}{events.length === 0 && elapsed >= 5 ? ` ${elapsed} seconds so far.` : ""}</p>}
       {phase.at === "reading" && elapsed >= 90 && <div className="fr-actions"><button type="button" className="fr-link" onClick={() => onNext("today")}>{SERVICE.goToday}</button></div>}
     </>}
     {phase.at === "problem" && <ReadProblem problem={phase.problem} church={church} day={day}
@@ -352,30 +537,32 @@ export function YourService({ bridge = onboarding, settings, onSettings, church,
       onToday={() => onNext("today")} />}
     {phase.at === "result" && !shown && <p className="fr-note" role="status"><Icon name="spinner" small spin /> Putting the answer together…</p>}
     {shown && <Result view={shown} day={day} serviceName={serviceName} intervalMinutes={intervalMinutes} aiOffered={aiOffered} onNext={onNext} />}
-    {sheet && <ChooseDifferent bridge={bridge} current={{ service: "service" in phase ? phase.service : null, plan }} zone={readZone ?? zone}
-      onClose={() => setSheet(false)} onChoose={(service, next) => { setSheet(false); choose(service, next, zone); }}
-      onAddress={(found) => { setSheet(false); onSettings({ ...settingsRef.current, ...found }); setEvents([]);
-        setPhase({ at: "reading", service: null, plan: { id: found.planId, sort_date: "", title: null, series_title: null, times: [] }, zone, started: Date.now() }); }} />}
+    {different(plan)}
   </section>;
 }
 
-function WhichService({ pick, banner, titleRef, onPick, onNotNow }: {
-  pick: ServicePick; banner?: ReactNode; titleRef: React.RefObject<HTMLHeadingElement | null>; onPick: (s: ServiceOption) => void; onNotNow: () => void;
+function WhichService({ step, pick, banner, titleRef, onPick, onNotNow, plain = false }: {
+  step: string | null; pick: ServicePick; banner?: ReactNode; titleRef: React.RefObject<HTMLHeadingElement | null>; onPick: (s: ServiceOption) => void; onNotNow: () => void;
+  /**
+   * A phone's list where the words about choosing one would be untrue: the church's only service (review round 4), or
+   * nothing that can be picked, some services unread (review round 5). The unread line and rows stay.
+   */
+  plain?: boolean;
 }) {
   const [all, setAll] = useState(false);
   const planned = pick.services.filter(s => s.next || (s.problem && s.problem !== "not-read"));
   const nothing = pick.services.filter(s => !s.next && !s.problem);
   const shown = all ? planned : planned.slice(0, 8);
   return <section className="fr" aria-labelledby="fr-title">{banner}
-    <StepHead step={SERVICE.eyebrow} titleRef={titleRef}>{SERVICE.whichTitle}</StepHead>
-    <p className="fr-note">{SERVICE.whichBody}</p>
+    <StepHead step={step} titleRef={titleRef}>{SERVICE.whichTitle}</StepHead>
+    {!plain && <p className="fr-note">{SERVICE.whichBody}</p>}
     <ul className="fr-services">{shown.map(s => <li key={s.id}>
       <button type="button" className="fr-service" disabled={!s.next} onClick={() => onPick(s)}>
         <span className="fr-service-t">{nameOf(s)}</span>
         <span className="fr-service-d">{s.next ? planLine(s.next, pick.time_zone) : SERVICE.unreadable}</span>
       </button></li>)}</ul>
     {!all && planned.length > 8 && <div><button type="button" className="fr-link" onClick={() => setAll(true)}>{SERVICE.showAll(planned.length)}</button></div>}
-    <p className="fr-small">{SERVICE.whichHelp}</p>
+    {!plain && <p className="fr-small">{SERVICE.whichHelp}</p>}
     {unreadServices(pick) && <p className="fr-small">{SERVICE.notRead}</p>}
     {nothing.length > 0 && <details className="fr-fold"><summary><Icon name="chev" small />{SERVICE.nothingFold(nothing.length)}</summary>
       <p>{nothing.map(nameOf).join(", ")}</p><p>{SERVICE.nothingBody}</p></details>}
@@ -383,13 +570,13 @@ function WhichService({ pick, banner, titleRef, onPick, onNotNow }: {
   </section>;
 }
 
-function PickProblem({ problem, church, day, onTryAgain, onNotNow, stage = "read" }: {
+export function PickProblem({ problem, church, day, onTryAgain, onNotNow, stage = "read" }: {
   problem: Problem; church: string; day: DayWords; onTryAgain: () => void; onNotNow: () => void; stage?: "pick" | "read";
 }) {
   const [copied, setCopied] = useState(false);
   const text = problem.kind === "refused" ? SERVICE_PROBLEM.refused(church) : problem.kind === "none" ? SERVICE_PROBLEM.none : problem.kind === "slow" ? SERVICE_PROBLEM.slow
     : problem.kind === "busy" ? SERVICE_PROBLEM.busy : problem.kind === "sign-in" ? SERVICE_PROBLEM.signIn
-    : stage === "pick" ? SERVICE_PROBLEM.unreachable : SERVICE_PROBLEM.lost(day);
+    : stage === "pick" ? onDevice(SERVICE_PROBLEM.unreachable, SERVICE_PROBLEM.unreachablePhone) : SERVICE_PROBLEM.lost(day);
   return <div className="fr-failure" role="alert">
     <p>{text}</p>
     <div className="fr-row">
@@ -412,12 +599,16 @@ function Result({ view, day, serviceName, intervalMinutes, aiOffered, onNext }: 
   view: ResultView; day: DayWords; serviceName: string; intervalMinutes: number; aiOffered: boolean; onNext: (to: "ai" | "sunday" | "today") => void;
 }) {
   const { brief, counts, lines } = view;
+  // Once a phone has checks while Ozzie is closed on, the last line says what Keeping watch's How often says there (owner
+  // decision 2026-12-09, item 6); the Mac's and a phone's until then are as they were.
+  const closed = useClosedChecks();
+  const closedOn = onPhone() && closed.closed === "on";
   const when = day.date ?? day.day;
   const checked = brief.checked_at ? new Date(brief.checked_at).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }) : null;
   const source = `Planning Center Services${checked ? ` · checked ${checked}` : ""}`;
   const people = scheduledCounts(view.capture);
   const partial = brief.sources.failed.length > 0;
-  const next = aiOffered ? `Open ${day.page}` : SERVICE.nextAi;
+  const next = aiOffered ? `Open ${day.page}` : onDevice(SERVICE.nextAi, SERVICE.nextAiPhone);
   return <div className="fr-result" aria-live="polite">
     {counts.decisions > 0
       ? <>
@@ -433,7 +624,8 @@ function Result({ view, day, serviceName, intervalMinutes, aiOffered, onNext }: 
     {view.others?.length ? <p className="fr-note">{othersLine(view.others, counts.decisions, view.total ?? counts.decisions)}</p> : null}
     {counts.looks > 0 && <p className="fr-note">Also {counts.looks === 1 ? "1 thing" : `${counts.looks} things`} worth a look. You'll see {counts.looks === 1 ? "it" : "them"} on {pageRef()}.</p>}
     {partial && <p className="fr-note">Part of {day.day} couldn't be checked, so this isn't a full picture.</p>}
-    <p className="fr-note">{eyeLine()} at least {hours(intervalMinutes)} while it's open, and moves on to the next {serviceName || "service"} plan by itself after this one.</p>
+    <p className="fr-note">{closedOn ? closedSetupLine(serviceName)
+      : <>{eyeLine()} {eyeWhen(hours(intervalMinutes))}, and moves on to the next {serviceName || "service"} plan by itself after this one.</>}</p>
     <div className="fr-actions"><button type="button" className="btn btn-primary fr-primary" onClick={() => onNext(aiOffered ? "sunday" : "ai")}>{next}</button></div>
   </div>;
 }

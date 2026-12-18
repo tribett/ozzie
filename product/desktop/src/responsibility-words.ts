@@ -11,6 +11,9 @@ import { SUNDAY_WORDS, type DayWords } from "../../../core/src/service-day.js";
 import type { JobChurch, NoticedItem, SwitchQuestion } from "./responsibility-runner.js";
 import { dayName, keepTitle, pageRef, SERVICES } from "./day-phrases.js";
 import { promise } from "./promises.js";
+import { onPhone } from "./phone.js";
+import { CLOSED_EYE_ABOUT, closedChecksOn } from "./closed-checks.js";
+import { onThisDevice, onThisPhone } from "./phone-words.js";
 import { readProblemText, systemWords, type OtherSystem } from "./church-system.js";
 
 const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -72,7 +75,9 @@ export function purposeText(template: TemplateId, d: DayWords = SUNDAY_WORDS): s
     case "watch-room-bookings": return "Checks each week for room bookings that overlap.";
     case "follow-ups-without-owner": return "Checks each week for overdue follow-ups that no one owns.";
     case "group-night-clashes": return "Checks each week for group meetings that clash with serving.";
-    case "morning-briefing": return `Prepares Today's briefing each weekday at 7:00 AM, or the time you choose, if this Mac is awake and Ozzie is running. Thursday's includes the full ${readyBriefName(d)}.`;
+    case "morning-briefing": return onPhone()
+      ? onThisPhone(`Prepares Today's briefing each weekday at 7:00 AM, or the time you choose, when Ozzie is open on your phone. Thursday's includes the full ${readyBriefName(d)}.`)
+      : `Prepares Today's briefing each weekday at 7:00 AM, or the time you choose, if this Mac is awake and Ozzie is running. Thursday's includes the full ${readyBriefName(d)}.`;
   }
 }
 /**
@@ -82,6 +87,10 @@ export function purposeText(template: TemplateId, d: DayWords = SUNDAY_WORDS): s
  * near_deadline) is a job the leader starts, with its own plan, limits and end, and its card sits under the steady look's.
  */
 export const EYE_ABOUT = "Runs by itself whenever Ozzie is open.";
+/** On a phone, which pauses Ozzie soon after it is left (issue 76): when it really runs. */
+export const PHONE_EYE_ABOUT = "Runs when you open Ozzie or come back to it, and while it is on your screen.";
+/** A phone whose checks while Ozzie is closed are on (closed-checks.ts; Android, an iPhone or an iPad) says that too (2.8). */
+export const eyeAbout = (): string => !onPhone() ? EYE_ABOUT : closedChecksOn() ? CLOSED_EYE_ABOUT : PHONE_EYE_ABOUT;
 /** Keep {day} covered's card on Keeping watch, under the steady look's card: what it is, and how the two work together. */
 export const keepAbout = (d: DayWords = SUNDAY_WORDS): string =>
   `A job you started, with a plan, limits and an end you chose. It checks more often as ${dayName(d)} gets close, and sooner when the check above finds a change. It also prepares notes.`;
@@ -95,11 +104,20 @@ export const WATCH_HOW: readonly string[] = Object.freeze([
   "Ozzie keeps checking while its window is closed. It stays as the small Ozzie picture at the top of your screen.",
   "If a check is missed because Ozzie was quit or this Mac was asleep, Ozzie catches up once when it can.",
 ]);
+/**
+ * QUIT_LINE and WATCH_HOW as shown: neither on a phone (issue 76, final review C). A phone has no window to close and never
+ * records a missed check, and the card's How often already says checks wait while you are away from Ozzie.
+ */
+export const quitLine = (): string => onPhone() ? "" : QUIT_LINE;
+export const watchHow = (): readonly string[] => onPhone() ? [] : WATCH_HOW;
 /** The same fold's line about jobs, where jobs are listed. */
 export const oneOfEach = (): string =>
   `Ozzie runs one job of each kind at a time, such as one ${keepTitle()}. To change one, use Change on its card instead of setting up another.`;
 /** Every automatic check depends on this; said wherever a plan says when it checks. */
 export const ONLY_WHILE = "Only while this Mac is awake and Ozzie is running.";
+/** On a phone (issue 76), which runs Ozzie's checks only when it is opened, brought back, or on the screen. */
+export const ONLY_WHILE_PHONE = "Only when you open Ozzie or come back to it, and while it is on your screen.";
+export const onlyWhile = (): string => onPhone() ? ONLY_WHILE_PHONE : ONLY_WHILE;
 /** What the run checks, finishing "Ozzie couldn't check …". */
 const subject = (template: TemplateId) => template === "keep-sunday-covered" ? SERVICES
   : ({ "watch-room-bookings": "room bookings", "follow-ups-without-owner": "follow-ups", "group-night-clashes": "group nights", "morning-briefing": "your morning briefing" } as const)[template];
@@ -157,7 +175,9 @@ export const REPORT_CHOICES: Readonly<Record<ReportPolicy, string>> = Object.fre
   "every-check": "After every check",
 });
 export function reportText(plan: Pick<Plan, "template" | "report">): string {
-  const privately = "A private notice on this Mac with no names or details; quiet hours hold it until they end.";
+  // Every phone has its own notices, held by quiet hours as the Mac's are (slices 4 and 5): "this phone" ("this iPad")
+  // there, the Mac's words otherwise (review round 1, P6; wording proposed, for the owner's read).
+  const privately = onThisDevice("A private notice on this Mac with no names or details; quiet hours hold it until they end.");
   if (plan.template === "morning-briefing") return `When your morning briefing is ready. ${privately}`;
   return `${REPORT_CHOICES[plan.report]}. ${privately}`;
 }
@@ -188,7 +208,7 @@ export function refusalText(code: string): string {
     case "checks-limit": return "It has used today's checks. It will check again later, within its limits.";
     case "too-soon": case "busy": return "It just checked. Try again in a few minutes.";
     case "exists": return "Ozzie is already keeping an eye on this.";
-    default: return "Ozzie's list of what it keeps an eye on couldn't be saved on this Mac.";
+    default: return onThisDevice("Ozzie's list of what it keeps an eye on couldn't be saved on this Mac.");
   }
 }
 
@@ -287,7 +307,7 @@ export function problemText(code: string | null | undefined): string {
     case "cancelled": return "it was paused or stopped before it finished";
     case "unverified": return "Ozzie couldn't confirm which church its sign-in to Planning Center belongs to";
     case "limit": return "it reached its limit";
-    case "unavailable": return "its list of what to keep an eye on couldn't be read on this Mac";
+    case "unavailable": return onThisDevice("its list of what to keep an eye on couldn't be read on this Mac");
     case "invalid": return "its plan couldn't be used as saved; try Change";
     case "transport": case "no-model": return "the AI service didn't answer";
     case "invalid-arguments": return "the AI asked to look something up in a way Ozzie doesn't allow";
@@ -473,3 +493,10 @@ export const NOTICE_WORDS: Readonly<Record<NonNullable<NoticedItem["notice"]>, s
   unavailable: "The Mac didn't show the notice", briefing: "Kept for your briefing, as your Church rules say", "in-briefing": "Brought into your morning briefing",
   none: null,
 });
+/**
+ * What became of a job's notice, on this device: a phone's own notice that wasn't shown names that phone ("This iPad"
+ * on an iPad), as What changed does (proactive-page.tsx `notice`), since every phone has notices (slices 4 and 5;
+ * wording proposed, for the owner's read). The Mac's words are NOTICE_WORDS, unchanged.
+ */
+export const noticeWords = (kind: NonNullable<NoticedItem["notice"]>): string | null =>
+  kind === "unavailable" && onPhone() ? onThisPhone("This phone didn't show the notice") : NOTICE_WORDS[kind];

@@ -21,6 +21,13 @@ export interface StaleRefreshInput {
   nowMs: number;
   /** When this last asked for a refresh; 0 if never. */
   lastAttemptMs: number;
+  /**
+   * Ozzie on iPhone or Android (issue 76; phone.ts `onPhone`). Coming back to the screen makes a phone's page visible
+   * again on every return, so this would read Planning Center whenever a check is past 30 minutes, though the phone's own
+   * rule never repeats a check younger than the interval (core schedule.ts `phoneTickSchedule`). On a phone that rule
+   * alone decides; Check now still reads at once.
+   */
+  phone?: boolean;
 }
 
 /**
@@ -28,6 +35,6 @@ export interface StaleRefreshInput {
  * recording or the example, and at most once per gap so an unreachable Planning Center isn't hammered.
  */
 export function shouldRefreshStale(i: StaleRefreshInput): boolean {
-  if (!i.visible || i.fictional || !i.ready || !i.staleLive || i.paused || i.running) return false;
+  if (i.phone || !i.visible || i.fictional || !i.ready || !i.staleLive || i.paused || i.running) return false;
   return i.lastAttemptMs === 0 || i.nowMs - i.lastAttemptMs >= STALE_REFRESH_GAP_MS;
 }

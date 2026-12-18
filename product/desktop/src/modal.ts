@@ -5,6 +5,12 @@
 // as they are, so what they say is still heard.
 import { useEffect, type RefObject } from "react";
 
+/**
+ * On a question's own shade, whose tap closes it: an inert one would never be tapped. It holds nothing the keyboard or a
+ * screen reader could reach (empty, and aria-hidden).
+ */
+export const SHADE = "data-closes-on-tap";
+
 /** Marks everything outside `dialog` inert, and returns how to undo exactly that (never an element that was inert already). */
 export function inertOutside(dialog: Element): () => void {
   const made: Element[] = [];
@@ -12,7 +18,7 @@ export function inertOutside(dialog: Element): () => void {
     for (const sibling of Array.from(at.parentNode.childNodes)) {
       if (sibling === at || sibling.nodeType !== 1) continue;
       const el = sibling as Element;
-      if (el.hasAttribute("inert") || el.hasAttribute("aria-live") || el.getAttribute("role") === "status" || el.getAttribute("role") === "alert") continue;
+      if (el.hasAttribute("inert") || el.hasAttribute(SHADE) || el.hasAttribute("aria-live") || el.getAttribute("role") === "status" || el.getAttribute("role") === "alert") continue;
       el.setAttribute("inert", "");
       made.push(el);
     }

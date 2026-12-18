@@ -8,6 +8,7 @@ import { useId, useMemo, useState } from "react";
 import { localDate } from "../../../core/src/church-time.js";
 import { calendarView, type CalendarEntry, type CalendarOverlap, type CalendarRead, type CalendarSource } from "../../../core/src/calendar/events.js";
 import { Icon } from "./icons.js";
+import { onThisCalendarDevice } from "./calendars.js";
 import "./calendars.css";
 
 const DAY_MS = 86_400_000;
@@ -56,7 +57,7 @@ function OverlapCard({ overlap, reads, today, zone }: { overlap: CalendarOverlap
   return <article className="find cal-overlap" aria-labelledby={titleId}>
     <div className="find-top">
       <span className={`badge ${look ? "b-look" : "b-attn"}`}><Icon name={look ? "eye" : "flag"} small />{look ? "Worth a look" : "Needs a decision"}</span>
-      <span className="find-where">{dayLabel(overlap.date, today)} · {clock(overlap.starts_at, zone)} – {clock(overlap.ends_at, zone)}</span>
+      <span className="find-where">{`${dayLabel(overlap.date, today)} · ${clock(overlap.starts_at, zone)} – ${clock(overlap.ends_at, zone)}`}</span>
     </div>
     <h3 id={titleId} className="find-title">Two things at the same time</h3>
     <p className="find-body">“{first.title}” ({span(first, zone)}) and “{second.title}” ({span(second, zone)}) overlap from {clock(overlap.starts_at, zone)} to {clock(overlap.ends_at, zone)}.{overlap.reason ? ` ${overlap.reason}` : ""}</p>
@@ -79,7 +80,7 @@ function EventLine({ entry, date, zone, now, many }: { entry: CalendarEntry; dat
     <span className="cal-time">{timeOnDay(entry, date, zone)}</span>
     <span className="cal-what">
       <span className="cal-title">{entry.title}</span>
-      {entry.location && <span className="cal-where"> · {entry.location}</span>}
+      {entry.location && <span className="cal-where">{` · ${entry.location}`}</span>}
       {entry.status === "tentative" && <span className="badge b-muted cal-tag">Tentative</span>}
       {entry.status === "cancelled" && <span className="badge b-muted cal-tag">Cancelled</span>}
       {entry.free && entry.status !== "cancelled" && <span className="badge b-muted cal-tag">Free</span>}
@@ -91,8 +92,13 @@ function EventLine({ entry, date, zone, now, many }: { entry: CalendarEntry; dat
 }
 
 /** "On your calendar" on Today. `reads`: the latest read of each connected calendar (calendars.ts). */
-export function CalendarGroup({ reads, now, zone, reading = false, onSettings }: {
+export function CalendarGroup({ reads, now, zone, reading = false, onSettings, phone = false }: {
   reads: readonly CalendarRead[]; now: string; zone: string; reading?: boolean; onSettings?: (() => void) | undefined;
+  /**
+   * Ozzie on a phone, "iPhone" on an iPhone and "iPad" on an iPad (issue 76; Today passes phone.ts `phoneKind()`): "this
+   * phone" ("this iPhone", "this iPad") where the Mac says "this Mac".
+   */
+  phone?: boolean | "iPhone" | "iPad";
 }) {
   // Worked out again each minute, not on every tick of Today's clock.
   const minute = new Date(Math.floor(Date.parse(now) / 60_000) * 60_000).toISOString();
@@ -130,14 +136,14 @@ export function CalendarGroup({ reads, now, zone, reading = false, onSettings }:
     </div>}
 
     {failed.map(r => <p key={`${r.source.kind}-${r.source.id}`} className="problem" role="status">
-      Couldn't read {sourceName(r.source)} at {clock(r.checked_at, zone)}. {r.problem}
+      Couldn't read {sourceName(r.source)} at {clock(r.checked_at, zone)}. {onThisCalendarDevice(r.problem!, phone)}
       {onSettings && <> <button type="button" className="btn btn-quiet btn-sm" onClick={onSettings}>Open Settings</button></>}</p>)}
     {cut.map(r => <p key={`cut-${r.source.kind}-${r.source.id}`} className="small">{sourceName(r.source)} has more these days than Ozzie shows; the calendar itself has them all.</p>)}
 
-    {read.length > 0 && <p className="small cal-read">Read from {list(read.map(r => `${sourceName(r.source)} at ${clock(r.checked_at, zone)}`))}. Ozzie only reads your calendars, and what's on them stays on this Mac.</p>}
+    {read.length > 0 && <p className="small cal-read">Read from {list(read.map(r => `${sourceName(r.source)} at ${clock(r.checked_at, zone)}`))}. Ozzie only reads your calendars, and what's on them stays on {phone ? onThisCalendarDevice("this phone", phone) : "this Mac"}.</p>}
     <details className="listen-more">
       <summary><Icon name="chev" small />See how this works</summary>
-      <ul className="small">{TODAY_HOW.map(line => <li key={line}>{line}</li>)}</ul>
+      <ul className="small">{todayHow(phone).map(line => <li key={line}>{line}</li>)}</ul>
     </details>
   </section>;
 }
@@ -148,3 +154,7 @@ export const TODAY_HOW = [
   "A repeating event Ozzie can't work out, or a time zone it doesn't know, is labeled worth a look instead of guessed.",
   "What's on your calendars stays on this Mac. It isn't sent to AI help, put in notices, or shared with other AI apps, and Ozzie never changes a calendar.",
 ] as const;
+/** The same on a phone (issue 76): what stays private, without notices or other AI apps, which a phone doesn't have. */
+export const TODAY_STAY_PHONE = "What's on your calendars stays on this phone. Ozzie never sends it to an AI and never changes a calendar.";
+export const todayHow = (phone: boolean | "iPhone" | "iPad"): readonly string[] => phone
+  ? TODAY_HOW.map(line => onThisCalendarDevice(line === TODAY_HOW[3] ? TODAY_STAY_PHONE : line, phone)) : TODAY_HOW;

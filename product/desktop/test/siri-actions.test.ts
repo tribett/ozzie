@@ -20,6 +20,7 @@ import { systemHarnessCapture } from "../../../core/src/church-systems/harness.j
 import { SYSTEMS, type SystemCapture } from "../../../core/src/church-systems/types.js";
 import { b1Capture, breezeUntimedCapture, NOW as SYSTEM_NOW } from "../../../core/test/church-systems/fixtures.js";
 import { OPENABLE_PAGES } from "../src/siri-shortcuts.js";
+import { checkedToday } from "./checked-today.js";
 
 const SRC = new URL("../src-tauri/", import.meta.url);
 const read = (file: string) => readFileSync(new URL(file, SRC), "utf8");
@@ -249,7 +250,7 @@ describe.skipIf(process.platform !== "darwin")("Siri actions answering (the acti
   }
   const ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const SAME_ZONE: Record<string, string> = process.env.TZ ? { TZ: process.env.TZ } : {};
-  /** The fictional Sunday's overview as native writes it: checked five minutes ago for a Sunday a week away, or (`current` false) at the fixture's own time. */
+  /** The fictional Sunday's overview as native writes it: checked five minutes ago (never before today, issue 79) for a Sunday a week away, or (`current` false) at the fixture's own time. */
   async function copy(current = true): Promise<string> {
     const data = harnessData({ mode: "live", now: FRESH });
     const envelopes = shortcutsEnvelopes(await sharedEnvelopes(new HarnessTools(data, new HarnessSession(), { now: () => FRESH })));
@@ -257,14 +258,14 @@ describe.skipIf(process.platform !== "darwin")("Siri actions answering (the acti
       const week = new Date(Date.now() + 7 * 86_400_000);
       const day = (n: number) => String(n).padStart(2, "0");
       for (const e of envelopes) {
-        e.check_time = new Date(Date.now() - 5 * 60_000).toISOString().replace(/\.\d{3}Z$/u, "Z");
+        e.check_time = checkedToday().toISOString().replace(/\.\d{3}Z$/u, "Z");
         (e.payload as Record<string, unknown>)["sunday"] = `${week.getFullYear()}-${day(week.getMonth() + 1)}-${day(week.getDate())}`;
       }
     }
     return sharedCheckText(envelopes, [], FRESH, "B4K7Q2X9M3T8");
   }
 
-  /** A church on B1 Church or Breeze (0.10.0): its own check's overview as native writes it, checked five minutes ago for a Sunday a week away. */
+  /** A church on B1 Church or Breeze (0.10.0): its own check's overview as native writes it, checked five minutes ago (never before today, issue 79) for a Sunday a week away. */
   async function systemCopy(capture: SystemCapture, numbers: "all" | "none"): Promise<string> {
     const built = buildSystemBrief(capture, { confirmedZone: capture.church.time_zone }, SYSTEM_NOW);
     if (!built.ok) throw new Error(built.reason);
@@ -274,7 +275,7 @@ describe.skipIf(process.platform !== "darwin")("Siri actions answering (the acti
     const week = new Date(Date.now() + 7 * 86_400_000);
     const day = (n: number) => String(n).padStart(2, "0");
     for (const e of envelopes) {
-      e.check_time = new Date(Date.now() - 5 * 60_000).toISOString().replace(/\.\d{3}Z$/u, "Z");
+      e.check_time = checkedToday().toISOString().replace(/\.\d{3}Z$/u, "Z");
       (e.payload as Record<string, unknown>)["sunday"] = `${week.getFullYear()}-${day(week.getMonth() + 1)}-${day(week.getDate())}`;
     }
     return sharedCheckText(envelopes, [], FRESH, "B4K7Q2X9M3T8", { id: capture.system as "b1" | "breeze", role_numbers: numbers });

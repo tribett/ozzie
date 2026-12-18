@@ -16,6 +16,7 @@ import {
   type ProactiveDeps, type SystemWatch,
 } from "./proactive.js";
 import { ofConnection } from "./system-church.js";
+import { onPhone } from "./phone.js";
 
 /**
  * Whether checks of this church may run on their own: a church on B1 Church or Breeze with a service to watch whose first
@@ -58,7 +59,7 @@ export function systemProblem(error: unknown): string {
  * A church system's Sunday schedule (proactive.ts createProactive): its own keys on this Mac, its comparison, readiness and
  * failure words. `check` runs one read of the watched service (desktop: recorded in the task ledger).
  */
-export function createSystemProactive(deps: Pick<ProactiveDeps<SystemCapture>, "store" | "now" | "timeZone" | "check" | "notify" | "timers"> & Pick<ProactiveDeps<SystemCapture>, "found">): ProactiveController<SystemCapture> {
+export function createSystemProactive(deps: Pick<ProactiveDeps<SystemCapture>, "store" | "now" | "timeZone" | "check" | "notify" | "timers"> & Pick<ProactiveDeps<SystemCapture>, "found" | "phone">): ProactiveController<SystemCapture> {
   return createProactive<SystemCapture>({
     ...deps, keys: SYSTEM_KEYS, problem: systemProblem, digest: systemDigest,
     ready: ctx => systemReady(ctx.system), owner: ctx => systemOwner(ctx.system),
@@ -86,5 +87,7 @@ export function desktopSystemProactive(): ProactiveController<SystemCapture> {
     found: (taskId, found) => desktopRecorder().checked(taskId, found),
     notify: notifySundayAttention,
     timers: { setInterval: (fn, ms) => setInterval(fn, ms), clearInterval: handle => clearInterval(handle as ReturnType<typeof setInterval>) },
+    // A phone checks when Ozzie is opened or comes back (proactive.ts `phone`).
+    phone: onPhone,
   });
 }

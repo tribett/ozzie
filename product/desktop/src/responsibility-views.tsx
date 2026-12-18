@@ -12,9 +12,11 @@ import type { Autostart } from "./background.js";
 import type { JobChurch, NoticedItem, Runner, RunnerView, SwitchQuestion, WriteUp } from "./responsibility-runner.js";
 import {
   accountsText, areasText, assumedText, atText, COMPOSED_WRITEUP_HOW, daysText, foundText, isWeekdays, jobTitle, keepAbout, lifetimeChoice, lifetimeText, limitsText, missingAccess, NEVER_TEXT,
-  NO_WRITEUP, NOTICE_WORDS, noticedBadge, noticedChanges, noticedTitle, offerText, oneOfEach, ONLY_WHILE, preparedTitle, purposeText, QUIT_LINE, refusalText, REPORT_CHOICES,
-  reportText, runText, scheduleText, statusText, STOP_TEXT, templateTitle, watchesText, WATCH_HOW, whenText, WRITEUP_CHECK, WRITEUP_HOW, writeupHead,
+  NO_WRITEUP, noticeWords, noticedBadge, noticedChanges, noticedTitle, offerText, oneOfEach, onlyWhile, preparedTitle, purposeText, quitLine, refusalText, REPORT_CHOICES,
+  reportText, runText, scheduleText, statusText, STOP_TEXT, templateTitle, watchesText, watchHow, whenText, WRITEUP_CHECK, WRITEUP_HOW, writeupHead,
 } from "./responsibility-words.js";
+import { onThisDevice, thisDevice } from "./phone-words.js";
+import { onPhone } from "./phone.js";
 import { useDay } from "./day-words.js";
 import { keepTitle, OPEN_SERVICES, SERVICES, Services, watchTitle } from "./day-phrases.js";
 import type { DayWords } from "../../../core/src/service-day.js";
@@ -181,7 +183,7 @@ export function PlanRows({ plan, context }: { plan: Plan; context: PlanContext }
   return <div className="sp">
     <div className="sp-row sp-2"><span className="sp-h">What Ozzie will watch</span><span>{watchesText(plan.template, d, context.several, otherOf(w))}</span></div>
     <div className="sp-row sp-2"><span className="sp-h">Accounts</span><span>{w.say(accountsText(plan.template, context.church))}</span></div>
-    <div className="sp-row sp-2"><span className="sp-h">When it checks</span><span>{scheduleText(plan, at(plan, context), d)}{zoneNote(plan.zone, context)} {ONLY_WHILE}</span></div>
+    <div className="sp-row sp-2"><span className="sp-h">When it checks</span><span>{scheduleText(plan, at(plan, context), d)}{zoneNote(plan.zone, context)} {onlyWhile()}</span></div>
     <div className="sp-row sp-2"><span className="sp-h">When it tells you</span><span>{reportText(plan)}</span></div>
     <div className="sp-row sp-2"><span className="sp-h">Until</span><span>{lifetimeText(plan.lifetime, plan.template, plan.schedule.weekdays)}</span></div>
     <div className="sp-row sp-2"><span className="sp-h">Limits</span><span>{w.say(limitsText(plan, context.modelReady))}</span></div>
@@ -196,11 +198,13 @@ export function PlanRows({ plan, context }: { plan: Plan; context: PlanContext }
 export function startedText(plan: Plan, context: PlanContext, d?: DayWords, w: Pick<SystemWords, "system" | "name"> = systemWords(null)): string {
   const then = scheduleText(plan, at(plan, context), d).replace(/^Every/u, "every").replace(/\.$/u, "");
   const first = context.pausedAll ? `Everything is paused, so Ozzie won't check until you resume everything. Then ${then}.`
-    : context.signingIn ? `Ozzie will check once the Planning Center sign-in in your browser is done, then ${then}.`
+    // A phone's sign-in page opens in a sheet over Ozzie, or in the browser where there is none (2026-12-10).
+    : context.signingIn ? onPhone() ? `Ozzie will check once the Planning Center sign-in is done, then ${then}.`
+      : `Ozzie will check once the Planning Center sign-in in your browser is done, then ${then}.`
     : !context.connected && otherOf(w) ? `Ozzie will check as soon as ${w.name} can be checked, then ${then}.`
     : !context.connected ? `Ozzie will check as soon as Planning Center is connected, then ${then}.`
       : `Ozzie is checking now, then ${then}.`;
-  return `${first} ${ONLY_WHILE} ${STOP_TEXT}`;
+  return `${first} ${onlyWhile()} ${STOP_TEXT}`;
 }
 
 /**
@@ -388,7 +392,7 @@ function ResponsibilityCard({ r, view, context, runner, level = 3, names = {}, a
         <div className="sp-row sp-2"><span className="sp-h">Last check</span><span>{running ? "Checking now…" : r.runs[0] ? runSay(r.runs[0], view)(runText(r.runs[0], now, reportFor(r.runs[0], view))) : "Not yet."}</span></div>
         {r.status === "active" && !view.paused_all && <div className="sp-row sp-2"><span className="sp-h">Next check</span>
           <span>{stalled ? STALLED_TEXT : back ? `It has used its checks for now. It can check again ${againText(back, now)}.` : next ? whenText(next, now)
-            : context.signingIn ? "Once the Planning Center sign-in in your browser is done."
+            : context.signingIn ? onPhone() ? "Once the Planning Center sign-in is done." : "Once the Planning Center sign-in in your browser is done."
               : !context.connected ? context.notReady ?? w.say("As soon as Planning Center is connected.") : "Not scheduled."}</span></div>}
         <div className="sp-row sp-2"><span className="sp-h">Checks used</span><span>{r.limits.checks_per_day - left.checks} of {r.limits.checks_per_day} in the last 24 hours.</span></div>
         <div className="sp-row sp-2"><span className="sp-h">Watches</span><span>{watchesText(r.template, d, context.several, otherOf(w))}</span></div>
@@ -437,7 +441,7 @@ export function SwitchQuestionCard({ question, runner, level = 3, onAnswered, ch
     setWorking(true); setProblem(null);
     void (runner.answerSwitch?.(question.responsibility_id, keep) ?? Promise.resolve())
       .then(() => { announce(keep ? said.kept : said.stopped); onAnswered?.(); },
-        () => setProblem("Ozzie couldn't save your answer on this Mac just now. Try again."))
+        () => setProblem(onThisDevice("Ozzie couldn't save your answer on this Mac just now. Try again.")))
       .finally(() => setWorking(false));
   };
   return <section className="find switch-job" aria-labelledby={id}>
@@ -502,8 +506,8 @@ export function ResponsibilityList({ view, context, runner, actions, sunday, nam
         ? <button type="button" className="btn btn-secondary btn-sm" onClick={() => { void runner.pauseAll(false); }}>Resume everything</button>
         : stops && <button type="button" className="btn btn-secondary btn-sm" aria-describedby="pause-scope" onClick={() => { void runner.pauseAll(true); }}>Pause everything</button>}
     </div>
-    <p className="small">{stops && !view.paused_all && <><span id="pause-scope">Pause everything stops {stops} until you resume.</span>{" "}</>}{QUIT_LINE}</p>
-    {!view.available && <p className="panel-warn" role="status"><Icon name="info" small />Ozzie's list of what it watches couldn't be read on this Mac right now.</p>}
+    {(stops && !view.paused_all || quitLine()) && <p className="small">{stops && !view.paused_all && <><span id="pause-scope">Pause everything stops {stops} until you resume.</span>{quitLine() ? " " : ""}</>}{quitLine()}</p>}
+    {!view.available && <p className="panel-warn" role="status"><Icon name="info" small />{`Ozzie's list of what it watches couldn't be read on ${thisDevice()} right now.`}</p>}
     {view.paused_all && <p className="panel-info" role="status"><Icon name="info" small />Everything is paused. Nothing runs on its own until you resume.</p>}
     {asked.map(q => <SwitchQuestionCard key={q.responsibility_id} question={q} runner={runner} />)}
     {held.map(h => <HeldLine key={h.responsibility_id} held={h} runner={runner} />)}
@@ -519,10 +523,10 @@ export function ResponsibilityList({ view, context, runner, actions, sunday, nam
       ? <TemplatePicker context={context} actions={actions} onCancel={() => setPicking(false)} asked={[...asked.map(q => q.template), ...held.map(h => h.template)]} />
       : <div><button type="button" className="btn btn-secondary" onClick={() => setPicking(true)}>Set up something new</button></div>}
     <details className="listen-more watch-how"><summary><Icon name="chev" small />See how this works</summary>
-      <ul className="small">{[...WATCH_HOW, oneOfEach()].map(line => <li key={line}>{line}</li>)}</ul>
+      <ul className="small">{[...watchHow(), oneOfEach()].map(line => <li key={line}>{line}</li>)}</ul>
     </details>
     {ended.length > 0 && <details className="resp-ended"><summary><Icon name="chev" small />Ended recently</summary>
-      <ul className="list">{ended.map(r => <li key={r.id}><Icon name="dot" small />{jobTitle(r)} · {lifetimeText(r.lifetime, r.template).replace(/ Then it stops on its own\.$/u, "")}</li>)}</ul>
+      <ul className="list">{ended.map(r => <li key={r.id}><Icon name="dot" small />{`${jobTitle(r)} · ${lifetimeText(r.lifetime, r.template).replace(/ Then it stops on its own\.$/u, "")}`}</li>)}</ul>
     </details>}
   </section>;
 }
@@ -576,7 +580,7 @@ export function writeupHow(item: Pick<NoticedItem, "template" | "at" | "trigger"
       started: [started, say(WRITEUP_CHECK)].filter(Boolean).join(" "), looked: writeup.steps ?? [],
       ai: aiText("skill", undefined, writeup.ai_steps ?? 0, !own), ended: own ? COMPOSED_WRITEUP_NOTE : "Ozzie wrote the lines above from the facts the AI chose.",
     },
-    how: say(own ? COMPOSED_WRITEUP_HOW : WRITEUP_HOW),
+    how: say(onThisDevice(own ? COMPOSED_WRITEUP_HOW : WRITEUP_HOW)),
   };
 }
 
@@ -662,12 +666,12 @@ export function NoticedCard({ item, view, names, now, onOpen, titleId, age, prep
   const ready = written?.draft ? { ...written, draft: signNote(written.draft, yourName.get()) } : written;
   // A report's write-up (or why there is none) leads its card.
   const writeup = !own && (item.kind === "found" || item.kind === "briefing") ? view.writeups[item.id] ?? null : null;
-  const notice = !own && item.notice ? NOTICE_WORDS[item.notice] : null;
+  const notice = !own && item.notice ? noticeWords(item.notice) : null;
   const page = item.kind === "couldnt-check" && item.access ? "connection" : item.kind === "missed" || item.kind === "limit" || item.kind === "couldnt-check" ? "automatic" : "sunday";
   return <article className="find noticed" aria-labelledby={titleId}>
     <div className="find-top"><span className={`badge ${TONE[badge.tone]}`}>{badge.label}</span>
       {item.overnight && !own && <span className="badge b-muted"><Icon name="clock" small />Overnight</span>}
-      <span className="find-where">{own ? "Ozzie prepared" : "Ozzie noticed"} · {templateTitle(item.template)}{age ? "" : ` · ${whenText(item.at, now)}`}</span>
+      <span className="find-where">{`${own ? "Ozzie prepared" : "Ozzie noticed"} · ${templateTitle(item.template)}${age ? "" : ` · ${whenText(item.at, now)}`}`}</span>
       {age && <span className="find-age">{age}</span>}</div>
     <h3 id={titleId} className="find-title">{written ? preparedTitle(written) : noticedTitle(item, now, d)}</h3>
     <WriteUpBlock item={item} writeup={writeup} names={names} now={now} />

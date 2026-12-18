@@ -82,6 +82,10 @@ fn caches(app: &tauri::AppHandle) -> Option<PathBuf> {
 /// over an Ollama that is installed or running (native looks again here, whatever the page showed).
 #[tauri::command]
 pub async fn ollama_install(app: tauri::AppHandle, job: tauri::State<'_, OllamaJob>) -> Result<Progress, &'static str> {
+    // On an iPhone or iPad Ozzie starts no program and looks at no file outside its own container.
+    if cfg!(target_os = "ios") {
+        return Err(refusal_word(Refusal::Unavailable));
+    }
     let job = job.inner().clone();
     if job.busy.swap(true, Ordering::SeqCst) {
         return Err(refusal_word(Refusal::Busy));

@@ -1,9 +1,10 @@
 import { shouldRefreshStale } from "./stale-refresh.js";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  connection, followInUse, foundOrganization, fresher, granted as scopesGranted, needsSignIn, operationsAsked, operationsGranted, parseInUse, parseSwitchQuestion, pendingSettings, seenInUse, yourName,
+  churchShort, connection, followInUse, foundOrganization, fresher, granted as scopesGranted, needsSignIn, operationsAsked, operationsGranted, parseInUse, parseSwitchQuestion, pendingSettings, seenInUse, yourName,
   type ConnectionStatus,
 } from "./connection.js";
+import { WATCHED_DAY, watchedDayOf, type WatchedDay } from "./watched-day.js";
 import { adoptRules, loadRulesByChurch, moveRules, ofChurchInUse, onScreenCapture, rulesInUse, saveRulesByChurch } from "./church-in-use.js";
 import { SwitchWaiting } from "./planning-center-forms.js";
 import { holdAttempt, keptUnchecked, withHeldAttempt, type HeldAttempt } from "./kept-connection.js";
@@ -11,34 +12,35 @@ import { CheckInsSunday, ChurchReadsRules, ChurchReadsToday } from "./church-rea
 import "./hearth.css";
 import "./styles.css";
 import { buildSundayBrief, roleWithService, sundayShownCount, teamLeaders, type SundayBrief } from "../../../core/src/sunday-brief.js";
-import { captureToCoverage, type PositionLabel, type SundayCapture, type SundayRules } from "../../../core/src/sunday-capture.js";
+import { captureToCoverage, LIVE_CHECK_VALID_MS, type PositionLabel, type SundayCapture, type SundayRules } from "../../../core/src/sunday-capture.js";
 import type { SystemCapture } from "../../../core/src/church-systems/types.js";
 import { exampleCapture, exampleLaterCapture, exampleSystem } from "../../../core/src/example.js";
 import { exampleFirstCheck, exampleNow, leaveExampleVisit, openExample } from "./example-now.js";
 import { captureRooms, sundayOperations } from "../../../core/src/operations-capture.js";
 import { applyDecisions, decisionsStorageKey, loadDecisions, type SundayDecision } from "../../../core/src/sunday-decisions.js";
+import { pruneOldDecisions } from "./decisions-kept.js";
 import { CHECKING_LINE, PageControls, SERVICE_UNNAMED, STUCK_LINE, SundayPage, useDecisionsMap, useSundayDecisions, type WhoCouldHelp } from "./sunday-page.js";
-import { addService, alsoWatched, movedOn, readDay, removeService, type AlsoWatched, type ServiceChoice } from "./watched-services.js";
-import { alsoOperations, askServices, findingServices, firstRoomsWith, fromPartKey, harnessOperations, roomsHolders, partKey, mergeDecisions, mergedNames, mergeParts, MANY_SERVICES, otherOperations, teamServices,
+import { addServices, alsoWatched, MAX_WATCHED, movedOn, readDay, removeService, type AlsoWatched, type ServiceChoice } from "./watched-services.js";
+import { alsoOperations, askServices, findingServices, firstRoomsWith, fromPartKey, harnessOperations, holdsDayRooms, partKey, mergeDecisions, mergedNames, mergeParts, MANY_SERVICES, otherOperations, teamServices,
   withOthers, type OtherPart } from "./services-merge.js";
-import { acrossText, ServicesPage } from "./services-page.js";
+import { acrossText, inDateOrder, ServicesPage } from "./services-page.js";
 import { AlsoOperationsContext, FindingServicesContext, serviceOfTeam as serviceOfTeamFor, TeamServicesContext } from "./team-labels.js";
 import { WatchedServices } from "./watch-another.js";
 import { RulesPage } from "./rules-page.js";
 import { ActivityPage } from "./activity-page.js";
-import { ConnectionPage, SETTINGS_SECTIONS } from "./connection-page.js";
+import { ConnectionPage, settingsSections } from "./connection-page.js";
 import { TodayPage } from "./today-page.js";
 import { sundayCount, sundayCountText } from "./today-groups.js";
 import { Icon } from "./icons.js";
 import { model } from "./model.js";
 import { devChurchRules, devKidsRules, responsibilityAutopilot, runAutopilot } from "./autopilot.js";
-import { loadRules, loadSettings, refusedRead, saveRules, saveSettings, sundayProblem, sundaySource, type RecordingSummary } from "./sunday-source.js";
+import { loadRules, loadSettings, refusedRead, saveRules, saveSettings, sundayProblem, sundaySource, type RecordingSummary, type Settings } from "./sunday-source.js";
 import {
-  browserStore, desktopProactive, proactiveReadiness, SystemReadFailure, verifySavedOnLaunch, type ProactiveHooks, type ProactivePrefs, type Readiness, type SystemWatch,
+  browserStore, desktopProactive, proactiveReadiness, reloadWhenStored, SystemReadFailure, verifySavedOnLaunch, type ProactiveHooks, type ProactivePrefs, type Readiness, type SystemWatch,
 } from "./proactive.js";
 import { desktopSystemProactive, systemReady } from "./system-watch.js";
 import { ProactivePage, useProactiveView } from "./proactive-page.js";
-import { AskIcon, AskPanel, HELP_CHIP, settledRoles, type AskFn, type PlanHooks } from "./ask-panel.js";
+import { answersWithoutAi, AskIcon, AskPanel, HELP_CHIP, routeQuestion, settledRoles, type AskFn, type PlanHooks } from "./ask-panel.js";
 import { rolePositions } from "../../../core/src/ask.js";
 import type { Skill } from "../../../core/src/harness/contract.js";
 import type { HarnessData } from "../../../core/src/harness/index.js";
@@ -53,8 +55,11 @@ import { modelSteps, procedureTitle, type TaskRow } from "./harness-words.js";
 import { KeptCards } from "./cards-page.js";
 import { cardNamesNoticeMemory } from "./card-names-notice.js";
 import { FirstRun, startMemory } from "./setup-flow.js";
+import { PhoneFirstReadCard, usePhoneFirstRead, type FirstReadBy } from "./phone-start.js";
+import { cardsApply, markKidsTeams, parseCardAnswers, PhoneStartCards, PhoneShareRows, servicesToOffer, startCardAnswers, usePhoneStartProgress, type CardAnswers, type StartCards } from "./phone-start-cards.js";
+import { NotMyChurchSheet } from "./first-run-screens.js";
 import { aiStillOpen, firstRunScreen, isConnected, setupMemory, type FirstRunScreen } from "./first-run-state.js";
-import { decideService, type ResultView } from "./your-service.js";
+import { decideService, type KnownPlan, type PhoneKept, type ResultView } from "./your-service.js";
 import { decisionLines, type RegularCheck } from "./today-groups.js";
 import { DayProvider, dayWords, UNKNOWN_WORDS, type DayWords } from "./day-words.js";
 import { BUILD_FORM, promise } from "./promises.js";
@@ -62,20 +67,26 @@ import { AiChoice, AiFlow, type AiStep } from "./ai-choice.js";
 import { MacEndedLine, OllamaEndedLine, thisMacShown } from "./ai-this-mac.js";
 import { AiLine, ChooseAiContext } from "./ai-line.js";
 import { FinishSettingUp } from "./finish-list.js";
-import { kidsFacts, kidsTeamToAsk, moments } from "./moments.js";
+import { kidsFacts, kidsTeamsToSuggest, kidsTeamToAsk, moments } from "./moments.js";
 import { KidsQuestion, kidsTeamName, markKidsTeam } from "./kids-question.js";
 import { ReadMore, readMoreMemory, readMoreNeed } from "./read-more.js";
 import { useOperationsReads } from "./operations-reads.js";
 import { PhoneMoment, phoneMomentNow } from "./phone-moment.js";
+import { onAndroid, onPhone, phoneKind } from "./phone.js";
+import { onScreenFirst, thisPageOnScreen } from "./on-screen-first.js";
+import { backStep, closeTop, openCount, remember, useBackButton, useBackCloses, useOpenCount, wentBackTo } from "./back-button.js";
+import { appleDevice, onDevice, PHONE_STORE_AGAIN, staysOnPhone, ThisDevice, thisDevice } from "./phone-words.js";
 import { CheckMySetup } from "./check-setup.js";
 import { hasPassed, moveOn, WAIT_AGAIN_MS, waitingText, type WatchedPlan } from "./move-on.js";
 import { useBiggerTextKey } from "./text-size.js";
 import { Announcer } from "./announce.js";
-import { genesisNoJobs, noticeDayOf } from "./day-phrases.js";
-import { onboarding, type ModelProgress, type NoticeDay, type OllamaHistory, type OllamaProgress } from "./onboarding-bridge.js";
-import { kidsTeams } from "../../../core/src/kids-rules.js";
+import { genesisNoJobs, noticeDayOf, noticeLine } from "./day-phrases.js";
+import { onboarding, type ModelProgress, type NoticeDay, type OllamaHistory, type OllamaProgress, type ServicePick } from "./onboarding-bridge.js";
+import { kidsTeams, withKidsBackgroundChecks } from "../../../core/src/kids-rules.js";
 import { pausedWhen, type ModelStatus } from "./model.js";
 import { askedMark, askedMemory, askedText, holding, type AskedMark } from "./asked.js";
+import { memoryOnly, skipChurch, skipMemory, skippedKeys, skipOf, skipPrint, type Skip } from "./phone-skips.js";
+import type { PhoneSkips } from "./phone-today.js";
 import type { AskedLine, AskedSlot, SundayChanges } from "./sunday-page.js";
 import { localDate, planDate } from "../../../core/src/church-time.js";
 import { longDate, planTimes } from "../../../core/src/service-day.js";
@@ -91,13 +102,13 @@ import { feedbackOf } from "../../../core/src/finding-feedback.js";
 import type { FeedbackSource } from "./finding-feedback.js";
 import { roleNumbersOf, useSharing, type ShareContext } from "./share-check.js";
 import { useOpenedPage, useShortcuts } from "./siri-shortcuts.js";
+import { closedChecks, closedWanted, readAgainOnFocus, useClosedChecks } from "./closed-checks.js";
 import { updates, useUpdates } from "./updates.js";
 import { UpdateLine, UpdatesSection } from "./updates-view.js";
 import { calendarsConnected, createCalendars, useCalendarState } from "./calendars.js";
 import { CalendarSettings } from "./calendar-settings.js";
 import { createChurchSources, useChurchSources } from "./church-sources.js";
-import { ChurchListsPage } from "./church-lists-page.js";
-import { createWindowVisible } from "./window-visible.js";
+import { ChurchListsPage, LISTS_STAYS_PHONE } from "./church-lists-page.js";
 import { ChurchOwnWords } from "./church-own-words.js";
 import {
   churchSystem, churchSystems, deleteChecksOrLater, isOtherSystem, keychainAsking, letGoAgain, NOT_CHOSEN, SystemWordsContext, systemWords, useKeychainAsking, type ChurchSystemState,
@@ -114,24 +125,34 @@ import { GenesisAlsoRead, OtherSystems, SystemFactsList, SystemSettings } from "
 import { ListsSystemName, ListsTeamServices } from "./church-notes.js";
 import { refusalLine, SystemNotices } from "./system-pages.js";
 import { ChangeHistory, ChangeResults, ChangesSwitch, filledByAdds, sundayChanges, useChanges } from "./change-card.js";
-import { ACTIVITY_LEDE_ON, quitUndo, SETTINGS_BANNER_ON, SIDEBAR_ON } from "./planning-center-changes.js";
-import { FindBox, FindRow, useFindOpener, useFoundFocus, type AskRow } from "./find-box.js";
+import { ACTIVITY_LEDE_ON, quitUndo, SETTINGS_BANNER_ON, SETTINGS_BANNER_ON_PHONE, SIDEBAR_ON, SIDEBAR_ON_PHONE } from "./planning-center-changes.js";
+import { FindBox, FindRow, useFindOpener, useFoundFocus, usePageLanding, type AskRow } from "./find-box.js";
 import { listsForFind, rulesHeadings, type FindInput, type FindTarget } from "./find-items.js";
 import { buildVariant, TEST_COPY_BANNER, TEST_COPY_NOTE } from "./build-variant.js";
+import { deviceStorage } from "./device-storage.js";
+import { keepFieldInSight } from "./card-in-sight.js";
+import { MORE, MORE_PAGES, moreRowId, MoreList, PhoneTabs, PhoneTop, tabOf, type PhoneTab } from "./phone-shell.js";
+import { FindingSheet, recipientsFor } from "./phone-sheet.js";
+import { useFeedback } from "./finding-feedback.js";
+import { ChurchZone } from "./sunday-page.js";
+import "./phone-shell.css";
+import "./phone-pages.css";
 
-type Page = "today" | "sunday" | "cards" | "rules" | "lists" | "automatic" | "activity" | "connection";
-/** The sidebar's pages. The services' own page is "Services", whatever day they are on (owner decision 2026-11-19). */
+type Page = "today" | "sunday" | "cards" | "rules" | "lists" | "automatic" | "activity" | "connection" | "more";
+/**
+ * The sidebar's pages. The services' own page is "Services", whatever day they are on (owner decision 2026-11-19).
+ * Visitor cards is there on every device: the Mac, Android and the iPhone (docs/planning/mobile-cards.md, slices 4 and 5).
+ */
 const navFor = (day: DayWords): { id: Page; label: string; icon: string }[] => [
   { id: "today", label: "Today", icon: "clock" }, { id: "sunday", label: day.page, icon: "sun" }, { id: "cards", label: "Visitor cards", icon: "user" },
   { id: "rules", label: "Church rules", icon: "rules" }, { id: "lists", label: "Church lists", icon: "table" },
   { id: "automatic", label: "Keeping watch", icon: "repeat" },
   { id: "activity", label: "What happened", icon: "history" }, { id: "connection", label: "Settings", icon: "sliders" },
-];
+] as { id: Page; label: string; icon: string }[];
 /** A page named mid-sentence ("Back to Today", "Back to Services"): every page by its sidebar name. */
-export const backToName = (page: Page, day: DayWords): string => navFor(day).find(n => n.id === page)?.label ?? "Today";
+export const backToName = (page: Page, day: DayWords): string => page === "more" ? MORE : navFor(day).find(n => n.id === page)?.label ?? "Today";
 /** The sidebar's first entry while setup is unfinished (review M11). */
 export const SETTING_UP = "Setting up";
-const WATCHED_DAY = "ozzie.watched-day.v1";
 /** The last "Moved on to …" sentence and when, shown on Today for a day. */
 const MOVED_ON = "ozzie.moved-on.v1";
 /**
@@ -139,18 +160,13 @@ const MOVED_ON = "ozzie.moved-on.v1";
  * session's first check has read it. Only for the plan Settings watch.
  */
 const watchedDay = {
-  get(planId: string): { sort_date: string | null; times: string[]; zone: string | null; service: string | null } | null {
-    try {
-      const v = JSON.parse(localStorage.getItem(WATCHED_DAY) ?? "null") as { planId?: unknown; sort_date?: unknown; times?: unknown; zone?: unknown; service?: unknown } | null;
-      if (!v || v.planId !== planId) return null;
-      return { sort_date: typeof v.sort_date === "string" ? v.sort_date : null, times: Array.isArray(v.times) ? v.times.filter((t): t is string => typeof t === "string").slice(0, 12) : [],
-        zone: typeof v.zone === "string" ? v.zone : null, service: typeof v.service === "string" ? v.service.slice(0, 120) : null };
-    } catch { return null; }
+  get(planId: string): WatchedDay | null {
+    try { return watchedDayOf(deviceStorage()?.getItem(WATCHED_DAY), planId); } catch { return null; }
   },
   /** `service`: the service's own Planning Center name ("Youth Night"), kept from what was last known when not given. */
   set(planId: string, sort_date: string | null, times: string[], zone: string | null, service?: string | null) {
     const kept = service === undefined ? watchedDay.get(planId)?.service ?? null : service;
-    try { localStorage.setItem(WATCHED_DAY, JSON.stringify({ planId, sort_date, times: times.slice(0, 12), zone, service: kept })); } catch { /* per-device convenience only */ }
+    try { deviceStorage()?.setItem(WATCHED_DAY, JSON.stringify({ planId, sort_date, times: times.slice(0, 12), zone, service: kept })); } catch { /* per-device convenience only */ }
   },
   /**
    * The watched service's own name, learnt where a list of services was read anyway (Settings' plan picker, Watch another
@@ -163,9 +179,26 @@ const watchedDay = {
     watchedDay.set(planId, kept?.sort_date ?? null, kept?.times ?? [], kept?.zone ?? null, service.trim());
   },
 };
+/**
+ * The service a phone's Ozzie picked itself, the soonest (getting started 4): an id only, on this device only. With
+ * nothing planned after its passed plan, Ozzie picks the soonest again only for this one; a service the person chose,
+ * or one kept from before this was recorded (an earlier build's, or Settings'), is kept, and Ozzie waits for its next
+ * plan, as a Mac does (review round 3). Forgotten whenever the person chooses a service or plan.
+ */
+const PICKED_SERVICE = "ozzie.phone.picked-service.v1";
+const pickedService: PhoneKept["picked"] = {
+  is: id => { try { return /^\d+$/u.test(id) && deviceStorage()?.getItem(PICKED_SERVICE) === id; } catch { return false; } },
+  set: id => { if (!/^\d+$/u.test(id)) return; try { deviceStorage()?.setItem(PICKED_SERVICE, id); } catch { /* per-device convenience only */ } },
+  forget: () => { try { deviceStorage()?.removeItem(PICKED_SERVICE); } catch { /* per-device convenience only */ } },
+};
+/** What a phone keeps of the service it watches, for its first answer and its service step (your-service.tsx `PhoneKept`). */
+const phoneKept: PhoneKept = { planOf: id => watchedDay.get(id), picked: pickedService };
 const proactive = desktopProactive();
 // A church on B1 Church or Breeze is kept watch over by its own schedule, beside Planning Center's (system-watch.ts).
 const systemProactive = desktopSystemProactive();
+// On a phone, when watch.json's value of a key either keeps in memory wins over this page's (at start, before the first
+// render, or after a later native run wrote it), that one reads what it keeps again (device-storage.ts).
+reloadWhenStored([proactive, systemProactive]);
 /** Why a B1 Church or Breeze church's jobs wait although it is set up (its key, or a service with no roles): system-jobs.ts. */
 const jobsGate = createJobsGate();
 // Keeping watch (responsibility-runner.ts): one per webview, like the Sunday schedule.
@@ -179,11 +212,6 @@ const runner = createRunner({
   log: line => { if (debugRunner.lines) void invoke("dev_log", { line }).catch(() => undefined); },
 });
 const macZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
-/**
- * The visitor cards' church while the church uses another system: one name for all of it, so connecting again (even to
- * another church there) never ends open cards unasked; only a switch of system does, after its question says so.
- */
-const SYSTEM_CARDS = "church-system";
 /** The jobs that read Planning Center's Calendar, People and Groups, which B1 Church's and Breeze's keys don't read. */
 const ONLY_PC_JOBS = "Watching room bookings, follow-ups and group meetings";
 /** A system check's roles as Church lists and the cards match them: the system's own ids, its role names, the service's time. */
@@ -196,11 +224,11 @@ const onSystemKey = (state: ChurchSystemState): string | null =>
   isOtherSystem(state.main) && state.connection ? `${state.connection.system}:${state.connection.church_id}` : null;
 /** This Mac's date, YYYY-MM-DD: a system's service day is the system's own calendar day, compared with it. */
 const macToday = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
-/** Whether the window is on screen: being "seen in Ozzie" needs a person who can see it (window-visible.ts). */
-const onScreen = createWindowVisible(typeof document === "undefined" ? undefined : document, typeof window === "undefined" ? undefined : window);
+/** Whether Ozzie is on screen: being "seen in Ozzie" needs a person who can see it (window-visible.ts), and on an iPhone
+ *  or iPad iOS's word as well as the document's (on-screen-first.ts; review round 2, R7). */
 function useWindowVisible(): boolean {
-  const [shown, setShown] = useState(onScreen.visible);
-  useEffect(() => onScreen.subscribe(setShown), []);
+  const [shown, setShown] = useState(() => thisPageOnScreen().screen.visible());
+  useEffect(() => thisPageOnScreen().screen.subscribe(setShown), []);
   return shown;
 }
 
@@ -268,15 +296,53 @@ export function App() {
   const [status, setShownStatus] = useState<ConnectionStatus | null>(null);
   // Native statuses carry a revision: one read before an answer but arriving after it is ignored (review S, L5).
   const newestStatus = useRef(0);
+  // Phone onboarding answers live on this device, never beside a church's captured data.
+  const [settings, setSettings] = useState(loadSettings);
+  const [cardAnswers, setCardAnswers] = useState<CardAnswers>(() => onPhone() ? startCardAnswers.get() : {});
+  const answersNow = useRef(cardAnswers);
+  const cardGeneration = useRef(0);
+  const appAlive = useRef(true);
+  useEffect(() => { appAlive.current = true; return () => { appAlive.current = false; }; }, []);
+  const [cardPick, setCardPick] = useState<{ org: string; readAt: string; pick: ServicePick } | null>(null);
+  // The last check at which the extra list was attempted. A failed list isn't an empty list;
+  // retry only after a new check, not each render or return to Today.
+  const attemptedCardPick = useRef<SundayCapture | null>(null);
+  const [cardPickFailures, setCardPickFailures] = useState(0);
+  const pickingCardServices = useRef(false);
+  const [cardAdding, setCardAdding] = useState(false);
+  const { progress: cardProgress, reset: resetCardProgress } = usePhoneStartProgress();
+  const forgetStartCards = useCallback(() => {
+    cardGeneration.current++;
+    startCardAnswers.forget();
+    answersNow.current = {};
+    setCardAnswers(answersNow.current);
+    setCardPick(null); setCardPickFailures(0); setCardAdding(false); resetCardProgress();
+    attemptedCardPick.current = null; pickingCardServices.current = false;
+  }, [resetCardProgress]);
+  const cardChurch = useRef(settings.organization);
+  const cardDisconnected = useRef(false);
   const setStatus = useCallback((next: ConnectionStatus | null) => {
     if (!fresher(next, newestStatus.current)) return;
     if (next?.revision !== undefined) newestStatus.current = next.revision;
     // Every status passes here (the poll, the scheduler, the launch check, Settings and setup): one that is disconnected
     // forgets every write-up, including one still being prepared (review H, M4; review G, N2).
     if (next?.state === "disconnected") runner.forgetAllWriteups();
+    if (onPhone()) {
+      // A disconnected status forgets the old church once, not on every subsequent poll: More's
+      // share actions are also available without a church and must keep their pending native lock.
+      // A sign-in may switch churches without a separate Disconnect.
+      const nextOrg = next?.state === "connected" ? next.organization : null;
+      if (next?.state === "disconnected") {
+        if (!cardDisconnected.current) forgetStartCards();
+        cardDisconnected.current = true;
+      } else if (nextOrg) {
+        if (cardDisconnected.current || nextOrg !== cardChurch.current) forgetStartCards();
+        cardDisconnected.current = false;
+        cardChurch.current = nextOrg;
+      }
+    }
     setShownStatus(next);
-  }, []);
-  const [settings, setSettings] = useState(loadSettings);
+  }, [forgetStartCards]);
   // Church rules as set, and the church-specific ones kept for other churches (church-in-use.ts).
   const [savedRules, setRules] = useState(loadRules);
   // Rules saved before they were kept per church belong to the church in Settings, where they were set (review S2, M3).
@@ -329,6 +395,9 @@ export function App() {
   // First run (onboarding spec §0.3): decided from facts once launch settles ("auto"), then open at a screen or closed
   // (null). Today, the example band and Settings reopen it at the screen that fits.
   const [setup, setSetup] = useState<FirstRunScreen | null | "auto">("auto");
+  // Setup opened at launch is where Ozzie starts, with no page shown under it: Android's Back leaves from it, as from
+  // Today. Opened over a page (the sidebar, Today, Find, Settings), Back closes it and that page is there again (re-review L5).
+  const [setupAtLaunch, setSetupAtLaunch] = useState(false);
   const [setupMemo] = useState(() => setupMemory());
   // "Download and set up" carries on natively after its screen is left or the window closed (ai_setup.rs), and on
   // "answers" native switches to it unless another choice of AI was made since the press. Its ending is heard here, for
@@ -369,7 +438,7 @@ export function App() {
   // Visitor cards (audit item 20): the page stays mounted once opened, so its cards are kept while Ozzie is open, hidden
   // on other pages; App hears only how many are open, for the question on quitting.
   const [cardsOpened, setCardsOpened] = useState(false);
-  // Each Disconnect the leader chose with cards open ends them (cards-page.tsx `KeptCards`, review P L4).
+  // A successful disconnect or switch ends even a pending review, before any cards count.
   const [cardsDiscarded, setCardsDiscarded] = useState(0);
   const discardCards = () => setCardsDiscarded(n => n + 1);
   const [openCards, setOpenCards] = useState(0);
@@ -583,13 +652,8 @@ export function App() {
     also: offPc || fictional ? [] : also.map(s => ({ serviceTypeId: s.serviceTypeId, planId: s.planId })),
     // Which service's check compares and tells a day's rooms: the page's own choice (services-merge.ts roomsHolders) over
     // every watched service's latest check, the one just read in its place. Always with one service.
-    holdsRooms: (c, at) => {
-      const { also: list, captures } = alsoNow.current, orgNow = current.current.settings.organization, planNow = current.current.settings.planId;
-      const latest = (s: { planId: string; serviceTypeId: string }) => { const x = captures[s.planId]; return x && x.organization === orgNow && x.service_type_id === s.serviceTypeId ? x : null; };
-      const checks = [c.plan_id === planNow ? c : mainNow.current?.plan_id === planNow ? mainNow.current : null, ...list.map(s => s.planId === c.plan_id ? c : latest(s))];
-      const i = checks.indexOf(c);
-      return i < 0 || roomsHolders(checks, current.current.rules, at)[i] === i;
-    } };
+    holdsRooms: (c, at) => holdsDayRooms(c, at, { organization: current.current.settings.organization, planId: current.current.settings.planId,
+      main: mainNow.current, also: alsoNow.current.also, captures: alsoNow.current.captures, rules: current.current.rules }) };
   // A live check is acted on only if it is of the church Ozzie uses now: one that finishes, or is shared, after a switch
   // is dropped by every consumer (review S2, L1).
   const belongs = (c: SundayCapture) => ofChurchInUse(c, current.current.settings.organization, current.current.inUseOrg);
@@ -624,7 +688,11 @@ export function App() {
     onCapture: (c, trigger) => {
       // Responsibilities due soon share this check rather than reading Planning Center again.
       if (belongs(c)) runner.captured(c);
-      if (belongs(c) && c.kind === "live") mainNow.current = c;
+      if (belongs(c) && c.kind === "live") {
+        mainNow.current = c;
+        // A successful phone check supersedes the last manual error, including a scheduled retry.
+        if (onPhone()) { setProblem(""); setRefused(false); }
+      }
       current.current.refreshRecordings();
       void desktopRecorder().idle().then(() => setLedgerVersion(v => v + 1));
       // A scheduled check shows its result unless the person is looking at the fictional example.
@@ -691,6 +759,22 @@ export function App() {
   // Run a due check as soon as a saved connection and a chosen Sunday are known, not at the next timer tick.
   const readiness = proactiveReadiness(settings, offPc ? null : status);
   useEffect(() => { if (readiness === "ready") { void proactive.tick(); void runner.tick(); } }, [readiness]);
+  // A phone: whether it wakes Ozzie for checks while it is closed (closed-checks.ts; mobile-checks-while-closed.md 2.5;
+  // Android since slice 4, an iPhone or iPad since slice 5), asked at each opening, each return to Ozzie and whenever what
+  // it watches changes (Android's native tests the engine first when this phone's web view hasn't been). On while Planning Center's check is set up, connected and not paused; off
+  // when paused, on another system, not set up or signed out; left as it is while that isn't known. Whether Ozzie may
+  // show notices is read again at the same moments: the person may have changed it in the phone's settings. So is, on
+  // Android, whether the phone blocks Ozzie's background data (slice 6: Keeping watch then says checks while closed wait
+  // for Wi-Fi); an iPhone's and a Mac's native would only answer "unknown", so they aren't asked.
+  const wanted = closedWanted({ phone: onPhone(), paused: pcAutomatic.schedule.paused, otherSystem: offPc, readiness, status });
+  const closedView = useClosedChecks();
+  useEffect(() => { if (wanted !== null && visible) void closedChecks.sync(wanted, pcAutomatic.prefs.intervalMinutes); },
+    [wanted, pcAutomatic.prefs.intervalMinutes, visible]);
+  useEffect(() => { if (onPhone() && visible) void closedChecks.refreshNotices(); }, [visible]);
+  useEffect(() => { if (onAndroid() && visible) void closedChecks.refreshData(); }, [visible]);
+  // Both are read again each time Ozzie's window has focus back, as after Data Saver is turned on from Quick Settings with
+  // Ozzie still on screen (slice 6 review round 1, L3); nothing on the Mac.
+  useEffect(() => readAgainOnFocus(window), []);
   // The same for a church on another system, as soon as its service and first result are known.
   const systemWatchReady = systemReady(onSystem && sys.connection ? { connection: sys.connection, read: () => systemRead.current() } : null);
   useEffect(() => { if (systemWatchReady) { void systemProactive.tick(); void runner.tick(); } }, [systemWatchReady]);
@@ -723,7 +807,7 @@ export function App() {
     return { captures: caps, parts: caps.map((c, i) => {
       const b = buildSundayBrief(c, rulesNow, at);
       let d: SundayDecision[] = [];
-      try { d = loadDecisions(localStorage, decisionsStorageKey(b.mode, c.organization, c.plan_id)); } catch { /* none kept */ }
+      try { d = loadDecisions(deviceStorage(), decisionsStorageKey(b.mode, c.organization, c.plan_id)); } catch { /* none kept */ }
       return { plan_id: c.plan_id, brief: b, decisions: d, operations: ops[i]?.operations ?? null, roomsWith: ops[i]?.roomsWith ?? null };
     }) };
   };
@@ -751,7 +835,7 @@ export function App() {
   const runnerState = useRef({ readiness, status, rules, decisions: [] as readonly SundayDecision[], modelReady,
     prefs: automatic.prefs, zone: macZone(), procedures, loop, workspace: "this-mac", capture, fictional, configured: false, sunday: null as string | null });
   /** The leader's decisions about a job's check's service, as its page applies them (a live check and a saved copy share them). */
-  const decisionsOf = (c: JobCheck): SundayDecision[] => { try { return loadDecisions(localStorage, decisionsStorageKey("live", c.organization, c.plan_id)); } catch { return []; } };
+  const decisionsOf = (c: JobCheck): SundayDecision[] => { try { return loadDecisions(deviceStorage(), decisionsStorageKey("live", c.organization, c.plan_id)); } catch { return []; } };
   const runnerHooks: RunnerHooks = useMemo(() => ({
     context: () => {
       const s = runnerState.current;
@@ -776,7 +860,7 @@ export function App() {
         modelReady: s.modelReady,
         // The leader's decisions about that check's Sunday, as the Sunday page applies them, so Keep Sunday covered counts
         // what the page shows (review item 2). A live check and a saved copy of the same Sunday share them.
-        decisionsFor: c => { try { return loadDecisions(localStorage, decisionsStorageKey("live", c.organization, c.plan_id)); } catch { return []; } },
+        decisionsFor: c => { try { return loadDecisions(deviceStorage(), decisionsStorageKey("live", c.organization, c.plan_id)); } catch { return []; } },
         // The other services watched, as the Services page shows them (read in the same round as the run's check), each with
         // its own rooms and group meetings beside the run's check of the first service, which may leave its day's rooms to one.
         alsoServices: main => {
@@ -836,7 +920,7 @@ export function App() {
   // The native timer wakes the page (even with the window closed), reports Mac sleep, Pause everything
   // from the menu bar, and the window coming back (a briefing that was announced opens Today).
   useEffect(() => {
-    const openToday = () => { if (runner.view().open_today && onScreen.visible()) { setPage("today"); runner.clearOpenToday(); } };
+    const openToday = () => { if (runner.view().open_today && thisPageOnScreen().screen.visible()) { setPage("today"); runner.clearOpenToday(); } };
     const stop = background.on({
       tick: () => { void runner.tick(); void proactive.tick(); void systemProactive.tick(); },
       wake: (slept, at) => runner.wake(slept, at),
@@ -851,61 +935,67 @@ export function App() {
   // Fill only empty fields; never overwrite what the person entered.
   // Automatic checks start after this settles, so they never race the developer autopilot.
   useEffect(() => {
-    let begun = false;
-    const begin = () => { if (begun) return; begun = true; proactive.start(hooks); systemProactive.start(systemHooks); runner.start(runnerHooks); started.resolve(); };
-    let checkedOnce = false;
-    const launchCheckDone = (stuck: boolean) => { if (checkedOnce) return; checkedOnce = true; if (stuck) setLaunchStuck(true); setLaunchChecked(true); };
-    // A native launch command that never answers never leaves the page stuck (review L6): after LAUNCH_WAIT_MS launch
-    // decides anyway (a brand-new Mac gets the first screen; a set-up church keeps its saved check) and checks start.
-    const waited = setTimeout(() => { setLaunched(true); setStatusRead(true); launchCheckDone(true); begin(); }, LAUNCH_WAIT_MS);
-    void background.info().then(info => {
-      debugRunner.fast = info.fastSchedule;
-      if (info.probe) background.on(startProbe(line => { void invoke("dev_log", { line }).catch(() => undefined); }));
-    });
-    sundaySource.devDefaults().then(d => {
-      const merged = (s: typeof settings) => ({
-        clientId: s.clientId || d.clientId, organization: s.organization || d.organization,
-        serviceTypeId: s.serviceTypeId || d.serviceTypeId, planId: s.planId || d.planId,
+    let waited: ReturnType<typeof setTimeout> | undefined;
+    // On an iPhone or iPad, iOS can start Ozzie in the background for a check while it is closed: none of this (the
+    // saved sign-in's check, which renews it, and the automatic checks) starts until Ozzie is on screen
+    // (on-screen-first.ts; review round 1, N1). A Mac and Android start at once, as before.
+    const stopWaiting = onScreenFirst(() => {
+      let begun = false;
+      const begin = () => { if (begun) return; begun = true; proactive.start(hooks); systemProactive.start(systemHooks); runner.start(runnerHooks); started.resolve(); };
+      let checkedOnce = false;
+      const launchCheckDone = (stuck: boolean) => { if (checkedOnce) return; checkedOnce = true; if (stuck) setLaunchStuck(true); setLaunchChecked(true); };
+      // A native launch command that never answers never leaves the page stuck (review L6): after LAUNCH_WAIT_MS launch
+      // decides anyway (a brand-new Mac gets the first screen; a set-up church keeps its saved check) and checks start.
+      waited = setTimeout(() => { setLaunched(true); setStatusRead(true); launchCheckDone(true); begin(); }, LAUNCH_WAIT_MS);
+      void background.info().then(info => {
+        debugRunner.fast = info.fastSchedule;
+        if (info.probe) background.on(startProbe(line => { void invoke("dev_log", { line }).catch(() => undefined); }));
       });
-      setSettings(merged);
-      // Release builds report nothing here, so anything reported means a debug build.
-      const isDebug = Boolean(d.clientId || d.organization || d.serviceTypeId || d.planId || d.autopilot || d.autopilotOperations);
-      const chosenLoop = devLoop.get(isDebug);
-      if (isDebug) { setDebug(true); setLoop(chosenLoop); enableDebugLines(); debugRunner.lines = true; }
-      if (d.autopilot) {
-        // The developer autopilot starts the checks itself, when it is done.
-        clearTimeout(waited);
-        setSetup(null); launchCheckDone(false);
-        setPage("sunday");
-        void runAutopilot(merged(loadSettings()), devChurchRules(devKidsRules(loadRules(), d.kidsTeams), d.forms), Boolean(d.autopilotOperations), c => { setCapture(c); setFictional(false); refreshRecordings(); },
-          { recorder, loop: chosenLoop }, Boolean(d.autopilotOneClick), { checkIns: Boolean(d.autopilotCheckIns), registrations: Boolean(d.autopilotRegistrations) })
-          .then(() => model.status().then(s => setModelReady(s.configured)).catch(() => undefined))
-          .finally(() => {
-            begin();
-            // Then a responsibility from a typed request, confirmed, run once, and a limit probe.
-            void responsibilityAutopilot(runner, () => runnerState.current.zone, () => runnerState.current.sunday, debugRunner.fast);
-          });
-      } else {
-        // The saved sign-in is checked once on launch, so automatic checks (and "check when Ozzie opens") can run.
-        // Native code checks the church Ozzie last used whatever Settings name (a switch carried out just before a quit
-        // included), and Settings then follow it (review S3, M1 and L1).
-        void connection.status().then(async held => ({ held,
-          // A church on another system: its saved Planning Center sign-in (if one survived a switch) isn't renewed or used.
-          verified: onSystemNow.current ? null : await verifySavedOnLaunch(merged(loadSettings()), held) }))
-          .then(({ held, verified }) => {
-            // What the check found, or what native already held when there was nothing to check: applied before the
-            // launch check counts as done, so nothing says "not connected" in between (0.3.0 live click-through).
-            const known = verified ?? held;
-            if (known) {
-              setStatus(known);
-              // The scheduler reads this ref on its first tick, before React re-renders (its context hides it on another system).
-              current.current = { ...current.current, status: onSystemNow.current ? null : known };
-            }
-            launchCheckDone(false);
-          }).catch(() => undefined).finally(() => { launchCheckDone(false); clearTimeout(waited); begin(); });
-      }
-    }).catch(() => { launchCheckDone(false); clearTimeout(waited); begin(); }).finally(() => setLaunched(true));
-    return () => clearTimeout(waited);
+      sundaySource.devDefaults().then(d => {
+        const merged = (s: typeof settings) => ({
+          clientId: s.clientId || d.clientId, organization: s.organization || d.organization,
+          serviceTypeId: s.serviceTypeId || d.serviceTypeId, planId: s.planId || d.planId,
+        });
+        setSettings(merged);
+        // Release builds report nothing here, so anything reported means a debug build.
+        const isDebug = Boolean(d.clientId || d.organization || d.serviceTypeId || d.planId || d.autopilot || d.autopilotOperations);
+        const chosenLoop = devLoop.get(isDebug);
+        if (isDebug) { setDebug(true); setLoop(chosenLoop); enableDebugLines(); debugRunner.lines = true; }
+        if (d.autopilot) {
+          // The developer autopilot starts the checks itself, when it is done.
+          clearTimeout(waited);
+          setSetup(null); launchCheckDone(false);
+          setPage("sunday");
+          void runAutopilot(merged(loadSettings()), devChurchRules(devKidsRules(loadRules(), d.kidsTeams), d.forms), Boolean(d.autopilotOperations), c => { setCapture(c); setFictional(false); refreshRecordings(); },
+            { recorder, loop: chosenLoop }, Boolean(d.autopilotOneClick), { checkIns: Boolean(d.autopilotCheckIns), registrations: Boolean(d.autopilotRegistrations) })
+            .then(() => model.status().then(s => setModelReady(s.configured)).catch(() => undefined))
+            .finally(() => {
+              begin();
+              // Then a responsibility from a typed request, confirmed, run once, and a limit probe.
+              void responsibilityAutopilot(runner, () => runnerState.current.zone, () => runnerState.current.sunday, debugRunner.fast);
+            });
+        } else {
+          // The saved sign-in is checked once on launch, so automatic checks (and "check when Ozzie opens") can run.
+          // Native code checks the church Ozzie last used whatever Settings name (a switch carried out just before a quit
+          // included), and Settings then follow it (review S3, M1 and L1).
+          void connection.status().then(async held => ({ held,
+            // A church on another system: its saved Planning Center sign-in (if one survived a switch) isn't renewed or used.
+            verified: onSystemNow.current ? null : await verifySavedOnLaunch(merged(loadSettings()), held) }))
+            .then(({ held, verified }) => {
+              // What the check found, or what native already held when there was nothing to check: applied before the
+              // launch check counts as done, so nothing says "not connected" in between (0.3.0 live click-through).
+              const known = verified ?? held;
+              if (known) {
+                setStatus(known);
+                // The scheduler reads this ref on its first tick, before React re-renders (its context hides it on another system).
+                current.current = { ...current.current, status: onSystemNow.current ? null : known };
+              }
+              launchCheckDone(false);
+            }).catch(() => undefined).finally(() => { launchCheckDone(false); clearTimeout(waited); begin(); });
+        }
+      }).catch(() => { launchCheckDone(false); clearTimeout(waited); begin(); }).finally(() => setLaunched(true));
+    }, thisPageOnScreen());
+    return () => { stopWaiting(); clearTimeout(waited); };
   }, []);
   useEffect(() => saveRules(savedRules), [savedRules]);
 
@@ -950,7 +1040,7 @@ export function App() {
   // gone out of date is read again (stale-refresh.ts). Paused checks stay paused.
   const lastRefresh = useRef(0);
   const refreshInput = { visible, fictional, ready: readiness === "ready", staleLive: Boolean(brief?.stale && capture?.kind === "live"),
-    paused: automatic.schedule.paused, running: automatic.running };
+    paused: automatic.schedule.paused, running: automatic.running, phone: onPhone() };
   const mayRefresh = shouldRefreshStale({ ...refreshInput, nowMs: Date.parse(now), lastAttemptMs: lastRefresh.current });
   useEffect(() => {
     if (!mayRefresh) return;
@@ -962,7 +1052,7 @@ export function App() {
   // The same for a church on another system: its live check gone out of date, read again (never a saved copy shown on request).
   const lastSystemRefresh = useRef(0);
   const maySystemRefresh = shouldRefreshStale({ visible, fictional, ready: systemWatchReady, staleLive: Boolean(onSystem && sys.built?.brief.stale && !sys.saved),
-    paused: systemAutomatic.schedule.paused, running: systemAutomatic.running, nowMs: Date.parse(now), lastAttemptMs: lastSystemRefresh.current });
+    paused: systemAutomatic.schedule.paused, running: systemAutomatic.running, phone: onPhone(), nowMs: Date.parse(now), lastAttemptMs: lastSystemRefresh.current });
   useEffect(() => {
     if (!maySystemRefresh) return;
     lastSystemRefresh.current = Date.now();
@@ -992,6 +1082,40 @@ export function App() {
   const liveAlso = alsoParts.filter(p => p.brief.mode === "live");
   const liveAlsoChecks = liveAlso.map(p => `${p.brief.plan.id}@${p.brief.completed_at}`).join(" ");
   useEffect(() => { for (const p of liveAlso) setAskedMarks(askedStore.settle(p.brief)); }, [liveAlsoChecks, askedStore]);
+  // "Skip it" on a phone (owner decision 2026-12-09, issue 76; phone-skips.ts): a finding skipped there leaves Today's Needs
+  // you and Worth a look for its Skipped line until anything about it changes. Kept on this phone by ids, a date and a print
+  // of its facts, per church and plan; the example church's for the visit only, never written. A Mac keeps none and reads
+  // none. Today is handed only keys and Undo (phone-today.tsx), the sheet only whether its finding is skipped.
+  const phoneNow = onPhone();
+  const skipZone = useRef<string | null>(null);
+  skipZone.current = brief?.time_zone ?? null;
+  const skipDay = () => localDate(new Date().toISOString(), skipZone.current ?? macZone());
+  const [skipsKept] = useState(() => skipMemory(browserStore, skipDay));
+  const [skipsVisit, setSkipsVisit] = useState(() => skipMemory(memoryOnly(), skipDay, true));
+  // Leaving the example forgets what was skipped in it: the next visit starts with nothing skipped.
+  useEffect(() => { if (!fictional) setSkipsVisit(skipMemory(memoryOnly(), skipDay, true)); }, [fictional]);
+  const skipStore = fictional ? skipsVisit : skipsKept;
+  const [skips, setSkips] = useState<readonly Skip[]>(() => phoneNow ? skipsKept.all() : []);
+  useEffect(() => { if (phoneNow) setSkips(skipStore.all()); }, [skipStore]);
+  // The church a skip is kept for: the one whose check is on screen (a saved copy of its check is the same church), its
+  // example church apart; on another system, the church as its own decisions are kept (system-church.ts decisionsKey).
+  const skipOrg = onSystem ? (fictional ? `example:${onSystem}` : sys.decisionsKey?.organization ?? null) : capture?.organization ?? null;
+  const mainSkipChurch = brief && skipOrg ? skipChurch(brief.mode, skipOrg) : null;
+  const partSkipChurch = (p: { brief: SundayBrief; capture: SundayCapture }) => skipChurch(p.brief.mode, p.capture.organization);
+  // After each live check, a plan's skips that no longer hold are forgotten for good, so one never hides again when the
+  // facts change back; each other service's after its own. One the check shows changed goes after a current check with no
+  // read failed; one it doesn't show only after a check that read everything and is current (phone-skips.ts `settle`).
+  useEffect(() => { if (phoneNow && liveBrief && mainSkipChurch) setSkips(skipStore.settle(mainSkipChurch, liveBrief)); },
+    [liveBrief?.plan.id, liveBrief?.completed_at, mainSkipChurch, skipStore]);
+  useEffect(() => { if (phoneNow) for (const p of liveAlso) setSkips(skipStore.settle(partSkipChurch(p), p.brief)); }, [liveAlsoChecks, skipStore]);
+  /** The keys of Today's findings skipped now: the first service's, and each other service's by its part key. */
+  const skippedNow = useMemo(() => {
+    const keys = new Set<string>();
+    if (!phoneNow) return keys;
+    if (brief && mainSkipChurch) for (const k of skippedKeys(skips, mainSkipChurch, brief)) keys.add(k);
+    for (const p of alsoParts) for (const k of skippedKeys(skips, partSkipChurch(p), p.brief)) keys.add(partKey(p.capture.plan_id, k));
+    return keys;
+  }, [phoneNow, skips, brief, mainSkipChurch, alsoParts]);
   // The roles and teams of the check on screen, by their ids, for Church rules, Church lists and the kids question: for a
   // church on another system, its own check's roles (their names local only, as Planning Center's are). With several
   // services watched, every service's teams too (each service type has teams of its own), so a kids team of any watched
@@ -1057,10 +1181,10 @@ export function App() {
   const [systemWaiting, setSystemWaiting] = useState<string | null>(null);
   /** What Today says of the day Ozzie can't tell which B1 plan is this service's (system-setup.ts `unclearAt`, `unclearLine`); null while it simply waits. */
   const [systemUnclear, setSystemUnclear] = useState<string | null>(null);
-  const forgetMovedLine = () => { setMovedLine(null); try { localStorage.removeItem(MOVED_ON); } catch { /* per-device convenience only */ } };
+  const forgetMovedLine = () => { setMovedLine(null); try { deviceStorage()?.removeItem(MOVED_ON); } catch { /* per-device convenience only */ } };
   const [movedLine, setMovedLine] = useState<{ line: string; at: number } | null>(() => {
     try {
-      const v = JSON.parse(localStorage.getItem(MOVED_ON) ?? "null") as { line?: unknown; at?: unknown } | null;
+      const v = JSON.parse(deviceStorage()?.getItem(MOVED_ON) ?? "null") as { line?: unknown; at?: unknown } | null;
       return v && typeof v.line === "string" && v.line.length <= 200 && typeof v.at === "number" && Date.now() - v.at < 86_400_000 ? { line: v.line, at: v.at } : null;
     } catch { return null; }
   });
@@ -1080,7 +1204,7 @@ export function App() {
         watchedDay.set(r.plan.id, r.plan.sort_date, r.plan.times, zone, watched.serviceName);
         setSettings(s => s.planId === watched.planId && s.serviceTypeId === watched.serviceTypeId ? { ...s, planId: r.plan.id } : s);
         const moved = { line: r.line, at: Date.now() };
-        try { localStorage.setItem(MOVED_ON, JSON.stringify(moved)); } catch { /* per-device convenience only */ }
+        try { deviceStorage()?.setItem(MOVED_ON, JSON.stringify(moved)); } catch { /* per-device convenience only */ }
         setWaitingLine(null); setMovedLine(moved); setWatchVersion(v => v + 1);
         // Read the new plan as soon as Settings hold it (the checks read Settings as App renders).
         setTimeout(() => { void proactive.checkNow("automatic").then(c => { if (belongs(c)) { setCapture(c); setNow(new Date().toISOString()); } }).catch(() => undefined); }, 1000);
@@ -1104,7 +1228,7 @@ export function App() {
           setAlso(list => movedOn(list, s.serviceTypeId, s.planId, { id: r.plan.id, sort_date: r.plan.sort_date, times: r.plan.times }, zone));
           setAlsoWaiting(w => Object.fromEntries(Object.entries(w).filter(([k]) => k !== s.serviceTypeId)));
           const moved = { line: r.line, at: Date.now() };
-          try { localStorage.setItem(MOVED_ON, JSON.stringify(moved)); } catch { /* per-device convenience only */ }
+          try { deviceStorage()?.setItem(MOVED_ON, JSON.stringify(moved)); } catch { /* per-device convenience only */ }
           setMovedLine(moved);
           // Read the new plan with the others as soon as the list holds it.
           setTimeout(() => { void proactive.checkNow("automatic").then(c => { if (belongs(c)) { setCapture(c); setNow(new Date().toISOString()); } }).catch(() => undefined); }, 1000);
@@ -1116,10 +1240,52 @@ export function App() {
   // when exactly one service has an upcoming plan; with several, Today's card asks; with none, it waits (review H2).
   const [serviceLook, setServiceLook] = useState<"several" | "waiting" | null>(null);
   const serviceLookAt = useRef(0);
+  // Getting started on a phone (owner decisions 2026-12-09, issue 76; phone-start.tsx): once connected, Today reads the
+  // service whose next plan is soonest, without asking first, its answer filling in there. Never on a Mac, nor in the test
+  // copy, which has no Planning Center sign-in. While it finds or reads, the look below waits; on a phone the look starts
+  // it again, an hour after the last, so the soonest is read then too (review of bfa50888, M2). With nothing planned it
+  // waits; only when native couldn't read every service does Today ask.
+  const phoneStart = onPhone() && !buildVariant.testCopy;
+  // Reuse the first list from either the phone's own soonest-service read or its manual service picker.
+  // This wrapper does not make another call; it retains the answer to the existing picker for this church only.
+  const cardOnboarding = useMemo(() => ({
+    ...onboarding,
+    async pickService() {
+      const generation = cardGeneration.current;
+      const forOrg = current.current.settings.organization;
+      const readAt = new Date().toISOString();
+      const pick = await onboarding.pickService();
+      if (appAlive.current && generation === cardGeneration.current && forOrg === current.current.settings.organization
+        && !answersNow.current.services) {
+        attemptedCardPick.current = null;
+        setCardPickFailures(0);
+        setCardPick({ org: forOrg, readAt, pick });
+      }
+      return pick;
+    },
+  }), []);
+  const phoneRead = usePhoneFirstRead({ settings, onSettings: setSettings, bridge: phoneStart ? cardOnboarding : onboarding,
+    latestCapture: phoneStart && connected && !fictional ? capture : null,
+    onWatching: (plan, zone, service) => { watchedDay.set(plan.id, plan.sort_date, plan.times, zone, service); setWatchVersion(v => v + 1); setServiceLook(null); },
+    onUndecided: kind => { serviceLookAt.current = Date.now(); setServiceLook(kind); }, kept: phoneKept });
+  /**
+   * Today's first answer on a phone: found and read (or `known`, the plan just chosen); the look then waits its hour.
+   * `by`: who started it, as What happened says it (phone-start.tsx `FirstReadBy`): a person unless said; Ozzie's own
+   * check, as the Mac's look's is, when opened again during its first read ("ozzie") or for the look itself ("look"),
+   * which says nothing when Planning Center can't be asked or read, as on a Mac (review round 2, M1 and L2).
+   */
+  const readFirst = (known?: KnownPlan, by: FirstReadBy = "person") => { serviceLookAt.current = Date.now(); phoneRead.start(firstRead, known, by); };
+  // Today's first answer and "Not your church?" by the church's name last while Today is on screen.
+  useEffect(() => { if (page !== "today") phoneRead.end(); }, [page]);
+  // "Not your church?" (plan T): the "Disconnect {church}?" sheet first run shows on a Mac, from Today.
+  const [notYours, setNotYours] = useState(false);
+  const [notYoursWorking, setNotYoursWorking] = useState(false);
   useEffect(() => {
-    if (!connected || configured || fictional || !launched || (setup !== "auto" && setup !== null)) return;
+    if (!connected || configured || fictional || !launched || (setup !== "auto" && setup !== null) || phoneRead.holds) return;
     if (Date.now() - serviceLookAt.current < WAIT_AGAIN_MS) return;
     serviceLookAt.current = Date.now();
+    // A phone reads the soonest service, never asking first (getting started 4): as its first answer does, on Today.
+    if (phoneStart) { readFirst(undefined, "look"); return; }
     void onboarding.pickService().then(pick => {
       const d = decideService(pick);
       if (d.kind === "one") {
@@ -1129,7 +1295,7 @@ export function App() {
         setTimeout(() => { void proactive.checkNow("automatic").then(c => { if (belongs(c)) { setCapture(c); setNow(new Date().toISOString()); } }).catch(() => undefined); }, 1000);
       } else setServiceLook(d.kind === "several" ? "several" : "waiting");
     }, () => undefined);
-  }, [connected, configured, fictional, launched, setup, now.slice(0, 16)]);
+  }, [connected, configured, fictional, launched, setup, now.slice(0, 16), phoneRead.holds]);
   // First run's result: the check on screen when it is of the plan just read, in the counts Today and the service's page use.
   // With other services watched (signing in again), it says what they hold too, in the one count (open).
   const firstOthers = !offPc && !fictional ? also.map(s => {
@@ -1155,7 +1321,8 @@ export function App() {
     .map(([id, roles]) => ({ id, name: [...new Set(roles)].join(" and ") || null })), [positions]);
   const markedKids = kidsTeams(rules).map(t => t.team_id);
   const momentsNow = moments.get();
-  const kidsToAsk = !fictional && ofWatched ? kidsTeamToAsk(teamsSeen, markedKids, momentsNow) : null;
+  const suggestedKids = kidsTeamsToSuggest(teamsSeen, markedKids, momentsNow);
+  const kidsToAsk = !phoneStart && !fictional && ofWatched ? kidsTeamToAsk(teamsSeen, markedKids, momentsNow) : null;
   // What else Ozzie can check with more of Planning Center (decision 24): after a check of the church's own service, while
   // the connection reads Services only (or holds the access with its reads off), until hidden. Native's switch is read
   // here for the church in use, and goes on here once a sign-in that asked for the access is granted (operations-reads.ts).
@@ -1217,8 +1384,10 @@ export function App() {
   const pcFinishFacts = {
     start: { asked: startAsked, on: startOn },
     // Nothing planned in any service yet: Ozzie waits and looks every hour; it doesn't ask to choose (review H2).
-    service: { deferred: connected && !configured && serviceLook !== "waiting", watching: configured },
-    kids: ofWatched ? kidsFacts(teamsSeen, markedKids, momentsNow) : { looking: false, answered: false },
+    // `asks`: Ozzie couldn't read every service, so even a phone asks which (its item's words say so: finish-list.tsx).
+    service: { deferred: connected && !configured && serviceLook !== "waiting" && !phoneRead.holds, watching: configured, asks: serviceLook === "several" },
+    // On a phone the cards under the answer own this offer, even when the person puts that card off.
+    kids: ofWatched && !(phoneStart && (cardAnswers.kids || suggestedKids.length)) ? kidsFacts(teamsSeen, markedKids, momentsNow) : { looking: false, answered: false },
     // "No AI for now" is an answer; only "Decide later" (or leaving the screen) keeps the item (review M1).
     ai: { left: aiStillOpen(setupMemo.get(), modelStatus, recordings.length > 0), chosen: modelStatus !== null && modelStatus.route !== "none" },
     plan: { waiting: Boolean(waitingLine) || (connected && !configured && serviceLook === "waiting"), found: false,
@@ -1424,9 +1593,17 @@ export function App() {
     const after = alsoNow.current.captures[plan]?.completed_at;
     return ok && Boolean(after) && after !== before;
   };
+  // A brand-new Mac (no church saved) shows the first screen at once: no page is drawn while that is being decided. So
+  // does a Mac still choosing after "Use a different system" (polish 2026-11-21).
+  const deciding = setup === "auto" && (!org || sys.state.choosing === true) && !fictional;
+  const showSetup = setup !== "auto" && setup !== null;
+  const showingPage = !showSetup && !aiChoosing && !checking && !deciding;
+  // The church's own changes never stand among the example's made-up people; they are kept, and back when it is left.
+  const showChanges = !offPc && !fictional;
   const changes = useChanges({ organization: offPc ? "" : org, connected: connected && !offPc, disconnected: status?.state === "disconnected", kidsTeamIds,
-    afterWrite, checked: checkedPlans, showingHistory: page === "activity", disconnectTries });
-  const changesOn = !offPc && changes.on;
+    selected: showingPage && page === "sunday" && showChanges ? [settings, ...also].map(s => `${s.serviceTypeId}:${s.planId}`).join(",") : "",
+    afterWrite, checked: checkedPlans, showingHistory: page === "activity", disconnectTries, phone: onPhone(), onScreen: visible });
+  const changesOn = showChanges && changes.on;
   // Every "reads only / changes only when you confirm" line follows one rule: the on form only while Planning Center is
   // connected and the switch is on; otherwise the off form, whose words hold with the switch on but not connected.
   const changesShownOn = connected && changesOn;
@@ -1457,9 +1634,23 @@ export function App() {
     void sundaySource.loadRecording(org, saved.path_id)
       .then(c => { if (!current.current.fictional) setCapture(held => held ?? c); }).catch(() => undefined);
   }, [checkingSaved, recordingsKnown, recordings, heldCapture]);
-  // A brand-new Mac (no church saved) shows the first screen at once: no page is drawn while that is being decided. So
-  // does a Mac still choosing after "Use a different system" (polish 2026-11-21).
-  const deciding = setup === "auto" && (!org || sys.state.choosing === true) && !fictional;
+  // A Sunday's decisions are kept for the last 12 Sundays (owner decision 2026-12-05, issue 84; decisions-kept.ts): older
+  // plans' are deleted once this church's saved checks are known at start, and whenever a decision is saved. Never those
+  // of a plan still watched, or of a check on screen or shown at start (a saved check of an older Sunday), whatever its date.
+  const decisionsKept = (): Set<string> => {
+    const o = settings.organization;
+    const plans = [settings.planId, ...alsoKept.map(s => s.planId), ...Object.keys(alsoCaptures), latest?.plan_id, recordings[0]?.plan_id,
+      heldCapture?.organization === o ? heldCapture.plan_id : undefined];
+    return new Set(plans.flatMap(p => p ? [decisionsStorageKey("live", o, p)] : []));
+  };
+  // By the church's own date when its zone is known (the check on screen); until then, never early (decisions-kept.ts).
+  const pruneDecisions = () => { pruneOldDecisions(new Date().toISOString(), decisionsKept(), churchZone); };
+  const decisionsPruned = useRef(false);
+  useEffect(() => {
+    if (decisionsPruned.current || !recordingsKnown) return;
+    decisionsPruned.current = true;
+    pruneDecisions();
+  }, [recordingsKnown]);
   // A result counts as seen once a check of the watched plan is on screen, even before its saved copy is listed.
   const facts = { status, watching: Boolean(org && configured), resultSeen: recordings.length > 0 || Boolean(ofWatched), memory: setupMemo.get() };
   // A church on another system opens at its own first unmet fact: connect, then the service and a first result.
@@ -1471,7 +1662,12 @@ export function App() {
   const setupFor = (): FirstRunScreen | null => onSystem ? systemSetup : onGenesis ? genesisSetup
     : sys.state.main === null && sys.state.choosing && !isConnected(status) ? "first" : firstRunScreen(facts);
   useEffect(() => {
-    if (setup === "auto" && launched && launchChecked && statusRead && recordingsKnown) setSetup(setupFor());
+    if (setup === "auto" && launched && launchChecked && statusRead && recordingsKnown) {
+      const at = setupFor();
+      // A phone connected before its first answer (closed while it read): Today reads it, its answer filling in there.
+      if (phoneStart && at === "service") { setSetup(null); setSetupAtLaunch(false); readFirst(undefined, "ozzie"); return; }
+      setSetup(at); setSetupAtLaunch(at !== null);
+    }
   }, [setup, launched, launchChecked, statusRead, recordingsKnown]);
   // A Mac already set up with Planning Center keeps it as its system: "What does your church use?" is only for a new Mac.
   // Once, at launch: a choice made later ("Use a different system") is never undone by it (review L4).
@@ -1526,7 +1722,7 @@ export function App() {
         // The person's choice of an untyped series beside typed plans goes on with it, to an untyped plan only.
         sysNow.current.setState({ ...churchSystem.get(), connection: watchingPlan(still, first, still.untyped_series === true && !first.kind) });
         const moved = { line: `Moved on to ${choiceLine(first)} because ${longDate(c.service_day)} has passed.`, at: Date.now() };
-        try { localStorage.setItem(MOVED_ON, JSON.stringify(moved)); } catch { /* per-device convenience only */ }
+        try { deviceStorage()?.setItem(MOVED_ON, JSON.stringify(moved)); } catch { /* per-device convenience only */ }
         setMovedLine(moved);
       }
     } else { setSystemWaiting(null); setSystemUnclear(null); }
@@ -1538,12 +1734,12 @@ export function App() {
     if (!r.capture) throw new SystemReadFailure(next.system, r.outcome, next.church_id);
     return r.capture;
   };
-  const showSetup = setup !== "auto" && setup !== null;
   // Setup is unfinished while a required fact is unmet (once launch has decided): the sidebar's first entry leads back.
   const setupAt = setup === "auto" || fictional || addingAccess || reconnecting ? null : setupFor();
   // The sidebar's entry and the screen agree: it shows while setup is on screen (step 3's result included), and while a
   // required fact is unmet (0.3.0 live click-through).
-  const setupEntry = showSetup || setupAt !== null;
+  // Not on a phone while its first answer is being found or read on Today: that is the step (review of bfa50888, M1).
+  const setupEntry = (showSetup || setupAt !== null) && !(phoneStart && phoneRead.holds && !showSetup);
   // A first result has been seen (a saved check of this church, or one on screen): AI and Ask come into view.
   const resultSeen = onSystem ? Boolean(sys.connection?.result_seen) || Boolean(sys.built)
     : onGenesis ? Boolean(sys.state.genesis?.result_seen) || Boolean(genesis.capture) : recordings.length > 0 || Boolean(ofWatched);
@@ -1559,7 +1755,18 @@ export function App() {
   const setUpBefore = setupMemo.get().resultSeen || recordings.length > 0 || Boolean(org) || sys.savedChecks.length > 0
     || Boolean(sys.state.genesis?.result_seen) || Boolean(sys.state.connection);
   /** Opens first run where it fits now: the browser step from Today, the first unmet fact elsewhere (the service once connected). */
-  const openSetup = (at?: FirstRunScreen) => { setSetupKey(k => k + 1); setSetup(at ?? setupFor() ?? (onGenesis ? "first" : "service")); };
+  const openSetup = (at?: FirstRunScreen) => {
+    const to = at ?? setupFor() ?? (onGenesis ? "first" : "service");
+    // A phone's service step is Today's first answer (getting started 8; review of bfa50888, M1): found and read there,
+    // with no result screen. The step itself opens only to choose, when Ozzie couldn't read every service and so asks.
+    if (phoneStart && to === "service" && !offPc && !(serviceLook === "several" && !configured)) { setSetup(null); setSetupAtLaunch(false); setPage("today"); readFirst(); return; }
+    setSetupKey(k => k + 1); setSetupAtLaunch(false); setSetup(to);
+  };
+  /** Choosing a service on purpose (Check my setup): the step itself; on a phone, its chooser, the read on Today. */
+  const chooseService = () => { if (!phoneStart) { openSetup("service"); return; } setSetupKey(k => k + 1); setSetupAtLaunch(false); setSetup("service"); };
+  // Once setup has closed, it was where Ozzie started no longer: however it opens again (openSetup, a switch of system,
+  // leaving the example), it opens over a page, and Back closes it (re-review of c7784386).
+  useEffect(() => { if (setup === null) setSetupAtLaunch(false); }, [setup]);
   // The saved checks of the church on another system, deleted from this Mac (Settings' Delete saved checks, a disconnect).
   const forgetSystemChecks = (): Promise<boolean> => {
     const c = churchSystem.get().connection;
@@ -1572,7 +1779,8 @@ export function App() {
     // The old system is let go first; if that fails, nothing switches and Settings says so (review M1).
     if (c) {
       const word = await churchSystems.forget(c.system, c.church_id);
-      if (word !== "forgotten") return `This Mac didn't let Ozzie remove the ${systemWords(c.system).name} key just now, so nothing was switched. Unlock this Mac (type your Mac password if it asks), then try again.`;
+      if (word !== "forgotten") return onDevice(`This Mac didn't let Ozzie remove the ${systemWords(c.system).name} key just now, so nothing was switched. Unlock this Mac (type your Mac password if it asks), then try again.`,
+        `${ThisDevice()} didn't let Ozzie remove the ${systemWords(c.system).name} key just now, so nothing was switched. ${PHONE_STORE_AGAIN}`);
       // Its saved checks hold volunteers' names: they go with it, or are kept to delete again (church-system.ts).
       void deleteChecksOrLater(c);
       // "Switching forgets <church>": its name goes from what jobs keep on this Mac too (runner.forgetChurch).
@@ -1587,7 +1795,7 @@ export function App() {
     // Nothing of the church's last check is shared on after a switch: other AI apps, Siri and Shortcuts, and jobs' write-ups.
     sharing.forget(); shortcuts.forget(); runner.forgetAllWriteups();
     // Open visitor cards end, as the question said (final review L1), and so does the last "Moved on to …" line.
-    if (openCards > 0) discardCards();
+    discardCards();
     forgetMovedLine();
     // Nothing is waited for on a system this Mac has let go: the line would point at a Settings section that is gone.
     setSystemWaiting(null); setSystemUnclear(null);
@@ -1598,7 +1806,8 @@ export function App() {
   };
 
   // The first read is the same check as every other (recorded, one at a time), and its result is shown as the check on screen.
-  const firstRead = useCallback(() => started.ready.then(() => proactive.checkNow()).then(c => {
+  // A phone's that Ozzie started itself is recorded as Ozzie's (`source`, App's `readFirst`); a Mac's step never says one.
+  const firstRead = useCallback((source?: "automatic") => started.ready.then(() => proactive.checkNow(source)).then(c => {
     if (belongs(c)) { setCapture(c); setFictional(false); setNow(new Date().toISOString()); }
     return c;
   }), []);
@@ -1614,7 +1823,7 @@ export function App() {
     if (settingsAt) return;
     if (mainRef.current) mainRef.current.scrollTop = 0;
     if (typeof window !== "undefined" && typeof window.scrollTo === "function") window.scrollTo(0, 0);
-  }, [page, showSetup, focusProcedure, aiChoosing, aiOpened]);
+  }, [page, showSetup, focusProcedure, aiChoosing, aiOpened, checking, onPhone() && fictional]);
   const leaveSetup = (then: Page) => { setSetup(null); setPage(then); setStartAsked(startMemory.asked()); };
   // Whether Ozzie starts with this Mac, read when setup is closed (the debug probe never asks).
   useEffect(() => {
@@ -1646,8 +1855,8 @@ export function App() {
   // or an add made through Ozzie that fills it (ask-panel.tsx settledRoles, change-card.tsx filledByAdds). Display only.
   const chipSettled = useMemo(() => brief ? settledRoles(merged?.brief ?? brief, merged?.decisions ?? decisions,
     // Adds on any watched service's plan, each other service's under its own keys (mergeParts): review of 0.5.10.
-    [...filledByAdds(brief, changes.results), ...(merged ? others.flatMap(o => filledByAdds(o.brief, changes.results).map(k => partKey(o.plan_id, k))) : [])]) : undefined,
-  [brief, merged, others, decisions, changes.results]);
+    showChanges ? [...filledByAdds(brief, changes.results), ...(merged ? others.flatMap(o => filledByAdds(o.brief, changes.results).map(k => partKey(o.plan_id, k))) : [])] : []) : undefined,
+  [brief, merged, others, decisions, changes.results, showChanges]);
   // With more than one service watched, the questions are chosen from every watched service's findings, the first service's
   // first: once its roles are settled or covered they move on to the next service's (0.5.9 looked at the first service only).
   const chipFindings = merged && others.length ? merged.brief.findings : undefined;
@@ -1657,16 +1866,20 @@ export function App() {
   // A church on another system: its own schedule's state (automatic is already its view).
   const regular: RegularCheck = {
     ready: onSystem ? systemWatchReady : shownReadiness === "ready", paused: automatic.schedule.paused, running: automatic.running || (onSystem ? sys.busy : busy),
-    intervalMinutes: automatic.prefs.intervalMinutes, runOnLaunch: automatic.prefs.runOnLaunch,
+    // A phone has no check on every opening (issue 76: only once the interval has run out), so Today doesn't say one.
+    intervalMinutes: automatic.prefs.intervalMinutes, runOnLaunch: automatic.prefs.runOnLaunch && !onPhone(),
     last: automatic.schedule.last_run ? { at: automatic.schedule.last_run.finished_at, ok: automatic.schedule.last_run.outcome === "ok" } : null,
     next: automatic.schedule.next_run_at,
     missed: automatic.history.filter(e => e.kind === "missed" && e.scheduled_for && Date.parse(now) - Date.parse(e.at) < 86_400_000).map(e => e.scheduled_for!),
+    phone: appleDevice() ?? phoneKind(), retrying: automatic.schedule.failures > 0,
+    // A phone with checks while Ozzie is closed on (closed-checks.ts): Today says so.
+    closed: onPhone() && !offPc && closedView.closed === "on",
   };
   // Genesis's own reads, said on Today as the regular check is (review of e9cbd97d, H1): on opening and on the interval.
   const genesisRegular: RegularCheck = {
     ready: Boolean(sys.state.genesis?.zone && sys.state.genesis.result_seen), paused: automatic.schedule.paused, running: genesis.busy,
     intervalMinutes: automatic.prefs.intervalMinutes, runOnLaunch: true,
-    last: genesis.last, next: null, missed: [],
+    last: genesis.last, next: null, missed: [], phone: onPhone(),
   };
   // Names for "What changed" come only from the current real check of the same organization.
   // With other services watched, their people too (Keeping watch lists their changes).
@@ -1743,7 +1956,7 @@ export function App() {
   // the page under it are inert, so Tab, Full Keyboard Access and VoiceOver can't reach controls it hides (accessibility
   // audit S1, WCAG 2.4.11). Escape or its close button closes it. Docked, the page beside it stays in use.
   const askDocked = useAskDocked();
-  const askCovers = askOpen && !askDocked;
+  const askCovers = askOpen && (onPhone() || !askDocked);
   // Escape closes it wherever the keyboard is (a click on the dimmed page leaves it on nothing).
   useEffect(() => {
     if (!askCovers) return;
@@ -1797,7 +2010,128 @@ export function App() {
   const setPrefs = (p: ProactivePrefs) => { proactive.setPrefs(p); systemProactive.setPrefs(p); };
   const systemReadiness: Readiness = systemWatchReady ? "ready" : sys.connection ? "not-configured" : "not-connected";
   // "What does your church use?" comes first on a Mac with no church yet (decision 21).
-  const choosing = sys.state.main === null && !isConnected(status) && setup === "first";
+  // Not on a phone, where Planning Center is the only system it can use (getting started 1): its welcome instead, and the
+  // sentence about the others in Settings.
+  const choosing = sys.state.main === null && !isConnected(status) && setup === "first" && !phoneStart;
+
+  // A real answer of the church and plan in use, not an example, a read in progress, or a failed check.
+  const cardChurchReady = phoneStart && page === "today" && !showSetup && !offPc && !fictional && status?.state === "connected"
+    && status.organization === org && connected && !checkingSaved;
+  // Reuse the brief's standing_gaps classification (the one phoneGap uses). Facts about roles,
+  // such as an untimed role, aren't failed reads. A whole-scope Worth a look is different: even
+  // reads marked ok can be unusable (e.g. future read times), so the check isn't a real answer.
+  // A saved copy retains its original check time, so enforce the live check's freshness window.
+  const currentEnough = (b: SundayBrief) => b.checked_at !== null
+    && Date.parse(b.checked_at) <= Date.parse(now) && Date.parse(now) <= Date.parse(b.checked_at) + LIVE_CHECK_VALID_MS
+    && !b.stale && !b.sources.failed.length && (!b.partial || Boolean(b.standing_gaps))
+    && b.findings.every(f => f.kind !== "worth-a-look" || Boolean(f.role_facts));
+  const cardsReady = cardChurchReady && !phoneRead.holds && !busy && !cardAdding && !pcAutomatic.running && !pcAutomatic.schedule.failures
+    && !problem && Boolean(ofWatched && capture?.organization === org && capture.service_type_id === settings.serviceTypeId && currentEnough(ofWatched))
+    // Secondary service failures don't count against the scheduler. Every watched service must have its own
+    // current, usable check and no outstanding failure before the cards can offer its teams.
+    && also.every(s => !Object.hasOwn(alsoProblems, s.planId)
+      && alsoParts.some(p => p.service.serviceTypeId === s.serviceTypeId && currentEnough(p.brief)));
+  // Native's actions can answer after Today leaves the screen. Remember an answer only for the same
+  // connection and living App; a successful disconnect or switch invalidates outstanding callbacks.
+  const answerGeneration = cardGeneration.current;
+  const sameCardChurch = () => appAlive.current && answerGeneration === cardGeneration.current;
+  // Automatic dispositions and a person's choices must advance both the live sequence and
+  // the saved answers, even if device storage is unavailable.
+  const answerStartCard: StartCards["answer"] = (card, answer) => {
+    if (!sameCardChurch() || answersNow.current[card]) return;
+    startCardAnswers.answer(card, answer);
+    answersNow.current = parseCardAnswers({ ...answersNow.current, [card]: answer });
+    setCardAnswers(answersNow.current);
+  };
+  const cachedPick = cardPick?.org === org ? cardPick : null;
+  // The current check can establish the church clock even when the picker could not.
+  const offerZone = churchZone ?? cachedPick?.pick.time_zone ?? null;
+  const cachedOffer = cachedPick && servicesToOffer({ ...cachedPick.pick, time_zone: offerZone }, settings.serviceTypeId, also, now);
+  const watchedTypes = new Set([settings.serviceTypeId, ...also.map(s => s.serviceTypeId)]);
+  // Check the saved choices, not their read results: the confirmation may show while a
+  // new service is still reading. Invalidate it even while Today is not on screen.
+  useEffect(() => {
+    if (phoneStart) cardProgress.revalidateChoices(watchedTypes, new Set(kidsTeamIds));
+  }, [phoneStart, cardProgress, cardAnswers, settings.serviceTypeId, also, kidsTeamIds]);
+  // An unanswered offer can stay on this phone across many checks. Once any eligible plan's day
+  // passes, refresh the list (even if others still apply), rather than treating its old next plan
+  // as the absence of a new one. Likewise don't settle absence from a list older than the check window.
+  const expiredPick = Boolean(cachedPick && ((!cachedOffer?.choices.length && Date.parse(now) > Date.parse(cachedPick.readAt) + LIVE_CHECK_VALID_MS)
+    || cachedPick.pick.services.some(s => s.next && !s.problem && !watchedTypes.has(s.id)
+      && !hasPassed(s.next, offerZone, cachedPick.readAt) && hasPassed(s.next, offerZone, now))));
+  const pickedForCards = expiredPick ? null : cachedPick?.pick ?? null;
+  const offer = expiredPick ? null : cachedOffer;
+  // Native's bounded picker labels service types beyond its read limit "not-read" and/or sets
+  // more. Repeating that same list cannot settle their plans. Unlike a failed read, the limit
+  // itself is a settled fact: give the person a skippable explanation instead of waiting forever.
+  const limitedList = Boolean(pickedForCards && (pickedForCards.more
+    || pickedForCards.services.some(s => s.problem === "not-read" && !watchedTypes.has(s.id))));
+  const hasFailedExtra = (pick: ServicePick | null) => Boolean(pick?.services.some(s => s.problem && s.problem !== "not-read" && !watchedTypes.has(s.id)));
+  const failedList = hasFailedExtra(pickedForCards);
+  const servicesCannotApply = also.length >= MAX_WATCHED - 1 || Boolean(offer && !offer.choices.length && !limitedList && !failedList);
+  // Give a failed list one retry after a new check. If it still cannot establish the other
+  // plans, offer the same skippable explanation as for the read limit.
+  const incompleteList = (limitedList && !failedList) || (!expiredPick && cardPickFailures >= 2);
+  const cardServices = cardAnswers.services || servicesCannotApply ? null : offer?.choices.length ? offer
+    : incompleteList ? { choices: [], beyond: 0, zone: null, incomplete: true } : "pending";
+  const needsCardPick = cardsReady && cardServices === "pending";
+  useEffect(() => {
+    if (!cardsReady || cardAnswers.services || !servicesCannotApply || !sameCardChurch() || answersNow.current.services) return;
+    // Confirmed absence (or no room under the watch limit) needs no more automatic list reads,
+    // including on the next launch. This records a disposition, not any service or church details.
+    answerStartCard("services", "not-applicable");
+  }, [cardsReady, cardAnswers.services, servicesCannotApply]);
+  useEffect(() => {
+    if (!needsCardPick || !capture || !sameCardChurch() || answersNow.current.services
+      || pickingCardServices.current || (!expiredPick && attemptedCardPick.current === capture)) return;
+    // A partial list from the first read is already this check's attempt. Give it until the next
+    // check to recover if no additional service could be offered from it.
+    const alreadyPicked = pickedForCards !== null && attemptedCardPick.current === null;
+    attemptedCardPick.current = capture;
+    // Drop an expired list before refreshing so a failed request remains pending and is retried
+    // only after another check; it cannot fall back to settling absence from the expired list.
+    // The new offer gets its own retry allowance, regardless of earlier incomplete reads.
+    if (expiredPick) { setCardPick(null); setCardPickFailures(0); }
+    if (alreadyPicked) {
+      if (failedList) setCardPickFailures(1);
+      return;
+    }
+    // A saved result (or a plan chosen by the person) may have no list from the first read.
+    // Use that same list endpoint, only while an unanswered services choice could apply.
+    pickingCardServices.current = true;
+    const readAt = new Date().toISOString();
+    void onboarding.pickService().then(pick => {
+      if (sameCardChurch() && !answersNow.current.services) {
+        setCardPick({ org, readAt, pick });
+        setCardPickFailures(n => hasFailedExtra(pick) ? n + 1 : 0);
+      }
+    }, () => {
+      if (sameCardChurch() && !answersNow.current.services) setCardPickFailures(n => n + 1);
+    }).finally(() => {
+      if (sameCardChurch()) pickingCardServices.current = false;
+    });
+  }, [needsCardPick, org, capture, pickedForCards, expiredPick]);
+  const startCards: StartCards = {
+    answers: cardAnswers, services: cardServices,
+    kids: suggestedKids.map(t => ({ ...t, ...(t.name ? { label: kidsTeamName(t.name, serviceOfTeamFor(t.id, serviceOfTeam)) } : {}) })),
+    notices: closedView.noticesPhase === "settled" ? closedView.notices : "pending",
+    answer: answerStartCard,
+    forget: forgetStartCards,
+  };
+  const cardApplies = cardsApply(startCards);
+  useEffect(() => {
+    if (!cardsReady || !sameCardChurch() || !answersNow.current.services) return;
+    // Only settle a step when every predecessor is settled. In particular, adding a service
+    // may reveal additional kids teams, and a permission question must finish before we skip it.
+    if (!answersNow.current.kids) {
+      if (cardApplies.kids !== false) return;
+      answerStartCard("kids", "not-applicable");
+    }
+    if (!answersNow.current.notices && cardApplies.notices === false
+      && cardProgress.view().working !== "notices") {
+      answerStartCard("notices", "not-applicable");
+    }
+  }, [cardsReady, cardAnswers, cardApplies.kids, cardApplies.notices, cardProgress]);
 
   // ---- More than one service (owner decision 2026-11-19) ----
   // The first service's own Planning Center name, as first run and the last check kept it.
@@ -1806,15 +2140,28 @@ export function App() {
   const servicesShown = !offPc && !fictional && also.length > 0;
   // Read the list with the others at once, as Check now does (one round, one at a time).
   // A round already under way read the list as it was when it started: then one more round follows it.
-  const checkAll = () => {
+  const checkAll = (finished?: () => void, stillWatching = () => true) => {
     const show = (c: SundayCapture) => { if (belongs(c)) { setCapture(c); setNow(new Date().toISOString()); } };
     setTimeout(() => {
+      if (!stillWatching()) return;
       const after = proactive.view().running;
-      void proactive.checkNow("automatic").then(c => { show(c); if (after) void proactive.checkNow("automatic").then(show).catch(() => undefined); }).catch(() => undefined);
+      void proactive.checkNow("automatic").then(c => {
+        show(c);
+        if (after && stillWatching()) return proactive.checkNow("automatic").then(show);
+      }).catch(() => undefined).finally(finished);
     }, 1000);
   };
   // "Watch another service" (watch-another.tsx): kept for this church, then read with the others.
-  const addAlso = (choice: ServiceChoice) => { setAlso(list => addService(list, choice, settings.serviceTypeId, brief?.time_zone ?? null) ?? list); checkAll(); };
+  const addWatched = (choices: readonly ServiceChoice[], finished?: () => void, stillWatching?: () => boolean) => {
+    setAlso(list => addServices(list, choices, settings.serviceTypeId, brief?.time_zone ?? null));
+    checkAll(finished, stillWatching);
+  };
+  const addAlso = (choice: ServiceChoice) => addWatched([choice]);
+  const addFromCards = (choices: readonly ServiceChoice[]) => {
+    if (!choices.length) return;
+    setCardAdding(true);
+    addWatched(choices, () => { if (sameCardChurch()) setCardAdding(false); }, sameCardChurch);
+  };
   // "Stop watching": its saved checks on this Mac and the leader's decisions for it are forgotten first, as the question
   // said; if this Mac doesn't let Ozzie remove the saved checks, it stays watched and says so.
   const removeAlso = async (serviceTypeId: string): Promise<string | null> => {
@@ -1834,9 +2181,11 @@ export function App() {
         setAlso(list => list.some(s => s.serviceTypeId === serviceTypeId) ? list : [...list, gone]);
         return "Ozzie couldn't remove that service's saved checks from this Mac just now, so it is still watched. Try again in a moment.";
       }
-      for (const plan of plans) try { localStorage.removeItem(decisionsStorageKey("live", org, plan)); } catch { /* per-device convenience only */ }
+      for (const plan of plans) try { deviceStorage()?.removeItem(decisionsStorageKey("live", org, plan)); } catch { /* per-device convenience only */ }
       // Its "Looks good — I'll send it" marks go with its decisions (asked.ts forget); the other services' stay.
       setAskedMarks(askedStore.forget(plans));
+      // And on a phone its skips, for this church only (phone-skips.ts forget).
+      if (phoneNow) setSkips(skipsKept.forget(skipChurch("live", org), plans));
     }
     proactive.forgetPlans(plans);
     alsoNow.current.captures = Object.fromEntries(Object.entries(alsoNow.current.captures).filter(([k]) => !plans.includes(k)));
@@ -1869,37 +2218,48 @@ export function App() {
   // watched): only for a live check of the church in use, on that service's own plan, with its name and zone for the
   // confirmation. What came back from a change shows on its own plan's part.
   const mainLive = Boolean(liveBrief && capture?.kind === "live" && capture.organization === org && !offPc);
+  // The check on screen can still be another service's just after the person picks one in Settings: no change is offered
+  // until it is of the service Settings names, whose name and number the confirmation says (safety review round 5, H1).
+  const mainMatches = capture?.plan_id === settings.planId && capture.service_type_id === settings.serviceTypeId;
   const alsoLive = (p: (typeof alsoParts)[number] | undefined) => Boolean(p && p.capture.kind === "live" && p.brief.mode === "live");
-  const changeSlot = (plan: string, zone: string | null, service: string | null): SundayChanges | null => changesOn
-    ? sundayChanges({ control: changes, zone, openPc: openInPlanningCenter, people: peopleOk, plan, service, resultsHere: planOf => planOf === plan }) : null;
-  const changesOnSunday = mainLive && liveBrief ? changeSlot(liveBrief.plan.id, liveBrief.time_zone, mainName) : null;
+  const mainDate = brief?.plan.date ?? planDate(watchedDay.get(settings.planId)?.sort_date ?? null);
+  const otherServices = servicesShown ? also.map(s => {
+    const p = alsoParts.find(x => x.service.serviceTypeId === s.serviceTypeId);
+    return { s, p, date: p?.brief.plan.date ?? planDate(s.sort_date) };
+  }) : [];
+  const watched = inDateOrder([{ id: settings.serviceTypeId, name: mainName, date: mainDate },
+    ...otherServices.map(({ s, date }) => ({ id: s.serviceTypeId, name: s.name, date }))]);
+  const changeSlot = (check: SundayBrief, plan: string, serviceTypeId: string, name: string | null): SundayChanges | null => changesOn
+    ? sundayChanges({ control: changes, zone: check.time_zone, openPc: openInPlanningCenter, people: peopleOk, plan, serviceTypeId,
+      service: name, watched, resultsHere: planOf => planOf === plan,
+      roles: check.findings.flatMap(f => f.kind === "needs-people" && f.position ? [{ team: f.position.team_id, name: f.position.name }] : []) }) : null;
+  const changesOnSunday = mainLive && mainMatches && liveBrief ? changeSlot(liveBrief, liveBrief.plan.id, settings.serviceTypeId, mainName) : null;
   // Plans whose part shows a live check now. A result on any other plan (the service moved on, stopped being watched, or its
   // part shows a saved check) is shown above the parts, so its "Take … off again" stays reachable while Ozzie is open
   // (review of write-back-050, L5).
-  const liveSlotPlans = [...(mainLive && liveBrief ? [liveBrief.plan.id] : []), ...(servicesShown ? alsoParts.filter(alsoLive).map(p => p.capture.plan_id) : [])];
+  const liveSlotPlans = [...(mainLive && mainMatches && liveBrief ? [liveBrief.plan.id] : []), ...(servicesShown ? alsoParts.filter(alsoLive).map(p => p.capture.plan_id) : [])];
   const resultsElsewhere = changesOn && changes.results.some(r => !liveSlotPlans.includes(r.plan))
     ? <div className="col change-elsewhere"><ChangeResults slot={{ control: changes, zone: brief?.time_zone ?? null, openPc: openInPlanningCenter, people: peopleOk,
-      plan: "", service: null, resultsHere: planOf => !liveSlotPlans.includes(planOf) }} /></div> : null;
+      plan: "", serviceTypeId: "", service: null, resultsHere: planOf => !liveSlotPlans.includes(planOf) }} /></div> : null;
   // The service whose part shows a day's rooms (services-merge.ts otherOperations `roomsWith`), by its name.
   const roomsHolder = (at: number | null | undefined): string | null => at === null || at === undefined ? null
     : at === 0 ? mainName ?? "your first service" : alsoParts[at - 1]?.service.name ?? SERVICE_UNNAMED;
-  const otherParts = servicesShown ? also.map(s => {
-    const p = alsoParts.find(x => x.service.serviceTypeId === s.serviceTypeId);
+  const otherParts = otherServices.map(({ s, p, date }) => {
     const ops = p ? alsoOps.find(x => x.plan_id === p.capture.plan_id) : undefined;
     const words = p?.brief.day ?? dayWords({ sort_date: s.sort_date, times: s.times }, s.zone);
     const key = p ? decisionsStorageKey(p.brief.mode, p.capture.organization, p.capture.plan_id) : null;
     const decided = key ? alsoDecisions[key] ?? [] : [];
-    return { key: `service:${s.serviceTypeId}`, date: p?.brief.plan.date ?? planDate(s.sort_date), dayText: words.date, node: <DayProvider value={words}>
+    return { key: `service:${s.serviceTypeId}`, label: s.name, date, dayText: words.date, node: <DayProvider value={words}>
       <SundayPage brief={p?.brief ?? null} names={p?.capture.names ?? {}} busy={busy} problem={alsoProblems[s.planId] ?? ""} sender="" connected={connected} configured
-        hasRecording={false} canReword={modelReady} decisions={decided} onDecisions={next => { if (key) setAlsoDecisions(key, next); }} operations={ops?.operations ?? null}
+        hasRecording={false} canReword={modelReady} decisions={decided} onDecisions={next => { if (key) { setAlsoDecisions(key, next); pruneDecisions(); } }} operations={ops?.operations ?? null}
         onCheck={() => { void check(); }} onRecording={() => undefined} onExample={showExample} feedback={feedback} onSettings={() => setPage("connection")}
         people={{ granted: operationsGranted(status), onAdd: () => setPage("connection") }} asked={p ? askedSlotFor(p.brief, askedLinesFor(p.brief, p.capture.names)) : null}
         whoCouldHelp={p ? whoCouldHelpIn(p, decided) : undefined} focus={focusFor(s.planId)} onFocused={() => setSundayFocus(null)}
         openInPlanningCenter={openInPlanningCenter} pane={mainRef} part={{ name: s.name, waiting: alsoWaiting[s.serviceTypeId] ?? null, opsWith: mainName ?? "your first service",
           roomsWith: roomsHolder(ops?.roomsWith) }}
-        changes={p && alsoLive(p) ? changeSlot(p.capture.plan_id, p.brief.time_zone, s.name) : null} />
+        changes={p && alsoLive(p) ? changeSlot(p.brief, p.capture.plan_id, s.serviceTypeId, s.name) : null} />
     </DayProvider> };
-  }) : [];
+  });
   // Today says every service's "Looks good — I'll send it" marks; with several services read, each role with its own service
   // ("Greeter (Youth Night)") and each other service's under keys of its own (services-merge.ts partKey), so two services'
   // marks for a role of the same name read apart. With one service, exactly as before.
@@ -1908,17 +2268,125 @@ export function App() {
     ...alsoParts.flatMap(p => askedLinesFor(p.brief, p.capture.names, p.service.name).map(l => ({ ...l, key: partKey(p.capture.plan_id, l.key) }))),
   ] : askedLines;
   /** The Services page: the one service's page as always, or, with more than one watched, every service in date order. */
+  // Settings' own changes on a phone: a service or plan chosen there is the person's, so the phone no longer keeps it as
+  // one Ozzie picked itself (review round 3). A Mac's Settings are given setSettings, as before.
+  const settingsChosen = (next: Settings) => {
+    if (next.serviceTypeId !== settings.serviceTypeId || next.planId !== settings.planId) pickedService.forget();
+    setSettings(next);
+  };
+  // A phone reads the soonest service itself, on Today (openSetup), unless Ozzie couldn't read every service and so asks:
+  // the Services page then promises no choice, as the Finish item doesn't (review round 2, M2).
+  const readsSoonest = phoneStart && !offPc && serviceLook !== "several";
   const servicesPage = (main: ReactNode): ReactNode => !servicesShown ? main
     : <ServicesPage counts={open} controls={<PageControls brief={harnessBrief} busy={busy} connected={connected} configured={configured} hasRecording={Boolean(latest)}
         onCheck={() => { void check(); }} onRecording={() => { if (latest) void act(() => sundaySource.loadRecording(org, latest.path_id)); }} onExample={showExample}
-        checking={checkingSaved && !connected} stuck={checkStuck ? checkConnection : null} adding={addingAccess || reconnecting} onSetUp={() => openSetup()}
+        checking={checkingSaved && !connected} stuck={checkStuck ? checkConnection : null} adding={addingAccess || reconnecting} onSetUp={() => openSetup()} readsSoonest={readsSoonest}
         onSettings={() => setPage("connection")} problem={problem} refused={refused} summary={open ? acrossText(open, 1 + otherParts.length) : undefined} />}
-      parts={[{ key: "main", date: brief?.plan.date ?? planDate(watchedDay.get(settings.planId)?.sort_date ?? null), dayText: day.date, node: main }, ...otherParts]} watch={pcWatch} />;
+      parts={[{ key: "main", label: mainName, date: mainDate, dayText: day.date, node: main }, ...otherParts]} watch={pcWatch} />;
   // Every job this Mac keeps that hasn't ended (the runner's whole list, those waiting unshown included) with its church,
   // and the Planning Center church in Settings, for the switch questions' own words: each counts only the ones it asks about.
   const jobsAtStake = { jobs: runner.jobs(), returning: org || null };
   // The church's own system's words, as every page reads them.
   const pageWords = onSystem || onGenesis ? words : nothingChosen && !fictional ? NOT_CHOSEN : systemWords(null);
+
+  // ---- A phone's frame (owner decision 2026-12-09, phone-native design; phone-shell.tsx, phone-sheet.tsx) ----
+  // Four tabs in place of the sidebar, More for the other pages, and a finding from Today's rows as a sheet. The Mac's
+  // sidebar and pages are unchanged and never draw any of it.
+  const phone = onPhone();
+  useEffect(() => (phone ? keepFieldInSight(window) : undefined), [phone]);
+  /**
+   * A row's finding, by its key on Today: the first service's, or another service's by its part key (services-merge.ts),
+   * with that service's names, decisions and "Looks good — I'll send it" marks. A hidden finding can explain
+   * why a row disappeared, but only an open finding can start or resume a sheet.
+   */
+  const sheetFor = (key: string) => {
+    const part = fromPartKey(key);
+    const p = part && alsoParts.find(x => x.capture.plan_id === part.plan_id);
+    const currentBrief = part ? p?.brief : brief;
+    if (!currentBrief) return null;
+    const localKey = part ? part.key : key;
+    const decided = p ? alsoDecisions[decisionsStorageKey(p.brief.mode, p.capture.organization, p.capture.plan_id)] ?? [] : decisions;
+    const item = applyDecisions(currentBrief, decided).items.find(i => i.finding.key === localKey && i.state !== "resolved");
+    // An expired check can't tell us why Today no longer lists the finding.
+    const hidden = currentBrief.stale ? undefined : currentBrief.hidden?.find(h => h.finding.key === localKey);
+    const names = p ? p.capture.names : shownNames ?? {};
+    const open = item && { item, brief: currentBrief, names, people: !!p || !onSystem,
+      asked: fictional ? null : p ? askedSlotFor(p.brief, askedLinesFor(p.brief, names)) : askedSlot };
+    return { open, hidden };
+  };
+  // A saved check and a live one belong to the same church. Losing access closes the current
+  // sheet, but the person can still open a fresh sheet on the saved check while signed out.
+  const accessLost = !fictional && !offPc && (status?.state === "disconnected" || needsSignIn(status));
+  type SheetRow = NonNullable<ReturnType<typeof sheetFor>>;
+  type Draft = { sheet: NonNullable<SheetRow["open"]>; facts: string };
+  type Selection = { key: string; church: string | null; offline: boolean; draft?: Draft | null; undone?: boolean };
+  const [selection, setSelection] = useState<Selection | null>(null);
+  const sheetKey = selection?.key ?? null;
+  const active = phone && page === "today" && !showSetup && selection?.church === mainSkipChurch && (!accessLost || selection.offline);
+  const row = active && sheetKey ? sheetFor(sheetKey) : null;
+  const openSheet = row?.open;
+  const draft = active ? selection?.draft : null;
+  // A role can have the same key with a different number needed. Compare the same facts as Skip it, plus the
+  // day and the names on the note's To list. Only matching facts can resume a draft.
+  const sheetFacts = openSheet && JSON.stringify([
+    openSheet.brief.plan.date, openSheet.brief.plan.dates, openSheet.brief.time_zone,
+    skipPrint(openSheet.item.finding, openSheet.brief.plan.id),
+    recipientsFor(openSheet.item, openSheet.names).map(r => JSON.stringify([r.key, r.name])).sort(),
+  ]);
+  const sheetGone = !draft ? false
+    : openSheet ? (draft.facts === sheetFacts ? false : "changed")
+    : row?.hidden?.entry.type === "stop" ? row.hidden.entry : "gone";
+  const sheet = sheetGone ? draft?.sheet : openSheet;
+  if (selection && !sheet) setSelection(null);
+  else if (selection?.offline && !accessLost) setSelection({ ...selection, offline: false });
+
+  // "This isn't right" from a sheet: its "Got it…" with Undo, in the sheet while it is open, then on Today.
+  const sheetFeedback = useFeedback(feedback, sheet?.names ?? shownNames ?? {}, mainSkipChurch);
+  /** A row on a phone's Today: its finding as a sheet, else the Services page at its card, as the Mac's Today opens it. */
+  const openFinding = (key: string) => { if (sheetFor(key)?.open) setSelection({ key, church: mainSkipChurch, offline: accessLost }); else { setSundayFocus(key); setPage("sunday"); } };
+  /** A row's finding as a skip is kept: its church, its own service's check, and its key there (Today's part key undone). */
+  const skipFor = (key: string) => {
+    const part = fromPartKey(key);
+    if (part) {
+      const p = alsoParts.find(x => x.capture.plan_id === part.plan_id);
+      return p ? { church: partSkipChurch(p), brief: p.brief, key: part.key } : null;
+    }
+    return brief && mainSkipChurch ? { church: mainSkipChurch, brief, key } : null;
+  };
+  const undoSkip = (key: string) => {
+    const s = skipFor(key);
+    if (s) setSkips(skipStore.undo({ church: s.church, plan_id: s.brief.plan.id, key: s.key }));
+  };
+  // Each "Skip it" counted, so Today's keyboard goes to its Skipped line once the sheet has closed.
+  const [skipLanded, setSkipLanded] = useState(0);
+  // Undoing a skip or stop replaces the opener. Return focus to the restored row when the sheet closes.
+  const markUndone = () => { if (selection) setSelection({ ...selection, undone: true }); };
+  const [skipBack, setSkipBack] = useState<{ key: string; n: number } | null>(null);
+  const closeSheet = () => {
+    if (selection?.undone && sheetKey) setSkipBack(b => ({ key: sheetKey, n: (b?.n ?? 0) + 1 }));
+    setSelection(null);
+  };
+  const todaySkips: PhoneSkips | null = phone ? { keys: skippedNow, undo: undoSkip, landed: skipLanded, back: skipBack } : null;
+  /** The sheet's "Skip it" and Undo; none where no skip can be kept for the finding (no church known for it, or its plan's days are past). */
+  const sheetSkip = (key: string) => {
+    const s = skipFor(key);
+    const finding = s?.brief.findings.find(f => f.key === s.key);
+    const can = s && finding ? skipOf(s.church, s.brief, finding, new Date().toISOString()) : null;
+    if (!s || !finding || !can || !skipStore.takes(can)) return null;
+    return {
+      skipped: skippedNow.has(key),
+      onSkip: () => {
+        const made = skipOf(s.church, s.brief, finding, new Date().toISOString());
+        if (made) { setSkips(skipStore.add(made)); setSkipLanded(n => n + 1); }
+        setSelection(null);
+      },
+      onUndo: () => { undoSkip(key); markUndone(); },
+    };
+  };
+  // Today's tab counts only what isn't skipped: the things to decide, less the open ones skipped on this phone.
+  const skippedDecisions = useMemo(() => skippedNow.size && harnessBrief ? applyDecisions(harnessBrief, harnessDecisions).items
+    .filter(i => i.state !== "resolved" && i.finding.tone === "decision" && skippedNow.has(i.finding.key)).length : 0, [skippedNow, harnessBrief, harnessDecisions]);
+  const todayBadge = Math.max(0, sundayBadge - (sundayBadge ? skippedDecisions : 0));
 
   // ---- Find in Ozzie (owner decision 2026-11-24): ⌘K, Find… in the menu bar's Edit menu, and Find in the sidebar ----
   // It finds what these pages hold now, for the church in use (or only the example's, while it is on), and goes there. The
@@ -1937,7 +2405,7 @@ export function App() {
   const handToAsk = (text: string) => { setMenu(false); setAskOpen(true); handedCount.current += 1; setHanded({ id: handedCount.current, text }); };
   const findInput = (): FindInput => ({
     words, pages: navFor(day), settingUp: setupEntry ? SETTING_UP : null,
-    settings: SETTINGS_SECTIONS.filter(s => s.id !== "updates-title" || updateState.view)
+    settings: settingsSections().filter(s => s.id !== "updates-title" || updateState.view)
       .map(s => ({ id: s.id, label: s.id === "pco-title" && (onSystem || onGenesis || nothingChosen) ? `${pageWords.name} and which service Ozzie watches` : s.label })),
     rules: rulesHeadings({ other: offPc, systemName: words.name, leads: day.kind === "weekday" ? `${day.day} leads` : "Scheduled leads", told: feedbackEntries.length > 0,
       procedures: !offPc && Boolean(orderedProcedures?.length) }),
@@ -1960,7 +2428,50 @@ export function App() {
   // The Ask row: Ask with AI, on Genesis answered on this Mac, or the way to set up AI first; none while Ask isn't shown.
   const askRow: AskRow = !askShown ? null : onGenesis ? "here" : modelReady ? "ai" : "needs-ai";
   /** Goes to a page as the sidebar does, out from over the page anything that would hide it. */
-  const goTo = (to: Page) => { setMenu(false); if (showSetup) setSetup(null); setAiChoosing(false); setChecking(false); setFocusProcedure(null); if (askCovers) closeAsk(); setPage(to); };
+  const goTo = (to: Page) => { setMenu(false); if (showSetup) setSetup(null); setAiChoosing(false); setChecking(false); setFocusProcedure(null); if (askCovers) closeAsk(); setSelection(null); setPage(to); };
+  // Android's Back (issue 76; back-button.ts): first what is open, the one opened last first (these, and the sheets,
+  // questions and Find that hold their own); then the page shown before; then Today; and on Today with nothing open,
+  // Android's own Back. Only Android has the button: on a Mac or an iPhone nothing listens for it.
+  useBackCloses(menu, () => setMenu(false));
+  useBackCloses(askOpen, closeAsk);
+  useBackCloses(!showSetup && aiChoosing, () => setAiChoosing(false));
+  useBackCloses(!showSetup && !aiChoosing && checking, () => setChecking(false));
+  // The sidebar's pages leave setup at any step, and so does Back, unless setup is where Ozzie started (setupAtLaunch).
+  useBackCloses(showSetup && !setupAtLaunch, () => { if (page === "more") landing.backTo(moreRowId("setup")); setSetup(null); }); // Opened from More: back to its row.
+  // The pages Back goes through, and the page Back counts from. Both are refs as well as drawn, so two quick presses
+  // before the next draw go back two pages and lose none (re-review L4): a press moves `shownPage` at once, and a page
+  // change that Back made is then not remembered as a page to go back to.
+  const [pageHistory, setPageHistory] = useState<readonly Page[]>([]);
+  const historyNow = useRef<readonly Page[]>([]);
+  const shownPage = useRef<Page>(page);
+  const setHistory = (h: readonly Page[]) => { historyNow.current = h; setPageHistory(h); };
+  useEffect(() => {
+    if (page === shownPage.current) return;
+    setHistory(remember(historyNow.current, shownPage.current));
+    shownPage.current = page;
+  }, [page]);
+  const backOpen = useOpenCount();
+  // A phone's way back to More from a page under it (More's tab, the page's ‹ More, Back): as Back goes, so Back then
+  // doesn't return to the page just left.
+  const popTo = (to: Page) => { shownPage.current = to; setHistory(wentBackTo(historyNow.current, to)); goTo(to); };
+  // ‹ More and Back from a page under it: the screen reader goes back to the row that page was opened from.
+  const backToMore = () => { landing.backTo(moreRowId(shownPage.current)); popTo("more"); };
+  const back = () => {
+    const step = backStep<Page>({ open: openCount(), history: historyNow.current, page: shownPage.current, home: "today" });
+    if (step.kind === "close") { closeTop(); return; }
+    if (step.kind !== "page") return;
+    // On a phone a page under More goes back to More first, as its ‹ More does, however it was reached.
+    if (phone && shownPage.current !== "more" && tabOf(shownPage.current) === "more") { backToMore(); return; }
+    shownPage.current = step.to;
+    setHistory(wentBackTo(historyNow.current, step.to));
+    goTo(step.to);
+  };
+  useBackButton(onAndroid(), backOpen > 0 || backStep<Page>({ open: 0, history: pageHistory, page, home: "today" }).kind !== "leave", back);
+  // A phone's tabs: each goes to its page, More's from a page under it back to More's list.
+  const onTab = (tab: PhoneTab) => { if (tab !== page || over) landing.stay(); if (tab === "more" && page !== "more" && tabOf(page) === "more" && !showSetup) popTo("more"); else goTo(tab); };
+  const moreEntries = [...(setupEntry ? [{ id: "setup", label: SETTING_UP, icon: "check" }] : []),
+    ...MORE_PAGES.map(id => navFor(day).find(n => n.id === id)!)];
+  const openMore = (id: string) => { if (id === "setup") { setAiChoosing(false); setChecking(false); if (!showSetup) openSetup(setupAt ?? undefined); } else goTo(id as Page); };
   const isPage = (id: string): id is Page => navFor(day).some(n => n.id === id);
   const chooseFound = (t: FindTarget) => {
     find.close();
@@ -1982,18 +2493,37 @@ export function App() {
           case "bigger": case "smaller": void invoke("text_size_step", { step: t.action }).catch(() => undefined); return;
           // What Ozzie can do, answered by Ask on this Mac in fixed words (nothing is sent).
           case "how": handToAsk(HELP_CHIP); return;
-          case "check-setup": setMenu(false); if (showSetup) setSetup(null); setAiChoosing(false); setChecking(true); return;
+          case "check-setup": setMenu(false); setFocusProcedure(null); if (showSetup) setSetup(null); setAiChoosing(false); setChecking(true); return;
         }
     }
   };
+  // What Ozzie reads or changes, and that the names it reads stay here: the sidebar's foot on a Mac, More's on a phone.
+  const promiseLine = staysOnPhone(changesShownOn ? onDevice(SIDEBAR_ON, SIDEBAR_ON_PHONE)
+    : `${promise("readsShort", offPc ? "A" : BUILD_FORM)} The names Ozzie reads stay on ${thisDevice()}.`, "them");
+  // A phone's Today names the church in use beside the date, once known (never the example's).
+  // The church just connected, as first run names it (setup-flow.tsx): in the first answer's progress and "Not your church?".
+  const firstChurch = status?.organization_name ? churchShort(status.organization, status.organization_name) : "your church";
+  // "Not your church?" by its name on Today: while the first answer is there, and while connected with no first result
+  // yet, whatever stopped it (nothing planned, a problem left with Not now; review of bfa50888, L2).
+  // The hourly look asking Planning Center is off screen, as on a Mac: only a plan it found is read on Today.
+  const quietLook = phoneRead.state.at === "finding" && phoneRead.state.by === "look";
+  const notYoursShown = phoneStart && !fictional && connected && ((phoneRead.state.at !== "idle" && !quietLook) || !resultSeen);
+  // A phone never set up sees only its welcome, the sheet and the wait for Planning Center: no tabs under them (review S3).
+  const welcomeUp = phoneStart && showSetup && (setup === "first" || setup === "browser" || setup === "waiting") && !setUpBefore;
+  // What is over the page is a page of its own here: closing it comes back to the page's title.
+  const over = showSetup ? "setup" : aiChoosing ? "ai" : checking ? "checking" : "";
+  const landing = usePageLanding(mainRef, `${page} ${over}${fictional ? " example" : ""}`, phone && !showSetup, askCovers || findShown);
+  const phoneChurch = fictional ? null : onSystem ? sys.connection?.church_name ?? null : onGenesis ? sys.state.genesis?.church_name ?? null : shownChurch?.name ?? null;
   return <JobsAtStakeContext.Provider value={jobsAtStake}><DayProvider value={day}><SystemWordsContext.Provider value={pageWords}><ListsSystemName.Provider value={words.name}>
     {/* Teams named with their service while more than one is watched (team-labels.ts): Church rules and Church lists. */}
     <TeamServicesContext.Provider value={serviceOfTeam}><FindingServicesContext.Provider value={findingServiceNames}><AlsoOperationsContext.Provider value={alsoOpsWords}><ListsTeamServices.Provider value={listsTeamServices}>
-    <ChooseAiContext.Provider value={chooseAi}><div className={`oz app${dark ? " dark" : ""}`}>
+    {/* No "Choose how Ozzie uses AI" anywhere on a phone (issue 76): AI can't be set up there yet. */}
+    <ChooseAiContext.Provider value={onPhone() ? null : chooseAi}><div className={`oz app${dark ? " dark" : ""}${phone ? ` phone-shell ${onAndroid() ? "phone-android" : "phone-ios"}${welcomeUp ? " phone-bare" : ""}` : ""}`}>
     {/* One polite status line for the whole app, outside the shell (accessibility audit S4): announce.tsx. */}
     <Announcer>
     <div className={`shell ${askOpen ? "shell-ask" : "shell-2"}`}>
-      <aside ref={side} className={`side${menu ? " is-menu" : ""}`} inert={askCovers || findShown}>
+      {/* A phone has its tabs and More in place of the sidebar (phone-shell.tsx); the Mac's sidebar is as it was. */}
+      {!phone && <aside ref={side} className={`side${menu ? " is-menu" : ""}`} inert={askCovers || findShown}>
         <div className="brand"><img className="logo" src="/ozzie.svg" alt="Ozzie by FlockConnect" />
           {/* The test copy of Ozzie only (build-variant.ts): on every page, so a screenshot can't pass for the real app. */}
           {buildVariant.testCopy && <p className="test-copy-banner" role="note" title={TEST_COPY_NOTE} aria-label={TEST_COPY_NOTE}>{TEST_COPY_BANNER}</p>}</div>
@@ -2014,21 +2544,26 @@ export function App() {
           {n.id === "automatic" && automaticCount > 0 && <span className="count"><span aria-hidden="true">{automaticCount}</span>
             <span className="sr-only">, {automaticCount} new</span></span>}</a>)}</nav>
         <div className="side-foot">
-          <p className="quiet-note"><Icon name="lock" small /><span className="nav-label">{changesShownOn ? SIDEBAR_ON
-            : `${promise("readsShort", offPc ? "A" : BUILD_FORM)} The names Ozzie reads stay on this Mac.`}</span></p>
+          <p className="quiet-note"><Icon name="lock" small /><span className="nav-label">{promiseLine}</span></p>
           <p className="small side-org">{churchLine}</p>
           {/* AI and Ask wait for the first result: before it, nothing should pull a person off the one step that matters. On
               Genesis alone nothing uses AI, so no AI line at all (owner, 2026-12-01; ai-words.ts CHOICE.genesis). */}
-          {askShown && !onGenesis && <div className="small side-ai"><AiLine status={modelStatus} small onChange={chooseAi} /></div>}
+          {/* Nor on a phone, where AI can't be set up yet (issue 76): its Change would offer a choice a phone can't make. */}
+          {askShown && !onGenesis && !onPhone() && <div className="small side-ai"><AiLine status={modelStatus} small onChange={chooseAi} /></div>}
         </div>
         </div>
         {askShown && <button type="button" ref={askEntry} className="btn btn-secondary ask-entry" aria-expanded={askOpen} aria-controls="ask-panel"
           onClick={() => { setMenu(false); setAskOpen(!askOpen); }}><AskIcon /><span className="nav-label">Ask Ozzie</span></button>}
-      </aside>
+      </aside>}
       <main className="main" ref={mainRef} inert={askCovers || findShown}>
+        {/* The test copy says so on every page of a phone too (build-variant.ts), where the sidebar that says it on a Mac isn't. */}
+        {phone && buildVariant.testCopy && <p className="test-copy-banner" role="note" title={TEST_COPY_NOTE} aria-label={TEST_COPY_NOTE}>{TEST_COPY_BANNER}</p>}
+        {phone && !showSetup && !aiChoosing && !checking && <PhoneTop back={tabOf(page) === "more" && page !== "more" ? { label: MORE, onPress: backToMore } : null}
+          find={page === "today" ? find.show : null} ask={page === "today" && askShown ? () => setAskOpen(!askOpen) : null} askRef={askEntry} askOpen={askOpen} />}
+        {phone && page === "today" && !sheet && sheetFeedback.notice}
         {showSetup && choosing && <ChooseSystem onChoose={to => { sys.setState({ ...sys.state, main: to }); setSetupKey(k => k + 1); setSetup("first"); }}
           onExample={() => { setupMemo.set({ exampleSeen: true }); leaveSetup("sunday"); showExample(); }} />}
-        {showSetup && !choosing && onSystem && <SystemFirstRun key={setupKey} state={sys.state} onState={sys.setState} start={setup === "service" ? "service" : "connect"}
+        {showSetup && !choosing && onSystem && <SystemFirstRun key={setupKey} cards={openCards} onDiscardCards={discardCards} state={sys.state} onState={sys.setState} start={setup === "service" ? "service" : "connect"}
           read={c => sys.check(c)} result={systemResult} day={day} aiOffered={setupMemo.get().aiOffered} setUpBefore={setUpBefore} nowMs={Date.parse(now)} bridge={churchSystems}
           renderAi={done => <AiChoice mode="first-run" onModel={setModelReady} onDone={how => { setupMemo.set({ aiOffered: true, ...(how ? { aiAnswer: how } : {}) }); done(how); }}
             onCheckSetup={() => { done(); setChecking(true); }} />}
@@ -2041,11 +2576,15 @@ export function App() {
           onChooseAgain={() => { setChoseAgain(true); sys.setState({ ...sys.state, main: null, choosing: true }); setSetupKey(k => k + 1); setSetup("first"); }}
           onExample={() => { setupMemo.set({ exampleSeen: true }); leaveSetup("sunday"); showExample(); }} />}
         {showSetup && !choosing && !onSystem && !onGenesis && <FirstRun key={setupKey} start={setup} status={status} settings={settings} onSettings={setSettings} onStatus={setStatus}
+          bridge={phoneStart ? cardOnboarding : onboarding}
           onWatching={(plan, zone, service) => { watchedDay.set(plan.id, plan.sort_date, plan.times, zone, service); setWatchVersion(v => v + 1); }}
           read={firstRead} result={firstResult} again={recordings.length > 0} setUpBefore={setUpBefore} rules={hasRules} intervalMinutes={automatic.prefs.intervalMinutes} nowMs={Date.parse(now)} memory={setupMemo}
           cards={openCards} onDiscardCards={discardCards} onLeave={to => leaveSetup(to)} onDeferred={() => setServiceDeferred(true)}
-          renderAi={done => <AiChoice mode="first-run" onModel={setModelReady} onDone={how => done(how)} onCheckSetup={() => { done(); setChecking(true); }} />}
-          onExample={() => { leaveSetup("sunday"); showExample(); }} onDisconnectTried={() => setDisconnectTries(n => n + 1)}
+          // A phone's AI screen is left out (getting started 7): AI can't be set up there, and Settings says so.
+          renderAi={phoneStart ? undefined : done => <AiChoice mode="first-run" onModel={setModelReady} onDone={how => done(how)} onCheckSetup={() => { done(); setChecking(true); }} />}
+          phone={phoneStart ? { rules, onToday: known => { leaveSetup("today"); readFirst(known); }, kept: phoneKept } : undefined}
+          // On a phone the example opens on Today, the card its welcome showed (getting started 1).
+          onExample={() => { leaveSetup(phoneStart ? "today" : "sunday"); showExample(); }} onDisconnectTried={() => setDisconnectTries(n => n + 1)}
           onChooseAgain={() => { setChoseAgain(true); sys.setState({ ...sys.state, main: null, choosing: true }); setSetupKey(k => k + 1); setSetup("first"); }} />}
         {!showSetup && fictional && <ExampleBand onLeave={leaveExample} onSetUp={() => { leaveExample(); openSetup(); }} />}
         {!showSetup && aiChoosing && <div className="col"><AiFlow key={aiOpened} mode="settings" onModel={setModelReady} start={aiStart} noChoice={onGenesis}
@@ -2055,7 +2594,7 @@ export function App() {
         {!showSetup && !aiChoosing && checking && <div className="col">
           <CheckMySetup known={setupKnown} serviceTypeId={offPc ? undefined : settings.serviceTypeId || undefined} planId={offPc ? undefined : settings.planId || undefined}
             planDate={offPc ? undefined : (ofWatched?.plan.date ?? watchedDay.get(settings.planId)?.sort_date?.slice(0, 10)) || undefined}
-            onConnect={() => { setChecking(false); openSetup(offPc || nothingChosen ? "first" : "browser"); }} onChooseService={() => { setChecking(false); openSetup("service"); }}
+            onConnect={() => { setChecking(false); openSetup(offPc || nothingChosen ? "first" : "browser"); }} onChooseService={() => { setChecking(false); chooseService(); }}
             onChangeAi={openAi} onOpenNotices={() => { void onboarding.openNoticeSettings().catch(() => { setChecking(false); setPage("connection"); }); }}
             // See my plan opens the account page; if the browser won't open, Settings opens at its AI help, which has it too.
             onSeePlan={() => { void onboarding.openHelpPage("ozzie-account").catch(() => { setChecking(false); setPage("connection"); setSettingsAt("ai-title"); }); }}
@@ -2066,7 +2605,7 @@ export function App() {
             onOpenLocal={() => { if (modelStatus?.local_app === "lm-studio") openAiAt({ at: "mac" }); else void onboarding.openLocal("ollama").catch(() => openAiAt({ at: "mac" })); }}
             onTurnOnStart={() => answerStart(true)} onPhone={() => { setChecking(false); setPage("connection"); }} onCheckAgain={readModel} zone={macZone()} />
         </div>}
-        {!showSetup && !aiChoosing && !checking && !deciding && <>
+        {showingPage && <>
         {switchQuestion && page !== "connection" && <SwitchWaiting question={switchQuestion} onOpen={() => setPage("connection")} />}
         {page === "today" && <UpdateLine state={updateState} nowMs={Date.parse(now)} cards={openCards} />}
         {/* On Genesis alone nothing opens the AI screens: only a line still true without its button (owner, 2026-12-01). */}
@@ -2077,7 +2616,12 @@ export function App() {
         {/* The fictional example is the whole of Today while it's on: its invented Sunday and email, and none of this Mac's
             own jobs, events or the regular check, so nothing of the church's sits under the example's band (audit item 2). */}
         {/* Today counts and names every service watched, as the Services page does (services-merge.ts). */}
-        {page === "today" && <DayProvider value={others.length && !offPc ? MANY_SERVICES : day}><TodayPage brief={harnessBrief} names={offPc ? shownNames : harnessCapture?.names} sundayDecisions={harnessDecisions} operations={operations} onSunday={() => setPage("sunday")}
+        {page === "more" && phone && <MoreList entries={moreEntries} onOpen={openMore}
+          counts={{ automatic: { n: automaticCount, said: `${automaticCount} new` } }}
+          actions={<PhoneShareRows progress={cardProgress} />}
+          foot={<p className="small side-org">{churchLine}</p>} />}
+        {page === "today" && <DayProvider value={others.length && !offPc ? MANY_SERVICES : day}><TodayPage brief={harnessBrief}
+          churchName={phone ? phoneChurch ?? (notYoursShown && status?.organization_name ? firstChurch : null) : null} onFinding={phone ? openFinding : undefined} skips={todaySkips} names={offPc ? shownNames : harnessCapture?.names} sundayDecisions={harnessDecisions} operations={operations} onSunday={() => setPage("sunday")}
           services={1 + others.length}
           // Jobs read Planning Center, B1 Church and Breeze checks: on Genesis none runs (each waits; Keeping watch says so).
           watch={fictional || (offPc && !onSystem) ? null : { view: watch, now, onAutomatic: () => setPage("automatic"), onOpen: setPage, runner }} feedback={feedback} example={fictional} now={now}
@@ -2096,10 +2640,29 @@ export function App() {
           waiting={fictional || onGenesis ? null : onSystem ? systemWaiting ?? (systemShown ? refusalLine(onSystem, sys.refusal) : null)
             : waitingLine ?? (connected && !configured && serviceLook === "waiting" ? waitingText(null) : null)}
           moment={fictional ? undefined : movedLine && Date.now() - movedLine.at < 86_400_000 ? <p className="banner" role="status"><Icon name="check" small /><span>{movedLine.line}</span></p>
-            : phoneMomentNow(momentsNow.noticeSent, false) ? <PhoneMoment onSetUp={() => setPage("connection")} /> : undefined}
+            : !onPhone() && phoneMomentNow(momentsNow.noticeSent, false) ? <PhoneMoment onSetUp={() => setPage("connection")} /> : undefined}
           church={onGenesis ? undefined : <ChurchReadsToday capture={capture} rules={rules} names={capture?.names} feedback={feedback} now={now} />}
           serviceLess={onGenesis ? <GenesisToday capture={genesisShown.capture} view={genesisShown.view} onOpen={() => setPage("sunday")} problem={fictional ? "" : genesis.problem} /> : null}
+          firstRead={phoneStart && !fictional && phoneRead.holds && !quietLook ? <PhoneFirstReadCard read={phoneRead} church={firstChurch} rules={hasRules} nowMs={Date.parse(now)} /> : null}
+          startCards={cardChurchReady ? home => <PhoneStartCards cards={startCards} home={home} progress={cardProgress} ready={cardsReady} noticeLine={noticeLine(noticeDayOf(day))}
+            kidsMemory={moments} onWatch={addFromCards} onKids={teams => setRules(r => {
+              const marked = markKidsTeams(r, teams);
+              // Coverage counts only: the old default turns background checks on with the first team.
+              // Onboarding must not turn those reads on without their own choice in Church rules.
+              return r.kidsBackgroundChecks === undefined ? withKidsBackgroundChecks(marked, false) : marked;
+            })}
+            notices={{ ask: () => closedChecks.askForNotices(), openSettings: () => closedChecks.openSettings() }} /> : undefined}
+          notYours={notYoursShown ? () => setNotYours(true) : null}
           calendar={!fictional && calendarsConnected(calendarState) ? { reads: calendarState.reads, reading: calendarState.reading, onSettings: () => setPage("connection") } : null} /></DayProvider>}
+        {/* Disconnecting signs Ozzie out of that church, as first run's does; then the sign-in again, for their own church. */}
+        {phoneStart && notYours && <NotMyChurchSheet cards={openCards} church={firstChurch} working={notYoursWorking} onKeep={() => setNotYours(false)} onDisconnect={() => {
+          setNotYoursWorking(true);
+          void connection.disconnect().then(after => {
+            setStatus(after);
+            if (after.state === "disconnected") discardCards();
+            setNotYours(false); phoneRead.stop(); openSetup("browser");
+          }, () => setNotYours(false)).finally(() => { setNotYoursWorking(false); setDisconnectTries(n => n + 1); });
+        }} />}
         {/* A church on B1 Church or Breeze: its own check, connection and facts, and none of Planning Center's extras. */}
         {page === "sunday" && onGenesis && <GenesisPage capture={genesisShown.capture} view={genesisShown.view} busy={genesis.busy} problem={fictional ? "" : genesis.problem}
           onCheck={() => { void genesis.read("manual"); }} fictional={fictional} connected={Boolean(sys.state.genesis?.zone)} onSetUp={() => openSetup("first")} />}
@@ -2110,14 +2673,14 @@ export function App() {
           connected={onSystem ? systemConnected : connected} adding={!onSystem && (addingAccess || reconnecting)} configured={onSystem ? systemConfigured : configured}
           hasRecording={onSystem ? Boolean(sys.latestSaved) && !sys.saved : Boolean(latest)} canReword={modelReady} checking={!onSystem && checkingSaved && !connected}
           stuck={!onSystem && checkStuck ? checkConnection : null}
-          decisions={decisions} onDecisions={setDecisions} operations={operations}
+          decisions={decisions} onDecisions={next => { setDecisions(next); pruneDecisions(); }} operations={operations}
           onCheck={onSystem ? systemCheck : () => { void check(); }}
           onRecording={onSystem ? () => { void sys.showSaved(); } : () => { if (latest) void act(() => sundaySource.loadRecording(org, latest.path_id)); }}
           onExample={showExample}
           onLaterExample={fictional && capture?.completed_at === exampleFirstCheck()
             ? () => { void act(() => Promise.resolve(exampleLaterCapture(exampleNow())), true); } : undefined}
-          whoCouldHelp={onSystem === "breeze" ? undefined : whoCouldHelp} feedback={feedback} onSettings={() => setPage("connection")} refused={!onSystem && refused} onSetUp={() => openSetup()}
-          people={onSystem ? null : { granted: operationsGranted(status), onAdd: () => setPage("connection") }} asked={askedSlot} focus={sundayFocus && !fromPartKey(sundayFocus) ? sundayFocus : null} onFocused={() => setSundayFocus(null)}
+          whoCouldHelp={onSystem === "breeze" ? undefined : whoCouldHelp} feedback={feedback} onSettings={() => setPage("connection")} refused={!onSystem && refused} onSetUp={() => openSetup()} readsSoonest={!onSystem && readsSoonest}
+          people={onSystem ? null : { granted: operationsGranted(status), onAdd: () => setPage("connection") }} asked={fictional ? null : askedSlot} focus={sundayFocus && !fromPartKey(sundayFocus) ? sundayFocus : null} onFocused={() => setSundayFocus(null)}
           openInPlanningCenter={fictional || onSystem ? null : openInPlanningCenter} pane={mainRef} changes={changesOnSunday}
           uncheckedLine={systemShown && onSystem ? refusalLine(onSystem, sys.refusal) : null}
           worthALook={systemShown && sys.connection ? <SystemNotices connection={sys.connection} capture={sys.capture} notices={sys.built?.notices ?? []}
@@ -2143,7 +2706,7 @@ export function App() {
           systemKids={onSystem && systemChurchKey ? { system: onSystem, church: systemChurchKey,
             choices: sys.capture && placeholderScope(sys.capture) === systemChurchKey ? kidsChoices(sys.capture) : [],
             untied: sys.capture && onSystem === "b1" ? sys.capture.positions.filter(p => p.team_id === null).length : 0 } : null} />}
-        {page === "lists" && <ChurchListsPage sources={churchSources} positions={positions} />}
+        {page === "lists" && <ChurchListsPage sources={churchSources} positions={positions} phone={phoneKind()} phoneStays={staysOnPhone(LISTS_STAYS_PHONE, "them")} />}
         {page === "automatic" && onSystem && <ProactivePage view={automatic} names={sys.capture?.names ?? {}} organization={systemChurchKey ?? ""} planId={sys.connection?.service_id ?? ""}
           church={sys.connection?.church_name ?? null} readiness={systemReadiness} busy={sys.busy} now={now}
           churchTimeZone={sys.capture?.church.time_zone ?? sys.connection?.zone ?? null}
@@ -2160,10 +2723,10 @@ export function App() {
           service={triggers.service} serviceNames={servicesShown ? Object.fromEntries([[settings.serviceTypeId, mainName], ...also.map(x => [x.serviceTypeId, x.name] as const)]
             .filter((e): e is [string, string] => Boolean(e[1]))) : {}}
           system={onSystem ? { name: words.name, check: fictional ? systemExample?.capture ?? null : sys.capture } : onGenesis ? { name: words.name, check: genesis.capture } : null}
-          changes={!offPc && (changesOn || (changes.history?.length ?? 0) > 0)
-            ? { lede: changesShownOn ? ACTIVITY_LEDE_ON : null, section: <ChangeHistory records={changes.history} names={historyNames} services={serviceNamesById} /> } : undefined} />}
+          changes={showChanges && (changesOn || (changes.history?.length ?? 0) > 0)
+            ? { lede: changesShownOn ? ACTIVITY_LEDE_ON : null, section: <ChangeHistory records={changes.history} names={historyNames} services={serviceNamesById} phone={onPhone()} /> } : undefined} />}
         {page === "connection" && <ConnectionPage
-          system={onSystem && sys.connection ? <SystemSettings connection={sys.connection} onConnection={next => { sys.setState({ ...sys.state, connection: next });
+          system={onSystem && sys.connection ? <SystemSettings cards={openCards} connection={sys.connection} onConnection={next => { sys.setState({ ...sys.state, connection: next });
             if (next.service_id !== sys.connection?.service_id || next.zone !== sys.connection?.zone) void sys.check(next); }}
             onForget={() => { void forgetSystemChecks(); sys.forgetCheck(); forgetMovedLine(); setSystemWaiting(null); setSystemUnclear(null); runner.forgetAllWriteups();
               // Disconnect forgets the church: its name goes from what jobs keep on this Mac too (runner.forgetChurch).
@@ -2173,7 +2736,7 @@ export function App() {
             : onSystem ? <section className="settings-sec" aria-labelledby="pco-title"><h2 id="pco-title" className="h3" tabIndex={-1}>{words.name} and which service Ozzie watches</h2>
               <div className="find"><p className="find-body">{words.notConnected}.</p><div className="find-next"><button type="button" className="btn btn-secondary btn-sm" onClick={() => openSetup("first")}>{words.connect}</button></div></div></section>
             // Genesis as the main system (round 5): its church, zone, reading now and letting the key go.
-            : onGenesis ? <GenesisSettings connection={sys.state.genesis} busy={genesis.busy} onRead={() => { void genesis.read("manual"); }} onConnect={() => openSetup("first")}
+            : onGenesis ? <GenesisSettings cards={openCards} connection={sys.state.genesis} busy={genesis.busy} onRead={() => { void genesis.read("manual"); }} onConnect={() => openSetup("first")}
               onConnection={next => sys.setState({ ...sys.state, genesis: next ? { ...next, result_seen: true } : null })} />
             // Nothing chosen yet (round 5): the way to choose, in place of Planning Center's sign-in.
             : nothingChosen ? <section className="settings-sec" aria-labelledby="pco-title"><h2 id="pco-title" className="h3" tabIndex={-1}>What your church uses</h2>
@@ -2181,17 +2744,27 @@ export function App() {
                 <div className="find-next"><button type="button" className="btn btn-secondary btn-sm" onClick={() => openSetup("first")}>{NOT_CHOSEN.connect}</button></div></div></section>
             : undefined}
           watched={pcWatch}
-          changes={connected && !offPc ? { section: <ChangesSwitch control={changes} church={inUse?.name ?? null} people={peopleOk} />, banner: changesShownOn ? SETTINGS_BANNER_ON : null } : undefined}
+          changes={connected && !offPc ? { section: <ChangesSwitch control={changes} church={inUse?.name ?? null} people={peopleOk} />, banner: changesShownOn ? onDevice(SETTINGS_BANNER_ON, SETTINGS_BANNER_ON_PHONE) : null } : undefined}
           onDisconnectTried={() => setDisconnectTries(n => n + 1)}
-          others={<OtherSystems state={sys.state} onSwitch={switchSystem} cards={openCards}
-            genesis={onGenesis ? null : <GenesisAlsoRead also={sys.state.genesis} onAlso={genesis => sys.setState({ ...sys.state, genesis })} />} />}
-          openAt={settingsAt} onOpenAt={() => setSettingsAt(null)} status={keptChecking ? keptFrom : withHeldAttempt(status, attemptHeld.current)} kept={keptConnection} checkingKept={keptChecking} settings={settings} onSettings={setSettings} onStatus={setStatus}
+          // No switching systems or "Also read Genesis" on a phone (issue 76): both end at taking in a church's key, which
+          // is the Mac's own key window or clipboard (key_sheet.rs, macOS only).
+          others={onPhone() ? undefined : <OtherSystems state={sys.state} onSwitch={switchSystem} cards={openCards}
+            genesis={onGenesis ? null : <GenesisAlsoRead cards={openCards} also={sys.state.genesis} onAlso={genesis => {
+              if (!genesis) discardCards();
+              sys.setState({ ...sys.state, genesis });
+            }} />} />}
+          openAt={settingsAt} onOpenAt={() => setSettingsAt(null)} status={keptChecking ? keptFrom : withHeldAttempt(status, attemptHeld.current)} kept={keptConnection} checkingKept={keptChecking} settings={settings} onSettings={phoneStart ? settingsChosen : setSettings} onStatus={setStatus}
           onPlanService={(planId, name) => { watchedDay.named(planId, name); setWatchVersion(v => v + 1); }} cards={openCards} onDiscardCards={discardCards}
           // On another system, Planning Center's saved checks kept from before a switch count too: they hold names (release review L2).
           recordingCount={onSystem ? sys.savedChecks.length + recordings.length : recordings.length} onModel={setModelReady} onAiAnswer={how => setupMemo.set({ aiOffered: true, aiAnswer: how })} prefs={automatic.prefs}
           developer={debug ? { loop, onLoop: next => { devLoop.set(next); setLoop(next); } } : undefined}
-          sharing={sharing.settings} siri={shortcuts.settings} updates={<UpdatesSection state={updateState} nowMs={Date.parse(now)} cards={openCards} />} calendars={<CalendarSettings calendars={calendars} />}
-          onAutomatic={() => setPage("automatic")} onSetup={() => openSetup()} onCheckSetup={() => setChecking(true)} onLists={() => setPage("lists")} autostart={buildVariant.testCopy ? undefined : autostart}
+          // Not on a phone (issue 76): sharing and Siri and Shortcuts need the Mac's helpers (share_helper.rs, shortcuts.rs),
+          // and a phone's store brings new versions (updater_phone.rs).
+          sharing={onPhone() ? undefined : sharing.settings} siri={onPhone() ? undefined : shortcuts.settings}
+          updates={onPhone() ? undefined : <UpdatesSection state={updateState} nowMs={Date.parse(now)} cards={openCards} />} calendars={<CalendarSettings calendars={calendars} phone={phoneKind()} />}
+          // Not on a phone that starts on Today (review round 2, L1): its setup is the sheet and Today's first answer, with no
+          // steps to walk again; Check my setup stays, and its service row is where a service is chosen (chooseService).
+          onAutomatic={() => setPage("automatic")} onSetup={phoneStart ? undefined : () => openSetup()} onCheckSetup={() => setChecking(true)} onLists={() => setPage("lists")} autostart={buildVariant.testCopy || onPhone() ? undefined : autostart}
           onDeleteRecordings={() => { sharing.forget(); shortcuts.forget(); runner.forgetAllWriteups();
             // A church on another system: its own saved checks, and Planning Center's kept from before a switch.
             if (onSystem) {
@@ -2202,18 +2775,25 @@ export function App() {
         </>}
         {/* Outside the pages above, so guided setup or another page never unmounts it: the cards end only as KeptCards
             says (cards-page.tsx), and names beside them come only from a check of the church in use. */}
-        {(page === "cards" || cardsOpened) && <div hidden={showSetup || page !== "cards"} className="cards-kept">
-          <KeptCards check={onSystem ? sys.capture && { organization: SYSTEM_CARDS, names: sys.capture.names } : capture && { organization: capture.organization, names: capture.names }}
-            example={fictional} inUse={onSystem ? (sys.connection ? SYSTEM_CARDS : null) : onGenesis ? (sys.state.genesis ? SYSTEM_CARDS : null) : inUseOrg ?? null}
+        {(page === "cards" || cardsOpened) && <div hidden={Boolean(over) || page !== "cards"} className="cards-kept">
+          <KeptCards check={onSystem ? sys.capture && { organization: placeholderScope(sys.capture), names: sys.capture.names } : capture && { organization: capture.organization, names: capture.names }}
+            example={fictional} inUse={onSystem ? systemChurchKey : onGenesis ? (sys.state.genesis ? `genesis:${sys.state.genesis.church_id}` : null) : inUseOrg ?? null}
             discarded={cardsDiscarded} onScreen={visible} onOpenCards={setOpenCards}
             disconnected={onSystem ? !systemConnected : onGenesis ? !sys.state.genesis : status?.state === "disconnected"} signInAgain={!offPc && needsSignIn(status)}
             noNames={onGenesis ? "Genesis gives Ozzie no one's name, so no possible matches are shown." : null}
             // Each card's name is looked up in Planning Center People only with People allowed, on this page, for the church
             // in use (cards-page.tsx `KeptCards`, card-lookup.ts; owner decision 2026-11-23).
             access={offPc ? "other-system" : scopesGranted(status) === null ? "unknown" : operationsGranted(status) ? "allowed" : "not-allowed"}
-            shown={!showSetup && page === "cards"} openPerson={offPc || fictional ? null : id => { void openInPlanningCenter("person", id); }}
+            shown={!over && page === "cards"} openPerson={offPc || fictional ? null : id => { void openInPlanningCenter("person", id); }}
             notice={cardNamesNoticeMemory} /></div>}
+        {/* What Ozzie reads or changes, and that the names it reads stay here, at the foot of every page of a phone, as the
+            Mac's sidebar says it beside every page: a safety promise stays in sight. */}
+        {phone && <p className="quiet-note phone-promise"><Icon name="lock" small /><span>{promiseLine}</span></p>}
       </main>
+      {phone && !welcomeUp && <PhoneTabs current={tabOf(page)} onTab={onTab} inert={askCovers || findShown}
+        tabs={[{ ...navFor(day)[0]!, icon: "today" }, { ...navFor(day)[1]!, icon: "clock" }, { ...navFor(day)[2]!, icon: "cards" }, { id: "more", label: MORE, icon: "more" }]}
+        // Things to decide on Today's tab, where its rows are (the design's frame); Keeping watch's new ones on More's.
+        counts={{ today: { n: todayBadge, said: sundayCountText(todayBadge) }, more: { n: automaticCount, said: `${automaticCount} new` } }} />}
       {quitAsk && <QuitQuestion ask={{ ...quitAsk, checks: checksNow }} undo={changes.undoable.length ? quitUndo(changes.undoable) : null} onKeep={() => { setQuitAsk(null); quitting.keep(); }} onQuit={() => { void quitting.quit().catch(() => setQuitAsk(null)); }} />}
       {/* Over the page, Ask dims what it makes unusable; a click there or Escape closes it (review of 0.6.1: the page
           looked usable and didn't answer the mouse). */}
@@ -2226,7 +2806,19 @@ export function App() {
           here: { checked: Boolean(genesisShown.capture), chips: genesisQuestions(genesisShown.view) } } : {})}
         {...(onGenesis ? { jobsNotHere: { parse: plans.parse, text: genesisNoJobs() } } : systemAsk ?? { plans })} />
       {/* Find in Ozzie over the whole window (find-box.tsx); the app's status line stays outside, so its count is heard. */}
-      {findShown && <FindBox input={findInput} ask={askRow} asked={find.asked} onChoose={chooseFound} onAsk={text => { find.close(); handToAsk(text); }} onClose={find.close} />}
+      {findShown && <FindBox input={findInput} ask={askRow} asked={find.asked} onChoose={chooseFound} onAsk={text => { find.close(); handToAsk(text); }} onClose={find.close}
+        withoutAi={onPhone() ? (typed: string) => answersWithoutAi(routeQuestion(typed, { brief: askBrief, modelReady, canAsk: Boolean(ask), parse: (systemAsk?.plans ?? plans).parse }), modelReady) : undefined} />}
+      {/* A finding from a phone's Today, as a sheet over the page (phone-sheet.tsx), on its own service's day and clock. */}
+      {sheet && <DayProvider value={sheet.brief.day ?? day}><ChurchZone.Provider value={sheet.brief.time_zone}>
+        <FindingSheet key={sheetKey} item={sheet.item} names={sheet.names} checkedAt={sheet.brief.checked_at} zone={sheet.brief.time_zone}
+          occurrence={{ id: sheet.brief.plan.id, label: sheet.brief.plan.dates ?? null }} sunday={sheet.brief.plan.date} sender={yourName.get()} canReword={modelReady}
+          people={sheet.people ? { granted: operationsGranted(status), onAdd: () => goTo("connection") } : null} asked={sheetGone ? null : sheet.asked}
+          feedback={sheetFeedback.controls && { ...sheetFeedback.controls, undoStop: stop => { sheetFeedback.controls?.undoStop?.(stop); markUndone(); } }}
+          notice={sheetFeedback.notice} skip={sheetKey && !sheetGone ? sheetSkip(sheetKey) : null} gone={sheetGone}
+          onWriting={writing => {
+            if (selection && openSheet && sheetFacts && !sheetGone && writing !== Boolean(draft)) setSelection({ ...selection, draft: writing ? { sheet: openSheet, facts: sheetFacts } : null });
+          }} onClose={closeSheet} />
+      </ChurchZone.Provider></DayProvider>}
     </div>
     </Announcer>
   </div></ChooseAiContext.Provider></ListsTeamServices.Provider></AlsoOperationsContext.Provider></FindingServicesContext.Provider></TeamServicesContext.Provider></ListsSystemName.Provider></SystemWordsContext.Provider></DayProvider></JobsAtStakeContext.Provider>;

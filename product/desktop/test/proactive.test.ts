@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const invoke = vi.hoisted(() => vi.fn());
@@ -35,7 +36,7 @@ const decline = (c: SundayCapture) => {
   rows(c, "needed_positions").find(n => n.attributes.team_position_name === "Greeter")!.attributes.quantity = 2;
 };
 
-function harness(start: string, store = memoryStore(), base: () => SundayCapture = nov22Capture) {
+function harness(start: string, store = memoryStore(), base: () => SundayCapture = nov22Capture, phone?: () => boolean) {
   let now = start;
   let change: ((c: SundayCapture) => void) | undefined;
   let fail: unknown = null;
@@ -48,7 +49,7 @@ function harness(start: string, store = memoryStore(), base: () => SundayCapture
   const notify = vi.fn(async () => {});
   const deps: ProactiveDeps = {
     store, now: () => now, timeZone: () => ZONE, check, notify, problem: sundayProblem,
-    timers: { setInterval: () => 0, clearInterval: () => {} },
+    timers: { setInterval: () => 0, clearInterval: () => {} }, ...(phone ? { phone } : {}),
   };
   const context: ReturnType<ProactiveHooks["context"]> = { settings, rules, status: status("connected") as ConnectionStatus | null };
   const hooks: ProactiveHooks = { context: () => context, onStatus: () => {}, onCapture: vi.fn() };
@@ -149,6 +150,8 @@ describe("proactive Sunday checks while Ozzie is open", () => {
     h.set("2026-11-21T13:01:00Z"); // 7:01 AM
     await h.p.tick();
     expect(h.notify).toHaveBeenCalledTimes(1);
+    // On the Mac the release names no held notice: only a phone's goes through native code's once-only record (review 3, M).
+    expect((h.notify.mock.calls[0] as unknown[])[0] ?? {}).not.toHaveProperty("held");
     expect(h.p.view().history.find(e => e.kind === "changes")!.notice).toBe("sent-later");
     await h.p.tick();
     expect(h.notify).toHaveBeenCalledTimes(1);
@@ -477,6 +480,119 @@ describe("proactive Sunday checks while Ozzie is open", () => {
   });
 });
 
+// Ozzie on iPhone and Android (issue 76; core schedule.ts phoneLaunchSchedule, phoneTickSchedule): the phone checks when
+// Ozzie is opened and when it comes back to the screen (always_on.rs wakes the page then), never repeats a check younger
+// than the interval, and has no missed checks: being closed is what a phone does.
+describe("on a phone, the Sunday check runs when Ozzie is opened or comes back", () => {
+  beforeEach(() => invoke.mockReset());
+  const onPhone = () => true;
+
+  it("opened again before the interval runs out, it doesn't check again; opened after, it checks as Ozzie opening", async () => {
+    const store = memoryStore();
+    const first = harness("2026-11-20T15:00:00Z", store, nov22Capture, onPhone);
+    await first.launch();
+    expect(first.check).toHaveBeenCalledTimes(1);
+    first.p.stop();
+    // The phone ended Ozzie and it was opened again 20 minutes later: nothing read.
+    const quick = harness("2026-11-20T15:20:00Z", store, nov22Capture, onPhone);
+    await quick.launch();
+    expect(quick.check).not.toHaveBeenCalled();
+    expect(quick.p.view().schedule.next_run_at).toBe("2026-11-20T16:00:00.000Z");
+    quick.p.stop();
+    // Opened ten hours later: one check, as Ozzie opening, and nothing called missed.
+    const later = harness("2026-11-21T01:00:00Z", store, nov22Capture, onPhone);
+    await later.launch();
+    expect(later.check).toHaveBeenCalledTimes(1);
+    expect((later.check.mock.calls[0] as unknown[])[2]).toBe("launch");
+    expect(later.p.view().schedule.last_run).toMatchObject({ trigger: "launch", outcome: "ok" });
+    expect(later.p.view().history.map(e => e.kind)).toEqual(["first-check"]);
+    expect(later.p.view().unseen).toBe(0);
+  });
+
+  it("a new interval chosen on a phone makes nothing due early: the next check moves to the last one plus the new interval (final review, F)", async () => {
+    const h = harness("2026-11-20T15:00:00Z", memoryStore(), nov22Capture, onPhone);
+    await h.launch();
+    expect(h.check).toHaveBeenCalledTimes(1);
+    // Twenty minutes on, every 30 minutes chosen: due at 15:30, not now.
+    h.set("2026-11-20T15:20:00Z");
+    h.p.setPrefs({ ...h.p.view().prefs, intervalMinutes: 30 });
+    expect(h.p.view().schedule.next_run_at).toBe("2026-11-20T15:30:00.000Z");
+    await h.p.tick();
+    expect(h.check).toHaveBeenCalledTimes(1);
+    h.set("2026-11-20T15:31:00Z");
+    await h.p.tick();
+    expect(h.check).toHaveBeenCalledTimes(2);
+    // Then every 2 hours: nothing at the old hour, the next at 17:31.
+    h.p.setPrefs({ ...h.p.view().prefs, intervalMinutes: 120 });
+    expect(h.p.view().schedule.next_run_at).toBe("2026-11-20T17:31:00.000Z");
+    h.set("2026-11-20T16:35:00Z");
+    await h.p.tick();
+    expect(h.check).toHaveBeenCalledTimes(2);
+    expect(h.p.view().history.map(e => e.kind)).not.toContain("missed");
+  });
+
+  it("brought back to the screen, it checks once the interval has run out and not on a quick return", async () => {
+    const h = harness("2026-11-20T15:00:00Z", memoryStore(), nov22Capture, onPhone);
+    await h.launch();
+    // Back after five minutes (the page's wake on return is a tick).
+    h.set("2026-11-20T15:05:00Z");
+    await h.p.tick();
+    expect(h.check).toHaveBeenCalledTimes(1);
+    // Back after three hours in the background: one check, as Ozzie opening, nothing missed.
+    h.set("2026-11-20T18:00:00Z");
+    await h.p.tick();
+    expect(h.check).toHaveBeenCalledTimes(2);
+    expect((h.check.mock.calls[1] as unknown[])[2]).toBe("launch");
+    expect(h.p.view().history.map(e => e.kind)).not.toContain("missed");
+    // And a quick return after that one: nothing.
+    h.set("2026-11-20T18:02:00Z");
+    await h.p.tick();
+    expect(h.check).toHaveBeenCalledTimes(2);
+  });
+
+  it("a notice the phone didn't show (native's notification-unavailable: its notices or their channel off) is kept as not shown (review 1c)", async () => {
+    const store = memoryStore();
+    const first = harness("2026-11-20T15:00:00Z", store, nov22Capture, onPhone);
+    await first.launch();
+    first.p.stop();
+    // Opened again after the interval, with something worse to tell: the phone's notice isn't shown.
+    const later = harness("2026-11-20T16:30:00Z", store, nov22Capture, onPhone);
+    later.changeTo(decline);
+    later.notify.mockRejectedValueOnce("notification-unavailable");
+    await later.launch();
+    expect(later.notify).toHaveBeenCalledTimes(1);
+    expect(later.p.view().history[0]).toMatchObject({ kind: "changes", trigger: "launch", notice: "unavailable" });
+  });
+
+  it("asks whether it is on a phone when it starts, not when it is made (the page marks a phone after the controller exists)", async () => {
+    let phone = false;
+    const store = memoryStore();
+    const first = harness("2026-11-20T15:00:00Z", store, nov22Capture, () => phone);
+    await first.launch();
+    first.p.stop();
+    const again = harness("2026-11-20T15:20:00Z", store, nov22Capture, () => phone);
+    phone = true;
+    await again.launch();
+    expect(again.check).not.toHaveBeenCalled();
+  });
+
+  it("on the Mac (no phone, or a phone check that says no) a reopening checks at once and a long gap is a missed check, as before", async () => {
+    for (const phone of [undefined, () => false]) {
+      const store = memoryStore();
+      const first = harness("2026-11-20T15:00:00Z", store, nov22Capture, phone);
+      await first.launch();
+      first.p.stop();
+      const quick = harness("2026-11-20T15:20:00Z", store, nov22Capture, phone);
+      await quick.launch();
+      expect(quick.check).toHaveBeenCalledTimes(1);
+      quick.p.stop();
+      const later = harness("2026-11-21T01:00:00Z", store, nov22Capture, phone);
+      await later.launch();
+      expect(later.p.view().history.map(e => e.kind)).toContain("missed");
+    }
+  });
+});
+
 describe("changes handed to Keep Sunday covered", () => {
   beforeEach(() => invoke.mockReset());
   /** A hand-off the test settles: `true` when Keep Sunday covered decided the notice itself. */
@@ -669,12 +785,15 @@ describe("several services watched: one round reads each (owner decision 2026-11
     let now = start, task = 0;
     const changes: Record<string, ((c: SundayCapture) => void) | undefined> = {};
     const fails = new Set<string>();
+    /** Plans whose check gives up on the turn a check while Ozzie is closed holds (review 3, L1). */
+    const waitedOut = new Set<string>();
     let hold: Promise<void> | null = null;
     const check = vi.fn(async (ctx: ProactiveContext, _onStatus: unknown, _trigger: unknown, _source: unknown, onTask?: (id: string) => void) => {
       const plan = ctx.settings.planId;
       onTask?.(`task-${++task}`);
       if (plan !== MAIN && hold) await hold;
       if (fails.has(plan)) throw "provider-failure";
+      if (waitedOut.has(plan)) throw { "sunday-check": "busy-closed" };
       const base = plan === MAIN ? nov22Capture : () => ({ ...wednesdayCapture(), service_type_id: "2200", plan_id: plan });
       return captureAt(now, changes[plan], base);
     });
@@ -685,7 +804,7 @@ describe("several services watched: one round reads each (owner decision 2026-11
     const context: ProactiveContext = { settings, rules, status: status("connected"), also: [{ serviceTypeId: "2200", planId: YOUTH }] };
     const hooks: ProactiveHooks = { context: () => context, onStatus: () => {}, onCapture: vi.fn(), onAlsoCapture: vi.fn(), onAlsoFailure: vi.fn(), onChanges: vi.fn(), onAlsoDropped: vi.fn() };
     const p = createProactive(deps);
-    return { p, check, notify, found, hooks, context, store, changes, fails, set: (iso: string) => { now = iso; }, launch: async () => { p.start(hooks); await p.tick(); },
+    return { p, check, notify, found, hooks, context, store, changes, fails, waitedOut, set: (iso: string) => { now = iso; }, launch: async () => { p.start(hooks); await p.tick(); },
       /** Holds the other services' reads until the returned function is called. */
       holdOthers: () => { let release!: () => void; hold = new Promise(r => { release = r; }); return () => { hold = null; release(); }; } };
   }
@@ -750,6 +869,17 @@ describe("several services watched: one round reads each (owner decision 2026-11
     h.set("2026-11-20T16:00:00Z");
     await h.p.tick();
     expect(h.p.view().history.filter(e => e.kind === "failed").map(e => e.plan_id)).toEqual([YOUTH]);
+  });
+
+  it("the other service's check giving up on a closed run's turn is no failure of its own (review 3, L1)", async () => {
+    const h = many("2026-11-20T15:00:00Z");
+    h.waitedOut.add(YOUTH);
+    await h.launch();
+    h.set("2026-11-20T16:00:00Z");
+    await h.p.tick();
+    expect(h.p.view().history.filter(e => e.kind === "failed")).toEqual([]);
+    expect(h.hooks.onAlsoFailure).not.toHaveBeenCalled();
+    expect(h.p.view().schedule).toMatchObject({ failures: 0, last_run: { outcome: "ok" } });
   });
 
   it("a service no longer watched isn't read, and what was kept of it is forgotten", async () => {
@@ -963,5 +1093,94 @@ describe("several services: each one's own rooms are compared and told, a shared
     // Then a room clash that wasn't there: told.
     await h.next();
     expect(h.notify).toHaveBeenCalledTimes(1);
+  });
+});
+
+// On a phone, watch.json's value can win over the page's (at start, or when a write meets a newer one: device-storage.ts).
+// What the controller keeps in memory is then read again, or its next save would put the older value back.
+describe("reading again what the store keeps (a phone, when watch.json's value wins)", () => {
+  const KEPT = {
+    schedule: "ozzie.proactive.schedule.v1", history: "ozzie.proactive.history.v1", memory: "ozzie.proactive.sundays.v1", prefs: "ozzie.proactive.prefs.v1",
+    seen: "ozzie.proactive.seen.v1", everything: "ozzie.proactive.everything.v1",
+  };
+
+  it("takes the store's schedule, history, memory, preferences and seen time, tells subscribers, and never puts the old ones back", async () => {
+    const h = harness("2026-11-20T15:00:00Z");
+    h.changeTo(decline);
+    await h.launch();
+    h.set("2026-11-20T15:10:00Z");
+    h.p.markSeen();
+    expect(h.p.view().history.map(e => e.kind)).toEqual(["first-check"]);
+    const listener = vi.fn();
+    h.p.subscribe(listener);
+    // What another writer left in the store: paused, a failure in What changed, no earlier checks remembered, every
+    // two hours with the person's own quiet hours, and seen before that failure.
+    const schedule = JSON.stringify({ ...h.p.view().schedule, paused: true });
+    const history = JSON.stringify({ version: 1, entries: [{ at: "2026-11-20T15:30:00Z", kind: "failed", trigger: "scheduled", problem: "The check couldn't finish just now." }] });
+    const memory = JSON.stringify({ version: 1, sundays: {} });
+    const prefs = JSON.stringify({ intervalMinutes: 120, runOnLaunch: true, quietStart: "22:00", quietEnd: "06:00", urgentDuringQuiet: true, urgentWithinHours: 48, settled: 1 });
+    const left: [string, string][] = [[KEPT.schedule, schedule], [KEPT.history, history], [KEPT.memory, memory], [KEPT.prefs, prefs], [KEPT.seen, JSON.stringify("2026-11-20T15:00:00Z")]];
+    for (const [key, value] of left) h.store.set(key, value);
+    h.p.reload();
+    expect(listener).toHaveBeenCalledTimes(1);
+    const view = h.p.view();
+    expect(view.schedule.paused).toBe(true);
+    expect(view.history.map(e => e.kind)).toEqual(["failed"]);
+    expect(view.prefs).toMatchObject({ intervalMinutes: 120, quietStart: "22:00", quietEnd: "06:00", urgentDuringQuiet: true, urgentWithinHours: 48 });
+    expect(view.latest).toEqual({});
+    expect(view.unseen).toBe(1);
+    // Reading again writes nothing back, and the next save keeps what was read.
+    expect([h.store.get(KEPT.schedule), h.store.get(KEPT.history), h.store.get(KEPT.memory)]).toEqual([schedule, history, memory]);
+    h.p.markSeen();
+    expect(h.store.get(KEPT.history)).toBe(history);
+    expect(h.store.get(KEPT.schedule)).toBe(schedule);
+    // The memory read again is what the next check is compared with: none, so it is a first check again, not a change.
+    h.p.resume();
+    await h.p.tick();
+    expect(h.check).toHaveBeenCalledTimes(2);
+    expect(h.p.view().history.map(e => e.kind)).toEqual(["first-check", "failed"]);
+    expect(h.notify).not.toHaveBeenCalled();
+  });
+
+  it("says which keys it keeps in memory: Planning Center's own, and a church system's with the shared preferences", async () => {
+    const h = harness("2026-11-20T15:00:00Z");
+    for (const key of Object.values(KEPT)) expect(h.p.keeps(key), key).toBe(true);
+    for (const key of ["ozzie.settings.v1", "ozzie.ledger.checks.v1", "ozzie.proactive.system.schedule.v1"]) expect(h.p.keeps(key), key).toBe(false);
+    const { createSystemProactive } = await import("../src/system-watch.js");
+    const system = createSystemProactive({ store: memoryStore(), now: () => "2026-11-20T15:00:00Z", timeZone: () => ZONE, check: vi.fn(), notify: vi.fn(),
+      timers: { setInterval: () => 0, clearInterval: () => {} } });
+    expect(system.keeps("ozzie.proactive.system.schedule.v1")).toBe(true);
+    expect(system.keeps(KEPT.prefs)).toBe(true);
+    expect(system.keeps(KEPT.schedule)).toBe(false);
+  });
+
+  it("on a phone, a controller on this device's storage reads watch.json's values at start, through reloadWhenStored, as App wires it", async () => {
+    vi.resetModules();
+    const data = new Map<string, string>([[KEPT.schedule, JSON.stringify({ version: 1, paused: false, failures: 0, next_run_at: null, next_trigger: "launch", waiting_since: null, running: null, last_run: null, held: null })]]);
+    vi.stubGlobal("localStorage", {
+      get length() { return data.size; }, key: (i: number) => [...data.keys()][i] ?? null,
+      getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => { data.set(k, v); }, removeItem: (k: string) => { data.delete(k); },
+    });
+    const paused = JSON.stringify({ version: 1, paused: true, failures: 0, next_run_at: null, next_trigger: "launch", waiting_since: null, running: null, last_run: null, held: null });
+    invoke.mockImplementation(async (command: string) => command === "watch_read" ? { copied: true, entries: { [KEPT.schedule]: { value: paused, rev: 1 } } } : Promise.reject("unexpected"));
+    try {
+      const { markPhone } = await import("../src/phone.js");
+      markPhone({ classList: { add: () => {} } }, { userAgent: "Mozilla/5.0 (Linux; Android 16; Pixel 10)", maxTouchPoints: 5 });
+      const fresh = await import("../src/proactive.js");
+      const p = fresh.createProactive({ store: fresh.browserStore, now: () => "2026-11-20T15:00:00Z", timeZone: () => ZONE, check: vi.fn(), notify: vi.fn(),
+        problem: sundayProblem, timers: { setInterval: () => 0, clearInterval: () => {} } });
+      expect(p.view().schedule.paused).toBe(false);
+      fresh.reloadWhenStored([p]);
+      const { startDeviceStorage } = await import("../src/device-storage.js");
+      await startDeviceStorage();
+      expect(data.get(KEPT.schedule)).toBe(paused);
+      expect(p.view().schedule.paused).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+      invoke.mockReset();
+    }
+    // App wires both of its controllers at once, beside where it makes them.
+    const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
+    expect(app).toMatch(/\nconst systemProactive = desktopSystemProactive\(\);\n(?:\/\/ .*\n)*reloadWhenStored\(\[proactive, systemProactive\]\);\n/u);
   });
 });

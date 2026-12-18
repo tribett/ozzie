@@ -19,8 +19,17 @@ const native = vi.hoisted(() => ({
   sent: [] as { command: string; args: Record<string, unknown> }[],
   /** Native's order of statuses (connections.rs `revision`): a sign-in starting or ending is a newer one. */
   revision: 1,
+  /**
+   * Native's numbers (core oauth.rs `ConnectionStatus::began`): each connection as it is made and each sign-in as it
+   * begins gets a newer one, which its statuses carry. `signIn`: the last sign-in's, which the sign-in command answers
+   * with (`sign_in`) and the connection it ends in carries on.
+   */
+  number: 1,
+  signIn: 0,
   /** How many checks of the saved sign-in fail to start before one runs. */
   checkFails: 0,
+  /** While set, the sign-in command answers only once it settles (an answer that comes after a status read). */
+  held: null as Promise<void> | null,
 }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (command: string, args: Record<string, unknown> = {}) => {
@@ -32,11 +41,13 @@ vi.mock("@tauri-apps/api/core", () => ({
       case "check_saved_connection": {
         // A check of a saved sign-in that couldn't start (a sign-in or Disconnect under way): nothing changed.
         if (native.checkFails > 0) { native.checkFails -= 1; throw { authentication: "busy" }; }
-        // Under way: a newer status, the church being checked, how an attempt ended cleared (connections.rs `prepare_as`).
-        if (native.status) native.status = { ...native.status, state: "checking", last_attempt: undefined, in_use: undefined, checked_at_ms: null, revision: ++native.revision };
+        // Under way: a newer status, the church being checked on a connection made for the check, how an attempt ended
+        // cleared (connections.rs `prepare_as`).
+        const made = ++native.number;
+        if (native.status) native.status = { ...native.status, state: "checking", last_attempt: undefined, in_use: undefined, checked_at_ms: null, began: made, revision: ++native.revision };
         await new Promise(r => setTimeout(r, 1500));
         // A check starts a newer status than any before it (connections.rs `prepare_as`), and clears how an attempt ended.
-        if (native.keychain && args.organization === native.keychain.organization) native.status = { ...native.keychain, revision: ++native.revision };
+        if (native.keychain && args.organization === native.keychain.organization) native.status = { ...native.keychain, began: made, revision: ++native.revision };
         return native.status;
       }
       // Settings' list of services: native reads only on a checked connection (main.rs `session_auth`), so a saved
@@ -62,11 +73,17 @@ vi.mock("@tauri-apps/api/core", () => ({
       case "operations_reads": return native.reads;
       case "set_operations_reads": native.reads = args.on === true; return native.reads;
       // A sign-in starts in the browser: native waits for Allow, a newer status than any read before it.
-      case "connect_planning_center_app": native.status = { ...native.status, state: "waiting", problem: null, revision: ++native.revision }; return native.status;
+      case "connect_planning_center_app": {
+        native.signIn = ++native.number;
+        native.status = { ...native.status, state: "waiting", problem: null, began: native.signIn, revision: ++native.revision };
+        const answer = { ...native.status, sign_in: native.signIn };
+        if (native.held) await native.held;
+        return answer;
+      }
       // Cancel sign-in: native puts the church it replaced back in use (its saved sign-in, not checked again yet) and keeps
       // how the attempt ended (connections.rs `abandoned`).
-      case "cancel_connection": native.status = { ...native.keychain, state: "stored-unchecked", checked_at_ms: null, scopes: undefined, problem: null,
-        last_attempt: { state: "cancelled", organization: "", checked_at_ms: null, source: "", problem: null }, revision: ++native.revision }; return null;
+      case "cancel_connection": native.status = { ...native.keychain, state: "stored-unchecked", checked_at_ms: null, scopes: undefined, problem: null, began: ++native.number,
+        last_attempt: { state: "cancelled", organization: "", checked_at_ms: null, source: "", problem: null, began: native.signIn }, revision: ++native.revision }; return null;
       default: return new Promise(() => {});
     }
   }),
@@ -105,7 +122,8 @@ beforeEach(async () => {
   const path = `sunday-${ORG}-92902197-1763218810000.json`;
   native.recordings = [{ organization: ORG, plan_id: "92902197", completed_at: "2026-11-15T15:00:10Z", path_id: path }];
   native.saved.set(path, { ...withFictionalOperationsOff(nov22Capture()), kind: "recording" });
-  native.keychain = { ...CHECKED }; native.status = null; native.reads = false; native.sent = []; native.revision = 1; native.checkFails = 0;
+  native.keychain = { ...CHECKED }; native.status = null; native.reads = false; native.sent = []; native.revision = 1; native.checkFails = 0; native.held = null;
+  native.number = 1; native.signIn = 0;
   (await import("../src/operations-reads.js")).resetOperationsReads();
 });
 afterEach(async () => { await unmount?.(); unmount = null; vi.useRealTimers(); });
@@ -176,7 +194,7 @@ describe("Services only, after the first check", () => {
     expect(sent("connect_planning_center_app")).toEqual([{ operations: true, purpose: "operations" }]);
     await waitFor(app, "Waiting for you to choose Allow in your browser");
     expect(page()).toContain("Finish setting up");
-    native.status = { ...CHECKED, scopes: "services-and-operations", revision: ++native.revision };
+    native.status = { ...CHECKED, scopes: "services-and-operations", began: native.signIn, revision: ++native.revision };
     const { act } = await import("react");
     for (let i = 0; i < 10 && sent("set_operations_reads").length === 0; i++) { await act(async () => { await vi.advanceTimersByTimeAsync(500); }); await app.settle(5); }
     expect(sent("set_operations_reads")).toEqual([{ on: true, pressed: false }]);
@@ -246,12 +264,81 @@ describe("Services only, after the first check", () => {
     await go(app, "Services");
     expect(page()).toContain("Waiting for you to choose Allow in your browser");
     // The person chooses Allow; Planning Center grants Calendar, People and Groups.
-    native.status = { ...CHECKED, scopes: "services-and-operations", revision: ++native.revision };
+    native.status = { ...CHECKED, scopes: "services-and-operations", began: native.signIn, revision: ++native.revision };
     await waitFor(app, "Planning Center added Calendar, People and Groups.");
     expect(sent("set_operations_reads")).toEqual([{ on: true, pressed: false }]);
     expect(native.reads).toBe(true);
     expect(page()).not.toContain(BUTTON);
   }, 90_000);
+});
+
+describe("a status of the church read before the sign-in began (review 2026-12-10 round 3, finding 4)", () => {
+  it("back from native with the sign-in's revision, it says nothing of the sign-in; the sign-in's own grant turns the reads on", async () => {
+    const app = await launch();
+    await go(app, "Services");
+    await waitFor(app, CARD);
+    await press(app, BUTTON);
+    await waitFor(app, "Waiting for you to choose Allow in your browser");
+    // A status read of the church, paused before the sign-in began, resumes with the sign-in's revision: connected
+    // with Services only, as the church was, with the church's own older number.
+    native.status = { ...CHECKED, began: 1, revision: native.revision };
+    const { act } = await import("react");
+    for (let i = 0; i < 4; i++) { await act(async () => { await vi.advanceTimersByTimeAsync(500); }); await app.settle(5); }
+    expect(page()).not.toContain("Planning Center didn't add Calendar, People and Groups");
+    expect(sent("set_operations_reads")).toEqual([]);
+    // The sign-in's own grant.
+    native.status = { ...CHECKED, scopes: "services-and-operations", began: native.signIn, revision: ++native.revision };
+    await waitFor(app, "Planning Center added Calendar, People and Groups.");
+    expect(sent("set_operations_reads")).toEqual([{ on: true, pressed: false }]);
+  }, 60_000);
+});
+
+describe("a sign-in that ended before its command answered, then the church kept checked again (review 2026-12-10 round 4, finding 3)", () => {
+  it("the end is still said once the answer comes, though App's own check of the church kept cleared it meanwhile", async () => {
+    const app = await launch();
+    await go(app, "Services");
+    await waitFor(app, CARD);
+    let release: () => void = () => {};
+    native.held = new Promise<void>(resolve => { release = resolve; });
+    const checks = sent("check_saved_connection").length;
+    await press(app, BUTTON);
+    // An iPhone's sheet that failed at once: native puts the church back, not checked again yet, and keeps how the
+    // sign-in ended (connections.rs `abandoned`), before the sign-in command has answered.
+    native.status = { ...native.keychain, state: "stored-unchecked", checked_at_ms: null, scopes: undefined, problem: null, began: ++native.number,
+      last_attempt: { state: "failed", organization: "", checked_at_ms: null, source: "", problem: "invalid-callback", began: native.signIn }, revision: ++native.revision };
+    // App reads it and checks that church at once (kept-connection.ts), which clears how the sign-in ended.
+    const { act } = await import("react");
+    const checked = () => sent("check_saved_connection").length > checks && native.status?.state === "connected";
+    for (let i = 0; i < 20 && !checked(); i++) { await act(async () => { await vi.advanceTimersByTimeAsync(500); }); await app.settle(5); }
+    expect(checked()).toBe(true);
+    for (let i = 0; i < 4; i++) { await act(async () => { await vi.advanceTimersByTimeAsync(500); }); await app.settle(5); }
+    // Only now does the sign-in command answer.
+    await act(async () => { release(); await tick(); });
+    await waitFor(app, "Ozzie couldn't finish connecting just now.");
+    expect(sent("set_operations_reads")).toEqual([]);
+  }, 60_000);
+});
+
+describe("a paused status read during a one-click hand-over (review 2026-12-10 round 4, finding 2)", () => {
+  it("delivers checking first at the hand-over's revision, then the bound connection: the reads still go on", async () => {
+    const app = await launch();
+    await go(app, "Services");
+    await waitFor(app, CARD);
+    await press(app, BUTTON);
+    await waitFor(app, "Waiting for you to choose Allow in your browser");
+    // A status read that found the one-click sign-in before or during its hand-over resumes before the bound status,
+    // with the hand-over's revision: native reports Checking with the sign-in's number, never Cancelled.
+    const handedRev = ++native.revision;
+    native.status = { ...native.status, state: "checking", began: native.signIn, revision: handedRev };
+    const { act } = await import("react");
+    for (let i = 0; i < 3; i++) { await act(async () => { await vi.advanceTimersByTimeAsync(500); }); await app.settle(5); }
+    expect(page()).not.toContain("Nothing changed.");
+    expect(sent("set_operations_reads")).toEqual([]);
+    // The bound connection's own status, carrying the same sign-in number and the same revision.
+    native.status = { ...CHECKED, scopes: "services-and-operations", began: native.signIn, revision: handedRev };
+    await waitFor(app, "Planning Center added Calendar, People and Groups.");
+    expect(sent("set_operations_reads")).toEqual([{ on: true, pressed: false }]);
+  }, 60_000);
 });
 
 describe("a sign-in for the church already connected (review items 4 and 7)", () => {
@@ -312,6 +399,56 @@ describe("a sign-in for the church already connected (review items 4 and 7)", ()
     expect(tagged("ASIDE").textContent).toContain("Planning Center: Fictional Grace Church");
   }, 90_000);
 
+  for (const withReads of [false, true]) {
+    it(`while Connect again is still opening on this Mac (${withReads ? "with rooms on" : "Services only"}), every competing connection and access button disables as on main (review round 10, finding 1)`, async () => {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const { act } = await import("react");
+      const base = vi.mocked(invoke).getMockImplementation()!;
+      native.reads = withReads;
+      native.keychain = withReads
+        ? { ...CHECKED, scopes: "services-and-operations" }
+        : { ...CHECKED };
+      let releaseOpen: (() => void) | null = null;
+      let holdOpen = true;
+      try {
+        vi.mocked(invoke).mockImplementation((async (command: string, args?: unknown) => {
+          if (command === "connect_planning_center_app" && holdOpen) {
+            native.sent.push({ command, args: (args ?? {}) as Record<string, unknown> });
+            await new Promise<void>(resolve => { releaseOpen = resolve; });
+            holdOpen = false;
+            native.signIn = ++native.number;
+            native.status = { ...native.status, state: "waiting", problem: null, began: native.signIn, revision: ++native.revision };
+            return { ...native.status, sign_in: native.signIn };
+          }
+          return await base(command, args as never);
+        }) as typeof base);
+
+        const app = await launch();
+        await go(app, "Settings");
+        await waitFor(app, "Connected. Planning Center confirmed Fictional Grace Church");
+        const labels = withReads
+          ? ["Connect again", "Check the connection", "Disconnect Planning Center", "Turn off rooms, follow-ups and group events", "Connect again with Services only", "Also read Check-Ins counts", "Also read signup counts"]
+          : ["Connect again", "Check the connection", "Disconnect Planning Center", "Also check rooms, follow-ups and group events", "Also read Check-Ins counts", "Also read signup counts"];
+        for (const label of labels) expect(off(label), `${label} before open`).toBe(false);
+
+        const btn = button("Connect again")!;
+        expect(btn).toBeDefined();
+        await act(async () => { dom.press(btn as never); await tick(); });
+
+        // Before the native open call returns (and before Waiting arrives), all competing connection/access buttons
+        // on the Mac must disable just as `working` disabled them on main (d771ae0f).
+        for (const label of labels) expect(off(label), `${label} while opening`).toBe(true);
+
+        await act(async () => { releaseOpen?.(); await tick(); });
+        await waitFor(app, "Finish signing in in your browser.");
+        expect(off("Cancel sign-in")).toBe(false);
+        await press(app, "Cancel sign-in");
+      } finally {
+        vi.mocked(invoke).mockImplementation(base);
+      }
+    }, 90_000);
+  }
+
   // Issue 72 (seen live in 0.14.0, the same code in 0.13.0): a sign-in that expired with the church kept in use left its
   // saved sign-in unchecked, which native reads refuse, so the list of services said "Connect Planning Center first"
   // beside the Connected line until "Check the connection" was pressed.
@@ -327,8 +464,8 @@ describe("a sign-in for the church already connected (review items 4 and 7)", ()
       const rechecks = sent("check_saved_connection").length, lists = sent("list_service_types").length;
       // The attempt ends without connecting: native puts the church back in use, not checked again yet (connections.rs
       // `abandoned`), and keeps how it ended. A refusal in the browser ends as cancelled, with "denied" as its problem.
-      native.status = { ...native.keychain, state: "stored-unchecked", checked_at_ms: null, scopes: undefined, problem: null, revision: ++native.revision,
-        last_attempt: { state: ended === "denied" ? "cancelled" : ended, organization: "", checked_at_ms: null, source: "", problem: ended === "cancelled" ? null : ended } };
+      native.status = { ...native.keychain, state: "stored-unchecked", checked_at_ms: null, scopes: undefined, problem: null, began: ++native.number, revision: ++native.revision,
+        last_attempt: { state: ended === "denied" ? "cancelled" : ended, organization: "", checked_at_ms: null, source: "", problem: ended === "cancelled" ? null : ended, began: native.signIn } };
       await waitFor(app, `${line} Ozzie still uses Fictional Grace Church.`);
       // Ozzie checks the church's saved sign-in once, as "Check the connection" does, and then lists the services again.
       await waitFor(app, "Sunday, December 6 · 9:30 AM");
@@ -353,8 +490,8 @@ describe("a sign-in for the church already connected (review items 4 and 7)", ()
     await waitFor(app, "Sunday, December 6 · 9:30 AM");
     await press(app, "Connect again");
     await waitFor(app, "Finish signing in in your browser.");
-    native.status = { ...native.keychain, state: "stored-unchecked", checked_at_ms: null, scopes: undefined, problem: null, revision: ++native.revision,
-      last_attempt: { organization: "", checked_at_ms: null, source: "", ...attempt } };
+    native.status = { ...native.keychain, state: "stored-unchecked", checked_at_ms: null, scopes: undefined, problem: null, began: ++native.number, revision: ++native.revision,
+      last_attempt: { organization: "", checked_at_ms: null, source: "", began: native.signIn, ...attempt } };
     native.checkFails = checkFails;
     return app;
   }
@@ -493,7 +630,7 @@ describe("a People grant for a note's To line starts nothing else (review M1)", 
     // Native starts a new sign-in, which stops the first: each says what it is for.
     expect(sent("connect_planning_center_app")).toEqual([{ operations: true, purpose: "operations" }, { operations: true, purpose: "people-for-to" }]);
     // Planning Center grants Calendar, People and Groups to the To line's sign-in.
-    native.status = { ...CHECKED, scopes: "services-and-operations", revision: ++native.revision };
+    native.status = { ...CHECKED, scopes: "services-and-operations", began: native.signIn, revision: ++native.revision };
     const { act } = await import("react");
     for (let i = 0; i < 12; i++) { await act(async () => { await vi.advanceTimersByTimeAsync(500); }); await app.settle(5); }
     // The note opens addressed, and nothing turned the reads on.
@@ -503,6 +640,42 @@ describe("a People grant for a note's To line starts nothing else (review M1)", 
     // The offer's card says what is true now: the access is held, and the reads are still off until a person turns them on.
     await waitFor(app, "Your connection already includes Calendar, People and Groups, so this needs no new sign-in.");
     expect(page()).not.toContain("Planning Center added Calendar, People and Groups.");
+  }, 90_000);
+
+  it("an immediate People sign-in failure kept by a check before connect_planning_center_app answers still says failed under App (review round 5, finding 4)", async () => {
+    vi.setSystemTime(new Date("2026-11-20T15:05:00Z"));
+    const app = await launch();
+    await go(app, "Services");
+    await waitFor(app, CARD);
+    const note = all(tagged("MAIN")).find(n => n.tagName === "BUTTON" && n.textContent === "Prepare a note");
+    if (!note) throw new Error(`no "Prepare a note" in: ${page().slice(0, 1500)}`);
+    await app.act(async () => { dom.press(note as never); await tick(); });
+    await app.settle();
+    await press(app, "Open in Mail");
+    await waitFor(app, "Fill in who it's to?");
+    let release: () => void = () => {};
+    native.held = new Promise<void>(resolve => { release = resolve; });
+    await press(app, "Allow People access in my browser");
+    expect(sent("connect_planning_center_app")).toEqual([{ operations: true, purpose: "people-for-to" }]);
+    // Immediate failure restores the prior church, which App's keptCheck checks and clears before connect_planning_center_app answers.
+    native.status = {
+      ...CHECKED,
+      state: "stored-unchecked",
+      checked_at_ms: null,
+      began: ++native.number,
+      last_attempt: { state: "failed", organization: "", checked_at_ms: null, source: "", problem: "phone-failed", began: native.signIn },
+      revision: ++native.revision,
+    };
+    const { act } = await import("react");
+    const checksBefore = sent("check_saved_connection").length;
+    const checked = () => sent("check_saved_connection").length > checksBefore && native.status?.state === "connected";
+    for (let i = 0; i < 20 && !checked(); i++) { await act(async () => { await vi.advanceTimersByTimeAsync(500); }); await app.settle(5); }
+    expect(checked()).toBe(true);
+    expect((native.status as Record<string, unknown>).last_attempt).toBeUndefined();
+    await act(async () => { release(); await tick(); });
+    for (let i = 0; i < 6; i++) { await act(async () => { await vi.advanceTimersByTimeAsync(500); }); await app.settle(5); }
+    expect(page()).toContain("Ozzie couldn't finish connecting just now. Nothing changed. Try again in a moment.");
+    expect(page()).not.toContain("Planning Center didn't add People");
   }, 90_000);
 });
 

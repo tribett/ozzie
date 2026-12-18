@@ -123,8 +123,11 @@ describe("a job's write-up stays where it is kept", () => {
     // review G, N2): the one funnel every status passes through forgets them, and each path goes through it.
     const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
     expect(app).toMatch(/onDeleteRecordings=\{\(\) => \{[^}]*runner\.forgetAllWriteups\(\)/u);
-    const funnel = /const setStatus = useCallback\(\(next: ConnectionStatus \| null\) => \{[^]*?\n {2}\}, \[\]\);/u.exec(app)?.[0] ?? "";
-    expect(funnel).toMatch(/if \(next\?\.state === "disconnected"\) runner\.forgetAllWriteups\(\);\n\s*setShownStatus\(next\);/u);
+    const funnel = /const setStatus = useCallback\(\(next: ConnectionStatus \| null\) => \{[^]*?\n {2}\}, \[forgetStartCards\]\);/u.exec(app)?.[0] ?? "";
+    // The phone-only choice memory is cleared after the unconditional write-up rule, before status is published.
+    // Its own disconnect/connection branches may be nested: match the outer block at the funnel's indentation.
+    expect(funnel).toMatch(/\n {4}if \(next\?\.state === "disconnected"\) runner\.forgetAllWriteups\(\);\n {4}if \(onPhone\(\)\) \{[^]*?\n {4}\}\n {4}setShownStatus\(next\);/u);
+    expect(funnel.split("runner.forgetAllWriteups();")[1]).not.toMatch(/\breturn\b/u);
     // Nothing sets the shown status any other way.
     expect(app.match(/setShownStatus\(/gu)).toHaveLength(1);
     // The status poll, the scheduler, the launch check, and Settings and setup.

@@ -4,6 +4,7 @@
 import type { Company, DownloadRefusal, KeyProvider, KeyVerdict, LocalAdvice, LocalApp, LocalVerdict, ModelEnd, ModelPhase, ModelRemoved, ModelSize, OllamaEnd,
   OllamaPhase, OllamaRefusal, OllamaReveal, OtherAi, PaidEnd, Provider } from "./onboarding-bridge.js";
 import type { SystemWords } from "./church-system.js";
+import { onThisPhone } from "./phone-words.js";
 import { answersLeft, calendarDay, monthLimitText, NO_PLAN_TEXT, noPlan, paused, pausedLine, pausedWhen, resetDay, type ManagedAccount, type ModelStatus } from "./model.js";
 
 /** The three companies Ozzie knows, by their product and company names (spec S8a's cards). */
@@ -50,6 +51,11 @@ export const NEEDS_AI = {
   badge: "Needs AI",
   ask: "Ask Ozzie needs AI, but everything else in Ozzie works without it.",
   look: "Asking Ozzie to look at who could help needs AI, but everything else in Ozzie works without it.",
+  /** The same on a phone, where AI can't be set up yet (issue 76): no step on is offered. */
+  get askPhone() { return onThisPhone("Ask Ozzie needs AI to answer that, and AI can't be set up on this phone yet. Everything else in Ozzie works without it."); },
+  /** Above any question on a phone: what Ask does there without AI (ask-panel.tsx `routeQuestion`). */
+  panelPhone: "Without AI, Ask Ozzie can say what it can do, take on keeping an eye on your service, and answer questions about kids teams and background checks. Other questions need AI.",
+  get lookPhone() { return onThisPhone("Asking Ozzie to look at who could help needs AI, and AI can't be set up on this phone yet. Everything else in Ozzie works without it."); },
 } as const;
 
 // ---- S6 Ozzie can do more with AI --------------------------------------------------------------------------------
@@ -125,6 +131,17 @@ export const CHOICE = {
    * there's no AI screen, no "Choose how Ozzie uses AI", and Settings' AI section says only this.
    */
   genesis: "For a church on Genesis, nothing in Ozzie uses AI yet, so there's nothing to set up.",
+  /**
+   * The AI step and Settings' AI section on a phone (issue 76, coordinator 2026-12-03): no way to turn AI on there yet.
+   * Ozzie's AI connects by opening the browser with the Mac's /usr/bin/open (main.rs `managed_connect`), and a key can't
+   * be taken in (key_sheet.rs, macOS only), so no card is shown and nothing offers a choice. What works without AI is
+   * said as Ask does it (ask-panel.tsx `routeQuestion`): its list of what Ozzie can do, a request to keep an eye on the
+   * service, and kids-team questions are answered with no AI.
+   */
+  get phoneTitle() { return onThisPhone("AI can't be set up on this phone yet"); },
+  get phone() { return onThisPhone("AI can't be set up on this phone yet. Everything else in Ozzie works without it."); },
+  phoneBody: "Everything else in Ozzie works without it. Without AI, Ask Ozzie can still say what it can do, take on keeping an eye on your service, and answer questions about kids teams and background checks from what it read; other questions, rewording a note and looking at who could help need AI.",
+  phoneGo: "Continue without AI",
 } as const;
 /**
  * The examples S6 lists for the church's system, leaving out any that isn't true there (issue 65). Breeze ties no team to

@@ -1,6 +1,6 @@
 import { onChurchClock, otherClock, timesText, titleOnlyDate } from "../../../core/src/service-day.js";
 import { createContext, Fragment, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
-import { blockoutCounted, blockoutRoles, blockoutTime, blockoutWhen, byServiceTime, findingTime, rolesUnchecked as coreRolesUnchecked, shownUncertainties, sundayShownCount, type BriefPerson, type Finding, type Roster, type RosterRole, rosterSummary, type SundayBrief } from "../../../core/src/sunday-brief.js";
+import { blockoutCounted, blockoutRoles, blockoutTime, blockoutWhen, byServiceTime, findingTime, rolesUnchecked as coreRolesUnchecked, shownUncertainties, sundayShownCount, type BriefPerson, type Finding, type Roster, type RosterRole, rosterSummary, type StandingGaps, type SundayBrief } from "../../../core/src/sunday-brief.js";
 import type { ServingInterval } from "../../../core/src/coverage.js";
 import type { SundayCapture } from "../../../core/src/sunday-capture.js";
 import { useSystemWords, type SystemWords } from "./church-system.js";
@@ -33,12 +33,19 @@ import { zoneLabel } from "./proactive-page.js";
 import { DayProvider, SUNDAY_WORDS, useDay, type DayWords } from "./day-words.js";
 import { DayName, dayName } from "./day-phrases.js";
 import { useAnnounce } from "./announce.js";
+import { onPhone } from "./phone.js";
+import { PHONE_SERVICE } from "./finish-list.js";
+import { onThisDevice, onThisPhone, staysOnPhone, thisDevice } from "./phone-words.js";
+import { shareNote } from "./phone-share.js";
 import {
   LOOK_DRAFT, LOOK_FAILED, LOOK_NOT_COVERED, LOOK_NOT_LOOKED, LOOK_NOTE, LOOK_NOTHING, lookShortened, type AskTurn, type Look, type PeopleLabel,
 } from "./harness-bridge.js";
+import { deviceStorage, type DeviceStore } from "./device-storage.js";
 
 type Names = Record<string, string>;
 const nameOf = (names: Names, id: string | undefined) => (id && Object.hasOwn(names, id) && names[id]) || "Someone on the team";
+/** A person's name as every card says it, "Someone on the team" when the check didn't name them (a phone's note sheet too). */
+export const personName = nameOf;
 /** One "Looks good — I'll send it" mark as the page shows it: whose, the words, and Undo. App keeps the marks (asked.ts). */
 export interface AskedLine { key: string; person_id: string; text: string; undo: () => void }
 /**
@@ -48,10 +55,19 @@ export interface AskedLine { key: string; person_id: string; text: string; undo:
 export interface AskedSlot { lines: readonly AskedLine[]; onMark: (finding: Finding, person: string) => void }
 /** What a note offers once it's ready: the mark for it if there is one, or the click that makes one. */
 type NoteMark = { line: AskedLine | null; onMark: () => void } | null;
-const markFor = (asked: AskedSlot | null | undefined, finding: Finding, person: string | undefined): NoteMark =>
+export const markFor = (asked: AskedSlot | null | undefined, finding: Finding, person: string | undefined): NoteMark =>
   asked && person ? { line: asked.lines.find(l => l.key === finding.key && l.person_id === person) ?? null, onMark: () => asked.onMark(finding, person) } : null;
 export const LOOKS_GOOD = "Looks good — I'll send it";
 export const LOOKS_GOOD_HELP = "Marks it on this Mac so this page and Today show you said you'd ask. Nothing is sent and Planning Center doesn't change.";
+/**
+ * On a phone (owner decision 2026-12-09, phone-native design 4): "Looks good — I'll send it" hands the note to the phone's
+ * own share sheet (phone-share.ts), where the person chooses the app and sends it; Ozzie never sends. Said under it, with
+ * the mark's own effect when the note has one. Proposed words, on the owner's wording read-through.
+ */
+export const SHARE_HELP = "Opens your phone's share sheet so you can choose how to send the note. Ozzie never sends it.";
+export const SHARE_MARK_HELP = "This phone also notes that you said you'd ask, so this page and Today show it. Nothing changes in Planning Center.";
+/** The share sheet didn't open: the note can still be copied. */
+export const SHARE_FAILED = "Your phone's share sheet didn't open. You can copy the note instead.";
 /** Under a note Ozzie drafted (spec §6), claiming only what is true: the names Ozzie reads are replaced (re-check NM4). */
 /** On the example church's page: where the way to one's own church is (the band's button). */
 export const SET_UP_LINE = "To see your own church, press Set up my church at the top.";
@@ -68,7 +84,67 @@ export const CHECK_CONNECTION = "Check the connection";
 export const rolesUnchecked = (roles: number) => coreRolesUnchecked(roles);
 /** That gap's facts on a brief, when that is its only gap; null otherwise. */
 export const roleFactsOf = (brief: Pick<SundayBrief, "findings"> | null | undefined) => brief?.findings.find(f => f.kind === "worth-a-look")?.role_facts ?? null;
+/**
+ * What a check can't vouch for, said first in this page's lede and in a phone's answer (phone-today.tsx): out of date (read
+ * more than 30 minutes ago, when it shows no decisions at all), or a part not read, so never said as "nothing" (MASTER-SPEC
+ * §2). A merged check of several services with more than one gap says the part, not one service's roles. Null: neither.
+ */
+export function checkLimit(brief: Pick<SundayBrief, "stale" | "findings"> | null | undefined, d: Pick<DayWords, "thisOne">): string | null {
+  if (!brief) return null;
+  if (brief.stale) return "This check is out of date, so it isn't a current picture.";
+  const gaps = brief.findings.filter(f => f.kind === "worth-a-look");
+  if (!gaps.length) return null;
+  const roles = gaps.length === 1 ? roleFactsOf(brief) : null;
+  return roles ? `${rolesUnchecked(roles.roles)}, so this isn't a full picture.` : partNotChecked(d);
+}
+/** `checkLimit`'s words for a part not read, which a phone's answer also says for a check read in part (phone-today.tsx). */
+export const partNotChecked = (d: Pick<DayWords, "thisOne">) => `Part of ${d.thisOne} couldn't be checked, so this isn't a full picture.`;
+/**
+ * Gaps that stand from check to check (core sunday-brief.ts StandingGaps), named as a phone says them in place of its general
+ * warning (owner decision 2026-12-09: a warning that shows every day stops being read): "Ozzie couldn't check 1 person's
+ * repeating blockouts.", "Ozzie couldn't check 3 people's background checks.", and both in one sentence: "Ozzie couldn't
+ * check 1 person's repeating blockouts and 2 people's background checks." Blockouts are "repeating" only when every one
+ * that couldn't be checked repeats. People counted, never named; each once. Null when there is nothing to name. Proposed
+ * words, on the owner's wording read-through.
+ */
+export function standingGapsText(gaps: StandingGaps): string | null {
+  const people = (n: number) => n === 1 ? "1 person's" : `${n} people's`;
+  const blocked = new Set([...gaps.blockouts_repeating, ...gaps.blockouts_other]).size;
+  const checks = new Set(gaps.background_checks).size;
+  const parts = [
+    ...(blocked ? [`${people(blocked)} ${gaps.blockouts_other.length ? "" : "repeating "}blockouts`] : []),
+    ...(checks ? [`${people(checks)} ${checks === 1 ? "background check" : "background checks"}`] : []),
+  ];
+  return parts.length ? `Ozzie couldn't check ${parts.join(" and ")}.` : null;
+}
+/**
+ * What the check can't vouch for on a phone, in the same words in its answer (phone-today.tsx) and in this page's lede
+ * there, so the two agree (round 3 of the review, L): `checkLimit`'s words first; then, for a check read in part that they
+ * don't cover (background checks, someone's blockouts or a time zone held back, which only the page's "What wasn't checked"
+ * lists, with nothing failed or Worth a look; round 2 of the review, M), the gaps named when each stands from check to
+ * check (`standingGapsText`, owner decision 2026-12-09), else their words for a part not read. Named standing gaps follow
+ * the answer on both Today and this page's lede (owner decisions 2026-12-09 and 2026-12-11); other limits come first in
+ * the lede, and on Today follow the count or stand in place of an empty answer. A Mac says `checkLimit` alone. Null:
+ * nothing to say.
+ */
+export function phoneGap(brief: Pick<SundayBrief, "stale" | "findings" | "partial" | "standing_gaps">, d: Pick<DayWords, "thisOne">): { text: string; named: boolean } | null {
+  const limit = checkLimit(brief, d);
+  if (limit !== null) return { text: limit, named: false };
+  if (!brief.partial) return null;
+  const named = brief.standing_gaps ? standingGapsText(brief.standing_gaps) : null;
+  return named ? { text: named, named: true } : { text: partNotChecked(d), named: false };
+}
+/** `phoneGap`'s words alone (see `phoneGap` for whether a limit precedes or follows the answer). */
+export const phoneLimit = (brief: Pick<SundayBrief, "stale" | "findings" | "partial" | "standing_gaps">, d: Pick<DayWords, "thisOne">): string | null =>
+  phoneGap(brief, d)?.text ?? null;
 export const DRAFT_FOOTER = "Ozzie never sends a message for you. The AI sees stand-ins like [Volunteer A] instead of the names Ozzie reads from Planning Center.";
+/** The same footer on a phone (issue 76): a phone can't set up AI yet, so it has no AI to speak of. */
+export const DRAFT_FOOTER_PHONE = "Ozzie never sends a message for you.";
+/** Under a note Ozzie wrote itself with no AI (team leader, reminder). */
+export const WRITTEN_HERE = "Ozzie never sends a message for you. This note was written on this Mac; nothing in it went to an AI.";
+/** The same on a phone: what Ozzie did, not what reached an AI, since the phone's own assistant can see the screen when
+ *  asked (privacy review of the phone apps, M3). */
+export const WRITTEN_HERE_PHONE = "Ozzie never sends a message for you. This note was written on this phone, and Ozzie sent nothing in it to an AI.";
 
 /** Opens a Planning Center page by id (planning-center-pages.ts): App passes it for a real check, never the example. */
 export type OpenPlanningCenter = (page: PlanningCenterPage, id: string) => Promise<boolean>;
@@ -110,7 +186,7 @@ const clock = (iso: string, zone: string | null) => new Date(iso).toLocaleTimeSt
 const churchTime = (iso: string, zone: string | null) =>
   new Date(iso).toLocaleString("en-US", { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", ...onChurchClock(zone) });
 /** The church's time zone of the check on this page (SundayPage gives it); null outside a page, so this Mac's clock. */
-const ChurchZone = createContext<string | null>(null);
+export const ChurchZone = createContext<string | null>(null);
 const macZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 /** When a card's time is: its service time, or the watched service by its real day ("this Wednesday") when it has none. */
 /**
@@ -122,6 +198,11 @@ const macZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 const UntimedWhen = createContext<string | null>(null);
 const when = (i: ServingInterval | null, d: DayWords, untimed: string | null, zone: string | null) =>
   i ? `${new Date(i.starts_at).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", ...onChurchClock(zone) })} at ${clock(i.starts_at, zone)}` : untimed ?? d.thisOne;
+/** A finding's role and when, as the line above its card's title says them ("Sound · Sunday, December 13 at 9:30 AM"). */
+export const whereText = (finding: Finding, d: DayWords, zone: string | null): string | null =>
+  finding.position ? `${finding.position.name} · ${when(finding.position.interval, d, null, zone)}` : null;
+/** When a check read something, as a card's "Checked …" says it. */
+export const checkedText = (iso: string) => time(iso);
 const plainReasons: [RegExp, string][] = [
   [/^Recorded team membership.*/, "On this team in Planning Center. No blockout or other schedule overlaps this time."],
   [/^Possible conflict: source records an unanswered sent request\./, "Has an unanswered request for another role at this time."],
@@ -159,7 +240,7 @@ function RosterSection({ roster, names, source, at }: { roster: Roster; names: N
   const id = useId();
   const roles = roster.roles.length;
   return <section className="find" aria-labelledby={id}>
-    <div className="find-top"><span className="badge b-muted"><Icon name="user" small />Who is scheduled</span><span className="find-where">{source}</span></div>
+    <div className="find-top"><span className={onPhone() ? "phone-chip is-you" : "badge b-muted"}>{!onPhone() && <Icon name="user" small />}Who is scheduled</span><span className="find-where">{source}</span></div>
     {/* The count is the page's first line; the card lists each role (review of round 5, L8). */}
     <h2 id={id} className="find-title">{roles === 1 ? "The role" : `All ${roles} roles`}, and who answered</h2>
     <ul className="list">{roster.roles.map(r => <li key={r.position_id}><span><strong>{r.name}</strong>: {rosterLine(r, names)}</span></li>)}</ul>
@@ -169,7 +250,7 @@ function RosterSection({ roster, names, source, at }: { roster: Roster; names: N
 }
 /** Unranked: alphabetical by the name shown, so the order never implies priority. */
 const unranked = (people: BriefPerson[], names: Names) => [...people].sort((a, b) => nameOf(names, a.person_id).localeCompare(nameOf(names, b.person_id)));
-const alphabetical = (ids: string[], names: Names) => [...ids].sort((a, b) => nameOf(names, a).localeCompare(nameOf(names, b)));
+export const alphabetical = (ids: string[], names: Names) => [...ids].sort((a, b) => nameOf(names, a).localeCompare(nameOf(names, b)));
 
 type ChoiceText = { button: string; question: string; example: string; save: string; done: (role: string) => string; earlier: string };
 /**
@@ -208,8 +289,8 @@ export function useDecisionsMap(keys: readonly string[]): [Readonly<Record<strin
   useEffect(() => { if (held.joined !== joined) setHeld({ joined, map }); }, [joined]);
   return [map, (key, next) => { setHeld({ joined, map: { ...map, [key]: next } }); const store = localStore(); if (store) saveDecisions(store, key, next); }];
 }
-function localStore(): Storage | null {
-  try { return typeof localStorage === "undefined" ? null : localStorage; } catch { return null; }
+function localStore(): DeviceStore | null {
+  return deviceStorage();
 }
 
 /**
@@ -343,7 +424,7 @@ function PersonRow({ listed: { person, label, canDraft, left }, names, action = 
     <div>
       <div className="person-top">
         <span className="person-name">{nameOf(names, person.person_id)}</span>
-        <span className={`badge ${left ? "b-muted" : label === "Possible conflict" ? "b-conflict" : canDraft ? "b-confirm" : "b-look"}`}>{label}</span>
+        <span className={onPhone() ? `phone-chip ${left ? "is-skipped" : label === "Possible conflict" ? "is-attn" : canDraft ? "is-ok" : "is-look"}` : `badge ${left ? "b-muted" : label === "Possible conflict" ? "b-conflict" : canDraft ? "b-confirm" : "b-look"}`}>{label}</span>
         {action}
       </div>
       <p className="person-role">{say(plain(person.reasons))}</p>
@@ -377,6 +458,8 @@ function FoldedPeople({ all, row, none = null }: { all: readonly Listed[]; row: 
  * help does, and a second press closes it ("Prepare a note" becomes "Close the note").
  */
 export const PREPARE_NOTE = "Prepare a note";
+/** How every list of a role's people is ordered, said wherever one is shown (the Services page, a phone's note sheet). */
+export const PEOPLE_ORDER = "Grouped by what Ozzie found, alphabetical within each group, not ranked.";
 export const PREPARE_REMINDER = "Prepare a reminder";
 export const closeLabel = (prepare: string) => prepare.replace(/^Prepare a /u, "Close the ");
 /** Keeps each note button's element under a key ("person:<id>", "leader:<id>", "reminder"), so a note's X can go back to it. */
@@ -398,6 +481,7 @@ function PeopleList({ finding, names, note, onNote, opener, hidden, asked = null
   changes?: SundayChanges | null | undefined; busy?: boolean;
 }) {
   const w = useSystemWords();
+  const listed = listedPeople(finding, names);
   const row = (x: Listed) => {
     const id = x.person.person_id, open = note?.person === id;
     return <Fragment key={id}>
@@ -411,15 +495,16 @@ function PeopleList({ finding, names, note, onNote, opener, hidden, asked = null
         {/* A mark shows once: in their open note, which follows this row, else here. */}
         {!open && asked?.lines.filter(l => l.key === finding.key && l.person_id === id).map(l => <AskedNote key={l.key + l.person_id} line={l} onUndone={onUndone} />)}
         {/* The leader's own click on one person, never a pick: the list's grouping and order stay as they are. */}
-        {changes && isPersonId(id) && changes.row({ finding, person: id, full: nameOf(names, id), label: x.label, left: x.left, busy })}
+        {!hidden && changes && isPersonId(id) && changes.row({ finding, person: id, full: nameOf(names, id), named: Boolean(Object.hasOwn(names, id) && names[id]?.trim()),
+          others: listed.filter(o => o.person.person_id !== id).map(o => nameOf(names, o.person.person_id)), label: x.label, left: x.left, busy })}
       </PersonRow>
       {open && note?.draft}
     </Fragment>;
   };
   return <div className="stack people" hidden={hidden}>
-    <p className="small">People on this {w.system === "planning-center" ? "team" : "role's team"} in {w.name}. Grouped by what Ozzie found, alphabetical within each group, not ranked. Whether someone is willing is theirs to say.</p>
-    {changes?.waiting(finding)}
-    <FoldedPeople all={listedPeople(finding, names)} row={row} none={noOneText(finding, w) && <p className="find-body">{noOneText(finding, w)}</p>} />
+      <p className="small">People on this {w.system === "planning-center" ? "team" : "role's team"} in {w.name}. {PEOPLE_ORDER} Whether someone is willing is theirs to say.</p>
+      {changes?.waiting(finding)}
+      <FoldedPeople all={listed} row={row} none={noOneText(finding, w) && <p className="find-body">{noOneText(finding, w)}</p>} />
   </div>;
 }
 
@@ -457,7 +542,7 @@ export function WhoCouldHelpCard({ turn, finding, names }: { turn: AskTurn; find
   const d = useDay();
   const role = finding.position?.name ?? "this role";
   if (turn.state !== "answered") {
-    const said = turn.state === "no-model" ? NEEDS_AI.look : turn.text;
+    const said = turn.state === "no-model" ? (onPhone() ? NEEDS_AI.lookPhone : NEEDS_AI.look) : turn.text;
     return <div className="ai-look-note small" role={turn.state === "problem" ? "alert" : undefined}><p>{said}</p>
       {!/The list above is unchanged\./u.test(said) && <p>{LOOK_KEEPS}</p>}
       {turn.state === "no-model" && <ChooseAiButton />}</div>;
@@ -485,7 +570,7 @@ export function WhoCouldHelpCard({ turn, finding, names }: { turn: AskTurn; find
       {a.procedure && <><p className="bold">Ozzie followed this procedure: {procedureTitle(a.procedure.title, d) ?? a.procedure.title}</p><ProcedureBody body={a.procedure.body} /></>}
       <TaskAccount account={{ started: `You asked Ozzie to look at who could help with ${role}.`, looked: a.steps, ai: aiText("skill", "who-could-help", a.aiSteps, true),
         ended: lookEnded(look) }} />
-      <p className="small">The AI saw labels such as [Person 1] and [Role 1], never the names Ozzie read; Ozzie put the names back on this Mac. It only chose which facts to show, and Ozzie wrote every line here. Nothing was sent to anyone, and nothing in Planning Center changed.</p>
+      <p className="small">The AI saw labels such as [Person 1] and [Role 1], never the names Ozzie read; Ozzie put the names back on {thisDevice()}. It only chose which facts to show, and Ozzie wrote every line here. Nothing was sent to anyone, and nothing in Planning Center changed.</p>
     </div>}
   </article>;
 }
@@ -534,17 +619,39 @@ export function AskedNote({ line, focusOnMount = false, onUndone }: { line: Aske
 
 export const REWORD_LABEL: Record<Rewording, string> = { warmer: "Warmer", shorter: "Shorter", casual: "More casual", formal: "More formal" };
 
+/**
+ * A note as the person left it, kept outside it while it is closed and opened again (a phone's sheet: Back to the finding,
+ * then the note again, keeps the person's own wording): its words, whether the person changed them, and the version
+ * rewording starts from. Kept in the page's state only, never saved. Only words the person changed are used again: an
+ * unchanged note starts from a fresh draft, so a check since can change a time or a name in it.
+ */
+export interface KeptNote { body: string; edited?: boolean; version?: PlaceholderDraft }
+export interface KeptWords { note: KeptNote | undefined; keep: (note: KeptNote) => void }
+/** The kept note, if the person changed its words. */
+const changedNote = (kept: KeptWords | undefined): KeptNote | undefined => kept?.note?.edited ? kept.note : undefined;
+/**
+ * A note's words: the person's own kept ones, else a fresh draft; each change kept. `change` is the person's; `sign` only
+ * puts their name at the end, which a fresh draft also does.
+ */
+function useKeptBody(kept: KeptWords | undefined, start: () => string) {
+  const [note, setNote] = useState<KeptNote>(() => { const mine = changedNote(kept); return mine ? { body: mine.body, edited: true } : { body: start(), edited: false }; });
+  useEffect(() => { kept?.keep(note); }, [note]);
+  return { body: note.body, change: (body: string) => setNote({ body, edited: true }), sign: (name: string) => setNote(n => ({ ...n, body: signNote(n.body, name) })) };
+}
+
 /** A note asking one person on the team (exported for tests): its To line and its addressee come from the same id. */
-export function Draft({ finding, person, names, sender, sunday, canReword, onClose, people = null, mark = null, show }: {
+export function Draft({ finding, person, names, sender, sunday, canReword, onClose, people = null, mark = null, show, kept }: {
   finding: Finding; person: string; names: Names; sender: string; sunday: string | null; canReword: boolean; onClose: () => void; people?: PeopleAccess | null; mark?: NoteMark;
-  show?: ShowNote | undefined;
+  show?: ShowNote | undefined; kept?: KeptWords | undefined;
 }) {
   const { say } = useSystemWords();
   const zone = useContext(ChurchZone);
   const ctx = { finding, person_id: person, sunday, zone };
-  const [version, setVersion] = useState<PlaceholderDraft>(() => templateDraft(ctx, names));
-  const [body, setBody] = useState(() => restoreDraft(version, ctx, names, sender));
-  const [edited, setEdited] = useState(false);
+  const mine = changedNote(kept);
+  const [version, setVersion] = useState<PlaceholderDraft>(() => mine?.version ?? templateDraft(ctx, names));
+  const [body, setBody] = useState(() => mine?.body ?? restoreDraft(version, ctx, names, sender));
+  const [edited, setEdited] = useState(Boolean(mine));
+  useEffect(() => { kept?.keep({ body, edited, version }); }, [body, edited, version]);
   const [working, setWorking] = useState<Rewording | null>(null);
   const [problem, setProblem] = useState("");
   // Says the wording changed (the draft itself changes in place, which is easy to miss).
@@ -563,14 +670,15 @@ export function Draft({ finding, person, names, sender, sunday, canReword, onClo
   };
   return <DraftBox label="Draft note" to={nameOf(names, person)} addressee={addresseeFor(person, names, people)} body={body} onBody={b => { setBody(b); setEdited(true); setReworded(null); }} onClose={onClose}
     onSign={name => setBody(b => signNote(b, name))} mark={mark} show={show}
-    footer={say(DRAFT_FOOTER)}>
+    footer={say(onPhone() ? DRAFT_FOOTER_PHONE : DRAFT_FOOTER)}>
     {canReword && <div className="find-next reword">
       <span className="find-next-l">Ask Ozzie to reword it</span>
       {(Object.keys(REWORDINGS) as Rewording[]).map(choice => <button key={choice} type="button" className="chip" disabled={working !== null} onClick={() => { void reword(choice); }}>
         {working === choice ? <Icon name="spinner" small spin /> : null}{REWORD_LABEL[choice]}</button>)}
     </div>}
     {canReword && <p className="small" role="status">{working ? "Rewording…" : reworded ? `Reworded: ${REWORD_LABEL[reworded].toLowerCase()}. Read it through before you copy it.` : ""}</p>}
-    {canReword && edited && <p className="small">Rewording starts from Ozzie's last version. Your own changes stay on this Mac and are never sent.</p>}
+    {canReword && edited && <p className="small">Rewording starts from Ozzie's last version. {/* A note's own edits are this page's state only, never saved: no backups clause on an iPhone. */}
+      {`Your own changes stay on ${thisDevice()} and are never sent.`}</p>}
     {/* Calm, not red (audit item 29): the note is unchanged and nothing broke; the words say what happened. */}
     {problem && <div role="status" className="panel-info reword-note"><Icon name="info" small /><p>{problem}</p></div>}
     {(problem === REWORD_NEEDS_AI || problem === REWORD_NOT_ON_MAC) && <ChooseAiButton />}
@@ -580,12 +688,23 @@ export function Draft({ finding, person, names, sender, sunday, canReword, onClo
 /** Called once as a note its button opened appears, with the note's element (FindingCard: showNote). */
 type ShowNote = (note: HTMLElement) => void;
 
+/** A note kept after its finding disappears can still be copied, without suggesting the person send it. */
+export function useDraftCopy(body: string, saving = false) {
+  const phone = onPhone();
+  const [copied, setCopied] = useState(false);
+  const copyButton = <button type="button" className={`btn ${phone ? "btn-secondary" : "btn-primary"}`} onClick={() => { void navigator.clipboard?.writeText(body).then(() => setCopied(true)); }}>
+    {copied ? saving ? "Copied" : "Copied — send it yourself" : "Copy draft"}</button>;
+  return { copyButton, setCopied };
+}
+
 /**
  * The shared draft frame: never a send button. Copy it, open it unsent in Mail or Messages for the person to send, or
  * change the wording.
  */
-export function DraftBox({ label, to, addressee = null, body, onBody, onClose, footer, children, startEditing = false, open, openTo, onSign, mark = null, signName, show }: {
+export function DraftBox({ label, to, addressee = null, body, onBody, onClose, footer, children, startEditing = false, open, openTo, onSign, mark = null, signName, show, shareOut }: {
   label: string; to?: string; body: string; onBody: (b: string) => void; onClose: () => void; footer: string; children?: ReactNode;
+  /** Hands the note to a phone's share sheet (tests replace the phone's; phone-share.ts). */
+  shareOut?: ((text: string) => Promise<boolean>) | undefined;
   /** Opened by its button just now (never by a Church rule as the card opened): brought into view and focused as it appears. */
   show?: ShowNote | undefined;
   /** Who the note is for, by the id the finding holds: Open in Mail or Messages then fills in To when it can. */
@@ -604,7 +723,7 @@ export function DraftBox({ label, to, addressee = null, body, onBody, onClose, f
   const { say } = useSystemWords();
   const announce = useAnnounce();
   const [editing, setEditing] = useState(startEditing);
-  const [copied, setCopied] = useState(false);
+  const { copyButton, setCopied } = useDraftCopy(body);
   const editId = useId();
   const box = useRef<HTMLDivElement>(null);
   // "Looks good — I'll send it" is replaced by the mark it made, and the mark's Undo by the button again: the keyboard
@@ -617,55 +736,71 @@ export function DraftBox({ label, to, addressee = null, body, onBody, onClose, f
   useLayoutEffect(() => { if (show && box.current) show(box.current); }, []);
   // The name goes into the words shown (DraftActions keeps it on this Mac, as Settings' Your name for notes).
   const sign = (name: string) => { if (onSign) onSign(name); else onBody(signNote(body, name)); };
+  // On a phone "Looks good — I'll send it" is the note's one filled button: it makes the mark, if the note has one and it
+  // isn't made yet, and hands the words to the phone's share sheet, every press (a sheet closed by mistake opens again).
+  // The person sends it from the app they choose; Ozzie never sends (phone-share.ts).
+  // One at a time: a second tap while the phone is still showing it asks nothing more (phone-share.ts waits 10 seconds).
+  const phone = onPhone();
+  const [shareFailed, setShareFailed] = useState(false);
+  const sharing = useRef(false);
+  const share = () => {
+    if (sharing.current) return;
+    if (mark && !mark.line) { setMarking(true); mark.onMark(); announce(MARKED); }
+    setShareFailed(false);
+    sharing.current = true;
+    void (shareOut ?? shareNote)(body).then(ok => { sharing.current = false; setShareFailed(!ok); });
+  };
   return <div className="draft" role="region" aria-label={label} tabIndex={-1} ref={box}>
     <div className="row draft-head"><span className="badge b-draft">Draft only. Nothing has been sent.</span><span className="spacer" />
       <button type="button" className="ibtn" aria-label="Close the draft" onClick={onClose}><Icon name="x" /></button></div>
     {to && <p className="small draft-to">To {to}</p>}
     {editing
-      ? <><label className="sr-only" htmlFor={editId}>{`${label}: change the wording`}</label>
+      ? <form onSubmit={e => e.preventDefault()}><label className="sr-only" htmlFor={editId}>{`${label}: change the wording`}</label>
         {/* Opened by "Change the wording", so the words to change get the focus. */}
-        <textarea id={editId} className="draft-edit" value={body} onChange={e => { onBody(e.target.value); setCopied(false); }} rows={9} autoFocus /></>
+        <textarea id={editId} className="draft-edit" value={body} onChange={e => { onBody(e.target.value); setCopied(false); }} rows={9} autoFocus /></form>
       : <div className="draft-body">{body.split("\n\n").map((para, i) => <p key={i}>{para}</p>)}</div>}
     {/* The note's last line is [Your name] until the leader's name is set: asked once, here, under the note (spec §4.2). */}
     <DraftActions text={body} open={open} openTo={openTo} to={addressee} split onSign={sign} {...(signName ? { nameStore: { get: () => "", set: signName.set } } : {})}
-      copy={<button type="button" className="btn btn-primary" onClick={() => { void navigator.clipboard?.writeText(body).then(() => setCopied(true)); }}>
-        {copied ? "Copied — send it yourself" : "Copy draft"}</button>}
+      copy={phone ? <button type="button" className="btn btn-primary" aria-describedby={`${editId}-share`} onClick={share}>{LOOKS_GOOD}</button> : copyButton}
       after={<button type="button" className="btn btn-secondary" onClick={() => setEditing(!editing)}>{editing ? "Done changing" : "Change the wording"}</button>} />
+    {phone && <p id={`${editId}-share`} className="small">{onThisPhone(SHARE_HELP)}{mark && ` ${onThisPhone(SHARE_MARK_HELP)}`}</p>}
+    {phone && shareFailed && <div role="alert" className="problem share-failed"><p>{onThisPhone(SHARE_FAILED)}</p><div className="find-next">{copyButton}</div></div>}
     {/* The leader's own mark, a separate click after checking it: opening the note, addressed or not, never makes one. */}
-    {mark && (mark.line ? <AskedNote line={mark.line} focusOnMount={marking} onUndone={() => { setMarking(false); setOfferAgain(true); }} />
-      : <div className="find-next asked-offer"><button type="button" ref={offer} className="btn btn-secondary" aria-describedby={`${editId}-looks`}
+    {/* On a phone the share button makes it (above), so only the mark itself, with Undo, shows here. */}
+    {mark && (mark.line ? <AskedNote line={mark.line} focusOnMount={marking} onUndone={() => { setMarking(false); setOfferAgain(!phone); }} />
+      : !phone && <div className="find-next asked-offer"><button type="button" ref={offer} className="btn btn-secondary" aria-describedby={`${editId}-looks`}
         onClick={() => { setMarking(true); mark.onMark(); announce(MARKED); }}>{LOOKS_GOOD}</button>
-        <span id={`${editId}-looks`} className="small">{say(LOOKS_GOOD_HELP)}</span></div>)}
+        <span id={`${editId}-looks`} className="small">{say(onThisDevice(LOOKS_GOOD_HELP))}</span></div>)}
     {children}
     <p className="small">{footer}</p>
   </div>;
 }
 
 /** A note to the team's leader. Written on this Mac in placeholder form and never offered for AI rewording. */
-export function LeaderNote({ finding, leader, names, sender, sunday = null, onClose, people = null, mark = null, show }: {
+export function LeaderNote({ finding, leader, names, sender, sunday = null, onClose, people = null, mark = null, show, kept }: {
   finding: Finding; leader: string; names: Names; sender: string; sunday?: string | null; onClose: () => void; people?: PeopleAccess | null; mark?: NoteMark;
-  show?: ShowNote | undefined;
+  show?: ShowNote | undefined; kept?: KeptWords | undefined;
 }) {
   const zone = useContext(ChurchZone);
   const ctx = { finding, leader_id: leader, sunday, zone };
-  const [body, setBody] = useState(() => restoreEscalation(escalationDraft(ctx), ctx, names, sender));
+  const { body, change, sign } = useKeptBody(kept, () => restoreEscalation(escalationDraft(ctx), ctx, names, sender));
   return <DraftBox label="Draft note to the team's leader" to={Object.hasOwn(names, leader) && names[leader] ? `${names[leader]} (team leader in Planning Center)` : "the team's leader in Planning Center"}
-    addressee={addresseeFor(leader, names, people)} body={body} onBody={setBody} onClose={onClose} mark={mark} show={show}
-    footer="Ozzie never sends a message for you. This note was written on this Mac; nothing in it went to an AI." />;
+    addressee={addresseeFor(leader, names, people)} body={body} onBody={change} onSign={sign} onClose={onClose} mark={mark} show={show}
+    footer={onPhone() ? onThisPhone(WRITTEN_HERE_PHONE) : WRITTEN_HERE} />;
 }
 
 /** A reminder to someone whose request has no answer yet. Written on this Mac in placeholder form and never offered for AI rewording. */
-export function ReminderNote({ finding, names, sender, sunday = null, onClose, people = null, mark = null, show }: {
+export function ReminderNote({ finding, names, sender, sunday = null, onClose, people = null, mark = null, show, kept }: {
   finding: Finding; names: Names; sender: string; onClose: () => void; people?: PeopleAccess | null; mark?: NoteMark;
   /** The plan's local date (YYYY-MM-DD), for a role with no service time. */
   sunday?: string | null;
-  show?: ShowNote | undefined;
+  show?: ShowNote | undefined; kept?: KeptWords | undefined;
 }) {
   // The plan's own date when the role has no service time, never a fixed day (review H4); a service time on the church's clock.
   const zone = useContext(ChurchZone);
-  const [body, setBody] = useState(() => restoreReminder(reminderDraft(finding, sunday, zone), finding, names, sender));
-  return <DraftBox label="Draft reminder" to={nameOf(names, finding.person_id)} addressee={addresseeFor(finding.person_id, names, people)} body={body} onBody={setBody} onClose={onClose} mark={mark}
-    show={show} footer="Ozzie never sends a message for you. This note was written on this Mac; nothing in it went to an AI." />;
+  const { body, change, sign } = useKeptBody(kept, () => restoreReminder(reminderDraft(finding, sunday, zone), finding, names, sender));
+  return <DraftBox label="Draft reminder" to={nameOf(names, finding.person_id)} addressee={addresseeFor(finding.person_id, names, people)} body={body} onBody={change} onSign={sign} onClose={onClose} mark={mark}
+    show={show} footer={onPhone() ? onThisPhone(WRITTEN_HERE_PHONE) : WRITTEN_HERE} />;
 }
 
 function LeaderButtons({ finding, names, label, open, opener, onPick }: {
@@ -697,7 +832,7 @@ export function DecisionForm({ choice, onSave, onCancel }: { choice: DecisionCho
     <label className="field-l" htmlFor={id}>{text.question}</label>
     <input id={id} className="input" value={reason} maxLength={REASON_MAX} autoFocus placeholder={text.example}
       onChange={e => { setReason(e.target.value); setProblem(""); }} />
-    <p className="input-help">Kept on this Mac. It applies to {d.thisOne} only, and this comes back if {w.name} changes.</p>
+    <p className="input-help">{staysOnPhone(`Kept on ${thisDevice()}.`, "it")} It applies to {d.thisOne} only, and this comes back if {w.name} changes.</p>
     {problem && <p role="alert" className="problem">{problem}</p>}
     <div className="find-next">
       <button type="submit" className="btn btn-primary btn-sm" disabled={!reason.trim()}>{text.save}</button>
@@ -814,8 +949,11 @@ export type Beside = (p: { kind: string; team_id?: string; position_id?: string;
  * that makes a change; it draws what App hands it, where App says.
  */
 export interface SundayChanges {
+  hidePeople(finding: Finding): void;
   /** On a person's row in who could help: the button for adding them, and the change under it (nothing when not offered). */
-  row: (p: { finding: Finding; person: string; full: string; label: PeopleLabel; left: boolean; busy: boolean }) => ReactNode;
+  row: (p: { finding: Finding; person: string; full: string;
+    /** Whether the check named this person at all (`full` is "Someone on the team" otherwise), and everyone else's name on the role's list. */
+    named: boolean; others: readonly string[]; label: PeopleLabel; left: boolean; busy: boolean }) => ReactNode;
   /** What came back from changes confirmed just now, above the open cards. */
   results: ReactNode;
   /**
@@ -825,6 +963,81 @@ export interface SundayChanges {
   recheck: (finding: Finding) => ReactNode;
   /** Above another open role's people while that check is being taken (its Add buttons wait too); nothing otherwise. */
   waiting: (finding: Finding) => ReactNode;
+}
+
+/**
+ * A finding's title and the sentence under it, as its card on the Services page says them and a phone's finding sheet
+ * shows them (phone-sheet.tsx): one place, so the two never say a finding differently.
+ */
+export function findingWords(finding: Finding, names: Names, d: DayWords, w: SystemWords, zone: string | null, checkedAt: string | null): { title: string; body: string | null } {
+  let title: string, body: string | null = null;
+  switch (finding.kind) {
+    case "needs-people":
+      title = `${finding.position!.name} still needs ${finding.remaining === 1 ? "one more person" : `${finding.remaining} more people`}.`;
+      // No one listed because there is no team to list from (Breeze ties none to its roles; a B1 Church role may have no
+      // volunteer group, issue 54): why, once, never "no one else on this team is clear".
+      { const n = finding.people?.suggestions.length ?? 0, c = finding.people?.conflicts.length ?? 0, unlisted = finding.people ? null : w.noTeam ?? w.noGroup;
+        // "For this time" only when the card names one: a role on a plan with several times has none (issue 54).
+        body = unlisted ? unlisted : n + c === 0 ? `No one else on this team is clear${finding.position?.interval ? " for this time" : ""}.`
+          : n === 0 ? `No one else on the team is clear with no overlap found; ${c === 1 ? "one person has" : `${c} people have`} a possible conflict.`
+            : `${n === 1 ? "One person" : `${n} people`} on the team could help with no overlap found${c ? `, and ${c === 1 ? "one" : c} with a possible conflict` : ""}.`; }
+      break;
+    case "pending":
+      title = `${nameOf(names, finding.person_id)} is pending for ${finding.position!.name}.`;
+      // A system that doesn't say whether it was sent (Breeze): said as unknown, never as not sent.
+      body = finding.notification === "sent" ? "The request was sent; there's no answer yet." : finding.notification === undefined && w.sentUnknown ? w.sentUnknown : w.notSent;
+      break;
+    case "streak":
+      title = `${nameOf(names, finding.person_id)} is scheduled ${finding.sundays} weeks in a row.`;
+      body = "Your Church rules suggest a quick check-in. This is about care, not performance.";
+      break;
+    case "lead-missing":
+      title = `No one is scheduled to lead ${finding.position!.name} ${d.thisOne}.`;
+      body = finding.leaders?.length ? `Ozzie found the team's leader in Planning Center, but no one scheduled to lead ${d.thisOne}. Is that expected?`
+        : finding.leaders ? "Your Church rules ask for a scheduled lead, and Planning Center doesn't list a team leader. Is that expected?"
+          : "Your Church rules ask for a scheduled lead. The team's leaders couldn't be read. Is that expected?";
+      break;
+    case "lead-unverified":
+      title = `Ozzie couldn't confirm the scheduled lead for ${finding.position!.name}.`;
+      body = "Planning Center has someone scheduled to lead, but their answer or serving time couldn't be confirmed, so Ozzie isn't counting it as covered.";
+      break;
+    case "too-few-confirmed":
+      title = fewConfirmedTitle(finding, d, false, zone);
+      body = fewConfirmedBody(finding);
+      break;
+    case "background-check":
+      title = backgroundTitle(nameOf(names, finding.person_id), finding.check, d);
+      {
+        const where = `${finding.position!.name} ${finding.position!.interval ? `at ${clock(finding.position!.interval.starts_at, zone)}` : d.thisOne}`;
+        // Someone included only because their answer couldn't be read is never called scheduled (issue 59, re-review L1).
+        body = `${mayBeServing(finding) ? `Planning Center gave an answer Ozzie couldn't read for this person on ${where}, so they may be serving.` : `Scheduled for ${where}.`
+        } Your Church rules ask for a current background check before serving with kids.${
+        finding.tone === "look" && finding.check === "none-current" ? " Planning Center showed no current background checks for anyone on your kids teams; your Planning Center login may not be able to see them." : ""}`;
+      }
+      break;
+    case "blockout": {
+      // Planning Center's own count stands: they're still counted, so no role reads as open (sunday-brief.ts).
+      const one = blockoutTime(finding), many = (finding.serving?.length ?? 0) > 1;
+      title = `${nameOf(names, finding.person_id)} is scheduled for ${blockoutRoles(finding)}${one ? ` at ${clock(one.starts_at, zone)}` : ""} and has a blockout in ${w.name} ${blockoutWhen(finding)}.`;
+      body = `${w.name} still counts them as ${blockoutCounted(finding)}, so ${many ? "they aren't open spots" : "it isn't an open spot"}. Only they can say whether they'll be there.`;
+      break;
+    }
+    default:
+      // Facts about roles as the system lists them (a role not tied to a service time): said as roles, each reason shown
+      // under the title; never "couldn't be checked" of a read that didn't fail, nor "Check again", which wouldn't help.
+      if (finding.role_facts) {
+        title = `${rolesUnchecked(finding.role_facts.roles)}.`;
+        body = `Ozzie won't call ${dayName(d)} covered until ${finding.role_facts.roles === 1 ? "that role" : "those roles"} can be checked.`;
+        break;
+      }
+      title = finding.stale ? "This check is out of date." : `Part of ${d.thisOne} couldn't be checked.`;
+      body = finding.stale ? `It was read ${checkedAt ? time(checkedAt) : "earlier"}, more than 30 minutes ago. Check ${w.name} again before relying on it.`
+        // A church system's read that truly failed: which part is listed below, and what to do (round 4).
+        : finding.source && finding.source !== "Planning Center" && finding.unread?.length
+          ? `${finding.source} didn't give Ozzie every part this time. What's missing, and what to do, is listed below. Ozzie won't call ${dayName(d)} covered until every part is read.`
+        : `Ozzie won't call ${dayName(d)} covered until every part is read.`;
+  }
+  return { title, body };
 }
 
 function FindingCard({ item, names, checkedAt, sender, sunday, canReword, onDecide, whoCouldHelp, feedback = null, occurrence, beside, people = null, asked = null,
@@ -895,81 +1108,17 @@ function FindingCard({ item, names, checkedAt, sender, sunday, canReword, onDeci
   const toTitle = () => titleEl.current?.focus();
   const decision = finding.tone === "decision";
   const tagWords = item.state === "reopened" ? "This needs attention again" : decision ? "Needs a decision" : "Worth a look";
-  const tag = item.state === "reopened"
-    ? <span className="badge b-attn" aria-hidden="true"><Icon name="flag" small />{tagWords}</span>
-    : <span className={`badge ${decision ? "b-attn" : "b-look"}`} aria-hidden="true"><Icon name={decision ? "flag" : "eye"} small />{tagWords}</span>;
-  const where = finding.position ? <span className="find-where">{finding.position.name} · {when(finding.position.interval, d, untimed, zone)}</span> : null;
-  let title: string, body: string | null = null;
-  switch (finding.kind) {
-    case "needs-people":
-      title = `${finding.position!.name} still needs ${finding.remaining === 1 ? "one more person" : `${finding.remaining} more people`}.`;
-      // No one listed because there is no team to list from (Breeze ties none to its roles; a B1 Church role may have no
-      // volunteer group, issue 54): why, once, never "no one else on this team is clear".
-      { const n = finding.people?.suggestions.length ?? 0, c = finding.people?.conflicts.length ?? 0, unlisted = finding.people ? null : w.noTeam ?? w.noGroup;
-        // "For this time" only when the card names one: a role on a plan with several times has none (issue 54).
-        body = unlisted ? unlisted : n + c === 0 ? `No one else on this team is clear${finding.position?.interval ? " for this time" : ""}.`
-          : n === 0 ? `No one else on the team is clear with no overlap found; ${c === 1 ? "one person has" : `${c} people have`} a possible conflict.`
-            : `${n === 1 ? "One person" : `${n} people`} on the team could help with no overlap found${c ? `, and ${c === 1 ? "one" : c} with a possible conflict` : ""}.`; }
-      break;
-    case "pending":
-      title = `${nameOf(names, finding.person_id)} is pending for ${finding.position!.name}.`;
-      // A system that doesn't say whether it was sent (Breeze): said as unknown, never as not sent.
-      body = finding.notification === "sent" ? "The request was sent; there's no answer yet." : finding.notification === undefined && w.sentUnknown ? w.sentUnknown : w.notSent;
-      break;
-    case "streak":
-      title = `${nameOf(names, finding.person_id)} is scheduled ${finding.sundays} weeks in a row.`;
-      body = "Your Church rules suggest a quick check-in. This is about care, not performance.";
-      break;
-    case "lead-missing":
-      title = `No one is scheduled to lead ${finding.position!.name} ${d.thisOne}.`;
-      body = finding.leaders?.length ? `Ozzie found the team's leader in Planning Center, but no one scheduled to lead ${d.thisOne}. Is that expected?`
-        : finding.leaders ? "Your Church rules ask for a scheduled lead, and Planning Center doesn't list a team leader. Is that expected?"
-          : "Your Church rules ask for a scheduled lead. The team's leaders couldn't be read. Is that expected?";
-      break;
-    case "lead-unverified":
-      title = `Ozzie couldn't confirm the scheduled lead for ${finding.position!.name}.`;
-      body = "Planning Center has someone scheduled to lead, but their answer or serving time couldn't be confirmed, so Ozzie isn't counting it as covered.";
-      break;
-    case "too-few-confirmed":
-      title = fewConfirmedTitle(finding, d, false, zone);
-      body = fewConfirmedBody(finding);
-      break;
-    case "background-check":
-      title = backgroundTitle(nameOf(names, finding.person_id), finding.check, d);
-      {
-        const where = `${finding.position!.name} ${finding.position!.interval ? `at ${clock(finding.position!.interval.starts_at, zone)}` : d.thisOne}`;
-        // Someone included only because their answer couldn't be read is never called scheduled (issue 59, re-review L1).
-        body = `${mayBeServing(finding) ? `Planning Center gave an answer Ozzie couldn't read for this person on ${where}, so they may be serving.` : `Scheduled for ${where}.`
-        } Your Church rules ask for a current background check before serving with kids.${
-        finding.tone === "look" && finding.check === "none-current" ? " Planning Center showed no current background checks for anyone on your kids teams; your Planning Center login may not be able to see them." : ""}`;
-      }
-      break;
-    case "blockout": {
-      // Planning Center's own count stands: they're still counted, so no role reads as open (sunday-brief.ts).
-      const one = blockoutTime(finding), many = (finding.serving?.length ?? 0) > 1;
-      title = `${nameOf(names, finding.person_id)} is scheduled for ${blockoutRoles(finding)}${one ? ` at ${clock(one.starts_at, zone)}` : ""} and has a blockout in ${w.name} ${blockoutWhen(finding)}.`;
-      body = `${w.name} still counts them as ${blockoutCounted(finding)}, so ${many ? "they aren't open spots" : "it isn't an open spot"}. Only they can say whether they'll be there.`;
-      break;
-    }
-    default:
-      // Facts about roles as the system lists them (a role not tied to a service time): said as roles, each reason shown
-      // under the title; never "couldn't be checked" of a read that didn't fail, nor "Check again", which wouldn't help.
-      if (finding.role_facts) {
-        title = `${rolesUnchecked(finding.role_facts.roles)}.`;
-        body = `Ozzie won't call ${dayName(d)} covered until ${finding.role_facts.roles === 1 ? "that role" : "those roles"} can be checked.`;
-        break;
-      }
-      title = finding.stale ? "This check is out of date." : `Part of ${d.thisOne} couldn't be checked.`;
-      body = finding.stale ? `It was read ${checkedAt ? time(checkedAt) : "earlier"}, more than 30 minutes ago. Check ${w.name} again before relying on it.`
-        // A church system's read that truly failed: which part is listed below, and what to do (round 4).
-        : finding.source && finding.source !== "Planning Center" && finding.unread?.length
-          ? `${finding.source} didn't give Ozzie every part this time. What's missing, and what to do, is listed below. Ozzie won't call ${dayName(d)} covered until every part is read.`
-        : `Ozzie won't call ${dayName(d)} covered until every part is read.`;
-  }
+  const tag = onPhone()
+    ? <span className={`phone-chip ${item.state === "reopened" || decision ? "is-attn" : "is-look"}`} aria-hidden="true">{tagWords}</span>
+    : item.state === "reopened"
+      ? <span className="badge b-attn" aria-hidden="true"><Icon name="flag" small />{tagWords}</span>
+      : <span className={`badge ${decision ? "b-attn" : "b-look"}`} aria-hidden="true"><Icon name={decision ? "flag" : "eye"} small />{tagWords}</span>;
+  const where = finding.position ? <span className="find-where">{`${finding.position.name} · ${when(finding.position.interval, d, untimed, zone)}`}</span> : null;
+  const { title, body } = findingWords(finding, names, d, w, zone, checkedAt);
   // For this Sunday only (under More choices): an open role covered another way, or not needed.
   const sundayOnly: DecisionChoice[] = finding.kind === "needs-people" ? ["covered-outside", "not-needed"] : [];
   const decisionForm = choosing && <DecisionForm key={choosing} choice={choosing} onCancel={() => { toTitle(); setChoosing(null); }}
-    onSave={reason => { onDecide(finding, choosing, reason, item.decision); setChoosing(null); }} />;
+    onSave={reason => { onDecide(finding, choosing, reason, item.decision); changes?.hidePeople(finding); setChoosing(null); }} />;
   const pcPlan = openPc && planId && !finding.source ? <OpenInPlanningCenter open={openPc} page="plan" id={planId} label={OPEN_PLAN} /> : null;
   const main = (finding.kind === "needs-people" && (hasPeople || canEscalate(finding))) || finding.kind === "lead-missing" || canRemind(finding);
   const more = sundayOnly.length > 0 || Boolean(pcPlan) || feedbackShows(target, feedback);
@@ -995,9 +1144,9 @@ function FindingCard({ item, names, checkedAt, sender, sunday, canReword, onDeci
         a note to the team's leader; a lead question: that it's expected, or a note to the leader; a pending request: a
         reminder. For this Sunday only, telling Ozzie about the card and Planning Center wait in the fold. */}
     {(main || more) && <div className="find-next card-actions">
-      {finding.kind === "needs-people" && hasPeople && <button type="button" className="btn btn-secondary btn-sm" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Hide people" : "See who could help"}</button>}
+      {finding.kind === "needs-people" && hasPeople && <button type="button" className="btn btn-secondary btn-sm" aria-expanded={open} onClick={() => { if (open) changes?.hidePeople(finding); setOpen(!open); }}>{open ? "Hide people" : "See who could help"}</button>}
       {finding.kind === "needs-people" && <LeaderButtons finding={finding} names={names} label="Prepare a note to the team's leader" open={leaderFor} opener={opener} onPick={noteLeader} />}
-      {finding.kind === "lead-missing" && !choosing && <button type="button" className="btn btn-sm btn-primary" onClick={() => setChoosing("lead-expected")}>{CHOICE_TEXT["lead-expected"].button}</button>}
+      {finding.kind === "lead-missing" && !choosing && <button type="button" className={`btn btn-sm ${onPhone() ? "btn-secondary" : "btn-primary"}`} onClick={() => setChoosing("lead-expected")}>{CHOICE_TEXT["lead-expected"].button}</button>}
       {finding.kind === "lead-missing" && <LeaderButtons finding={finding} names={names} label="Prepare a note to the leader" open={leaderFor} opener={opener} onPick={noteLeader} />}
       {canRemind(finding) && <button type="button" className="btn btn-secondary btn-sm" aria-expanded={reminding} ref={opener("reminder")} onClick={remind}>
         {reminding ? closeLabel(PREPARE_REMINDER) : PREPARE_REMINDER}</button>}
@@ -1007,7 +1156,7 @@ function FindingCard({ item, names, checkedAt, sender, sunday, canReword, onDeci
           {sundayOnly.map(c => <button key={c} type="button" className="btn btn-secondary btn-sm" onClick={() => setChoosing(c)}>{CHOICE_TEXT[c].button}</button>)}
         </div>}
         {choosing && choosing !== "lead-expected" && decisionForm}
-        <FindingFeedback target={target} feedback={feedback} state={false} />
+        <FindingFeedback target={target} feedback={feedback} state={false} onHideFinding={() => changes?.hidePeople(finding)} />
         {pcPlan && <div className="find-next">{pcPlan}</div>}
       </MoreChoices>}
     </div>}
@@ -1053,8 +1202,8 @@ function ResolvedCard({ item, checkedAt, onUndo, titleRef }: { item: DecidedItem
   const w = useSystemWords();
   const CHOICE_TEXT = choiceText(words, w.name);
   return <article className="find is-resolved">
-    <div className="find-top"><span className="badge b-you"><Icon name="user" small />Resolved by you — {words.thisOne} only</span>
-      {f.position && <span className="find-where">{f.position.name} · {when(f.position.interval, words, untimed, zone)}</span>}</div>
+    <div className="find-top"><span className={onPhone() ? "phone-chip is-you" : "badge b-you"}>{!onPhone() && <Icon name="user" small />}Resolved by you — {words.thisOne} only</span>
+      {f.position && <span className="find-where">{`${f.position.name} · ${when(f.position.interval, words, untimed, zone)}`}</span>}</div>
     <h3 className="find-title" tabIndex={-1} ref={titleRef}>{CHOICE_TEXT[d.choice].done(d.subject.name)}</h3>
     <p className="find-quote">“{d.reason}”</p>
     <p className="find-body">You decided this {time(d.decided_at)}. {f.kind === "needs-people" ? w.remaining(f.remaining ?? 0) : w.system === "planning-center" ? NO_LEAD_TEXT : w.say("Planning Center still shows no confirmed lead; Ozzie hasn't changed anything there.")}</p>
@@ -1070,9 +1219,9 @@ function HistoryCard({ entry, onRemove }: { entry: DecisionHistory; onRemove: ()
   const words = useDay(), untimed = useContext(UntimedWhen), zone = useContext(ChurchZone);
   const w = useSystemWords();
   const CHOICE_TEXT = choiceText(words, w.name);
-  const where = <span className="find-where">{d.subject.name} · {when(d.subject.interval, words, untimed, zone)}</span>;
+  const where = <span className="find-where">{`${d.subject.name} · ${when(d.subject.interval, words, untimed, zone)}`}</span>;
   if (entry.status === "source-confirmed") return <article className="find is-resolved">
-    <div className="find-top"><span className="badge b-ok"><Icon name="check" small />Confirmed in {w.name}</span>{where}</div>
+    <div className="find-top"><span className={onPhone() ? "phone-chip is-ok" : "badge b-ok"}>{!onPhone() && <Icon name="check" small />}Confirmed in {w.name}</span>{where}</div>
     <h3 className="find-title">{d.kind === "lead-missing" ? `${w.name} now shows a confirmed lead for ${d.subject.name}.` : `${d.subject.name} is now filled in ${w.name}.`}</h3>
     <p className="find-body">{entry.checked_at ? `Checked ${time(entry.checked_at)}.` : ""} Your earlier note is kept below as history.</p>
     <Earlier decision={d} />
@@ -1082,8 +1231,8 @@ function HistoryCard({ entry, onRemove }: { entry: DecisionHistory; onRemove: ()
     : entry.status === "not-listed" ? `Planning Center no longer lists ${d.subject.name} on this plan.`
       : `This couldn't be rechecked in Planning Center, so it stands as your decision, not as confirmed coverage.`);
   return <article className="find is-resolved">
-    <div className="find-top"><span className="badge b-you"><Icon name="user" small />Resolved by you — {words.thisOne} only</span>
-      {entry.status === "couldnt-recheck" && <span className="badge b-look"><Icon name="eye" small />Worth a look</span>}{where}</div>
+    <div className="find-top"><span className={onPhone() ? "phone-chip is-you" : "badge b-you"}>{!onPhone() && <Icon name="user" small />}Resolved by you — {words.thisOne} only</span>
+      {entry.status === "couldnt-recheck" && <span className={onPhone() ? "phone-chip is-look" : "badge b-look"}>{!onPhone() && <Icon name="eye" small />}Worth a look</span>}{where}</div>
     <h3 className="find-title">{CHOICE_TEXT[d.choice].done(d.subject.name)}</h3>
     <p className="find-quote">“{d.reason}”</p>
     <p className="find-body">You decided this {time(d.decided_at)}. {note}</p>
@@ -1155,7 +1304,7 @@ export function OperationsSection({ operations, whyOpen = false, feedback = null
   if (operations.stale) return <section className="stack" aria-label={heading}>
     <h2 className="h3">{heading}</h2>
     <article className="find is-look">
-      <div className="find-top"><span className="badge b-look"><Icon name="clock" small />Out of date</span></div>
+      <div className="find-top"><span className={onPhone() ? "phone-chip is-look" : "badge b-look"}>{!onPhone() && <Icon name="clock" small />}Out of date</span></div>
       <h3 className="find-title">{followUps ? "Rooms, follow-ups and group meetings aren't shown." : "Rooms and group meetings aren't shown."}</h3>
       <p className="find-body">This check was read more than 30 minutes ago, so Ozzie doesn't treat it as current. Check Planning Center again to see them.</p>
       <SourceWhy sources={["Planning Center"]} at={checkedAt} defaultOpen={whyOpen} reads={reads}
@@ -1178,8 +1327,8 @@ export function OperationsSection({ operations, whyOpen = false, feedback = null
         : "Planning Center doesn't show clearly whether these two bookings were worked out.",
     ];
     return <article className={`find${confirmed ? "" : " is-look"}`} key={f.finding_id}>
-      <div className="find-top"><span className={`badge ${confirmed ? "b-attn" : "b-look"}`} aria-hidden="true"><Icon name={confirmed ? "flag" : "eye"} small />{f.label}</span>
-        <span className="find-where">{label(f.resource_id, "A room")} · {when(f.overlap, words, untimed, zone)}</span></div>
+      <div className="find-top"><span className={onPhone() ? `phone-chip ${confirmed ? "is-attn" : "is-look"}` : `badge ${confirmed ? "b-attn" : "b-look"}`} aria-hidden="true">{!onPhone() && <Icon name={confirmed ? "flag" : "eye"} small />}{f.label}</span>
+        <span className="find-where">{`${label(f.resource_id, "A room")} · ${when(f.overlap, words, untimed, zone)}`}</span></div>
       <h3 className="find-title">{label(f.resource_id, "A room")} has overlapping bookings from {span(f.overlap, zone)}.<HeadStatus words={f.label} /></h3>
       {a && b && <p className="find-body">{label(a.booking_id, "One booking")} ({span(a.original, zone)}) and {label(b.booking_id, "another booking")} ({span(b.original, zone)}) overlap
         {f.additional_setup_minutes ? `, counting the ${f.additional_setup_minutes} minutes of setup your Church rules set for this room` : ""}.</p>}
@@ -1189,7 +1338,7 @@ export function OperationsSection({ operations, whyOpen = false, feedback = null
     </article>;
   };
   const followUp = (f: FollowUpFinding) => <article className="find" key={f.finding_id}>
-    <div className="find-top"><span className="badge b-attn" aria-hidden="true"><Icon name="flag" small />{f.label}</span>
+    <div className="find-top"><span className={onPhone() ? "phone-chip is-attn" : "badge b-attn"} aria-hidden="true">{!onPhone() && <Icon name="flag" small />}{f.label}</span>
       <span className="find-where">{label(f.workflow_id, "A follow-up")}</span></div>
     <h3 className="find-title">“{label(f.step_id, "A follow-up step")}” has no owner. It was due {churchTime(f.due_at, zone)}.<HeadStatus words={f.label} /></h3>
     <div className="find-next"><span className="find-next-l">Next step</span><span>{nextStep(f)}</span></div>
@@ -1201,7 +1350,7 @@ export function OperationsSection({ operations, whyOpen = false, feedback = null
     <h2 className="h3" tabIndex={-1} ref={titleRef}>{heading}</h2>
     {result?.findings.map(f => f.kind === "room-overlap" ? room(f) : followUp(f))}
     {uncertainties.length > 0 && <article className="find is-look">
-      <div className="find-top"><span className="badge b-look" aria-hidden="true"><Icon name="eye" small />Worth a look</span></div>
+      <div className="find-top"><span className={onPhone() ? "phone-chip is-look" : "badge b-look"} aria-hidden="true">{!onPhone() && <Icon name="eye" small />}Worth a look</span></div>
       <h3 className="find-title">{followUps ? "Some room or follow-up details couldn't be confirmed." : "Some room details couldn't be confirmed."}<HeadStatus words="Worth a look" /></h3>
       <ul className="list unread">{[...new Set(uncertainties.map(u => uncertaintyText[u.code] ?? (followUps ? "Part of the room and follow-up check couldn't be read." : "Part of the room check couldn't be read.")))]
         .map(t => <li key={t}><Icon name="question" small />{t}</li>)}</ul>
@@ -1225,8 +1374,8 @@ function GroupMeetingCard({ item, names, defaultOpen = false, feedback = null, o
     "This is a schedule fact. Which one they go to is theirs to decide.",
   ];
   return <article className="find is-look">
-    <div className="find-top"><span className="badge b-look" aria-hidden="true"><Icon name="eye" small />Worth a look</span>
-      {item.serving[0] && <span className="find-where">{roles} · {when(item.serving[0].interval, words, untimed, zone)}</span>}</div>
+    <div className="find-top"><span className={onPhone() ? "phone-chip is-look" : "badge b-look"} aria-hidden="true">{!onPhone() && <Icon name="eye" small />}Worth a look</span>
+      {item.serving[0] && <span className="find-where">{`${roles} · ${when(item.serving[0].interval, words, untimed, zone)}`}</span>}</div>
     <h3 className="find-title">{nameOf(names, item.person_id)} has a group meeting at the same time.<HeadStatus words="Worth a look" /></h3>
     <p className="find-body">Their group meets {item.meetings.map(m => span(m, zone)).join(" and ")}, while they're {serving}.</p>
     <FeedbackChoices target={groupTarget(item, occurrence)} feedback={feedback} />
@@ -1276,7 +1425,7 @@ export function Refused({ onSettings }: { onSettings?: (() => void) | undefined 
  * on the one-service page under its question, and with several services (services-page.tsx) once above them all.
  */
 export function PageControls(props: Pick<Parameters<typeof SundayPage>[0], "brief" | "busy" | "connected" | "configured" | "hasRecording" | "onCheck" | "onRecording"
-  | "onExample" | "onLaterExample" | "checking" | "stuck" | "adding" | "onSetUp" | "onSettings" | "problem" | "refused"> & {
+  | "onExample" | "onLaterExample" | "checking" | "stuck" | "adding" | "onSetUp" | "onSettings" | "problem" | "refused" | "readsSoonest"> & {
   /** What the page now says needs a decision ("2 things need a decision and 1 is worth a look."), said when a check the leader started ends. */
   summary?: string | undefined;
 }) {
@@ -1288,6 +1437,9 @@ export function PageControls(props: Pick<Parameters<typeof SundayPage>[0], "brie
   // check it started is said when it ends: when, and what now needs a decision (accessibility audit S3e, S4). A check
   // that fails says so by its own alert below.
   const started = useRef(false);
+  // Connected with no service yet, on a phone that reads the soonest itself: Check now reads it, on Today (App.tsx
+  // `openSetup`), and the line under it promises no choice, in the Finish item's words (review round 2, M2).
+  const soonest = Boolean(props.readsSoonest && props.connected && !props.configured && props.onSetUp && brief?.mode !== "fictional");
   const wasBusy = useRef(props.busy);
   useEffect(() => {
     if (wasBusy.current && !props.busy && started.current) {
@@ -1298,10 +1450,14 @@ export function PageControls(props: Pick<Parameters<typeof SundayPage>[0], "brie
   }, [props.busy]);
   return <>
     {/* Always says what this is: a live read, the saved copy of a check, or the fictional example. */}
-    {brief && <p className="checkline evidence"><Icon name="check" small />{brief.mode === "fictional" ? "Fictional example data" : brief.mode === "recording" ? w.savedCopy : w.liveRead} · {brief.sources.reads} reads · {stamp}{brief.sources.failed.length ? ` · ${brief.sources.failed.length} didn't complete` : ""}</p>}
+    {brief && (onPhone() ? <dl className="phone-facts">
+      <div><dt><Icon name="check" />Source</dt><dd>{`${brief.mode === "fictional" ? "Fictional example data" : brief.mode === "recording" ? w.savedCopy : w.liveRead} · ${brief.sources.reads} reads${brief.sources.failed.length ? ` · ${brief.sources.failed.length} didn't complete` : ""}`}</dd></div>
+      <div><dt><Icon name="clock" />Checked</dt><dd>{stamp}</dd></div>
+    </dl>
+      : <p className="checkline evidence"><Icon name="check" small />{brief.mode === "fictional" ? "Fictional example data" : brief.mode === "recording" ? w.savedCopy : w.liveRead} · {brief.sources.reads} reads · {stamp}{brief.sources.failed.length ? ` · ${brief.sources.failed.length} didn't complete` : ""}</p>)}
     <div className="row" role="group" aria-label="What this page shows: a live check, the last saved check or the fictional example">
-      <button type="button" className="btn btn-primary" disabled={!props.connected || !props.configured} aria-disabled={props.busy || undefined}
-        onClick={() => { if (props.busy) return; started.current = true; props.onCheck(); }}>
+      <button type="button" className="btn btn-primary" disabled={!soonest && (!props.connected || !props.configured)} aria-disabled={props.busy || undefined}
+        onClick={() => { if (props.busy) return; if (soonest) { props.onSetUp?.(); return; } started.current = true; props.onCheck(); }}>
         {props.busy ? <><Icon name="spinner" small spin />{w.checking}</> : w.checkNow}</button>
       {props.hasRecording && <button type="button" className="btn btn-secondary" disabled={props.busy} onClick={props.onRecording}>Show the last saved check</button>}
       {!brief && <button type="button" className="btn btn-quiet" onClick={props.onExample}>See a fictional example</button>}
@@ -1313,6 +1469,7 @@ export function PageControls(props: Pick<Parameters<typeof SundayPage>[0], "brie
       : props.stuck ? <p className="small row"><span role="status" aria-live="polite">{STUCK_LINE}</span>
         <button type="button" className="btn btn-quiet btn-sm" onClick={props.stuck}>{CHECK_CONNECTION}</button></p>
       : props.adding ? null
+      : soonest ? <p className="small">{`${PHONE_SERVICE.title}. ${PHONE_SERVICE.body(w.name)}`}</p>
       : (!props.connected || !props.configured) && <p className="small row">
         <span>{!props.connected ? w.unchosen ? `Choose what your church uses to check your own service. ${promise("systemsRead")}`
           : w.system === "planning-center" ? `Connect Planning Center to check your own service. ${promise("connectAnd")}` : `Connect ${w.name} to check your own service. Ozzie only reads it.` : "Choose which service Ozzie watches."}</span>
@@ -1400,6 +1557,11 @@ export function SundayPage(props: {
   worthALook?: ReactNode;
   /** Opens first run where it fits (connect, or choose the service); the example's line points to its band instead. */
   onSetUp?: (() => void) | undefined;
+  /**
+   * A phone that reads the soonest service itself (it read every service, so it doesn't ask): with none checked yet, Check
+   * now reads it through `onSetUp` and nothing promises a choice (finish-list.tsx `PHONE_SERVICE`). Never on a Mac.
+   */
+  readsSoonest?: boolean | undefined;
   /** Last Sunday in Check-Ins against the kids rules (church-reads-view.tsx), when Check-Ins was part of the check. */
   church?: ReactNode;
   /**
@@ -1457,8 +1619,11 @@ export function SundayPage(props: {
   const view = useMemo(() => brief ? applyDecisions(brief, decisions) : null, [brief, decisions]);
   // Everything the page shows, counted as items: Services, rooms, follow-ups and group meetings (the sidebar and Today use the same count).
   const counts = view ? sundayShownCount(view, props.operations) : { decisions: 0, looks: 0, resolved: 0 };
-  const incomplete = Boolean(brief && (brief.stale || brief.findings.some(f => f.kind === "worth-a-look")));
-  const roleFacts = roleFactsOf(brief);
+  // What the check can't vouch for, said first unless a standing gap is named on a phone (`namedGap`), which follows the answer.
+  const gap = brief && onPhone() ? phoneGap(brief, d) : null;
+  const limit = brief ? (gap ? gap.text : onPhone() ? null : checkLimit(brief, d)) : null;
+  const namedGap = Boolean(gap?.named);
+  const incomplete = limit !== null;
   // A system that doesn't share how many people a role needs (Breeze): Ozzie can't call the service covered, so the page
   // says that once and shows who is on each role (round 4).
   const roster = brief?.roster && brief.roster.roles.length > 0 && brief.roster.roles.every(r => r.needed === null) ? brief.roster : null;
@@ -1474,12 +1639,26 @@ export function SundayPage(props: {
   const groups = timed && timed.some(g => g.items.length > 0) ? timed : null;
   const resolved = view ? view.items.filter(i => i.state === "resolved") : [];
   const history = view?.history ?? [];
-  // What needs a decision, as the lede says it and as a check the leader started is said when it ends.
-  const countsText = !brief ? "" : roster ? `${rosterSummary(roster)} ${
-    counts.decisions ? `${counts.decisions} ${counts.decisions === 1 ? "thing needs" : "things need"} a decision${counts.looks ? ` and ${counts.looks} ${counts.looks === 1 ? "is" : "are"} worth a look` : ""}. `
-      : counts.looks ? `${counts.looks} ${counts.looks === 1 ? "thing is" : "things are"} worth a look. ` : ""}`
-    : brief.status === "checked-scope-clear" ? "Everything Ozzie checked is covered. " :
-    `${counts.decisions ? `${counts.decisions} ${counts.decisions === 1 ? "thing needs" : "things need"} a decision` : incomplete ? "Nothing in what was read needs a decision" : "Nothing needs a decision"}${counts.looks ? ` and ${counts.looks} ${counts.looks === 1 ? "is" : "are"} worth a look` : ""}. `;
+  // What needs a decision, as the lede says it (the phone's named-gap lede uses ", and N thing(s) is/are worth a look"
+  // when nothing needs a decision) and as a check the leader started is said when it ends (always the original words).
+  const countsLine = (namedLede: boolean) => {
+    if (!brief) return "";
+    if (roster) {
+      return `${rosterSummary(roster)} ${
+        counts.decisions ? `${counts.decisions} ${counts.decisions === 1 ? "thing needs" : "things need"} a decision${counts.looks ? ` and ${counts.looks} ${counts.looks === 1 ? "is" : "are"} worth a look` : ""}. `
+          : counts.looks ? `${counts.looks} ${counts.looks === 1 ? "thing is" : "things are"} worth a look. ` : ""}`;
+    }
+    if (brief.status === "checked-scope-clear") return "Everything Ozzie checked is covered. ";
+    const leadCount = counts.decisions
+      ? `${counts.decisions} ${counts.decisions === 1 ? "thing needs" : "things need"} a decision`
+      : incomplete ? "Nothing in what was read needs a decision" : "Nothing needs a decision";
+    const look = !counts.looks ? ""
+      : namedLede && !counts.decisions ? `, and ${counts.looks} ${counts.looks === 1 ? "thing is" : "things are"} worth a look`
+      : ` and ${counts.looks} ${counts.looks === 1 ? "is" : "are"} worth a look`;
+    return `${leadCount}${look}. `;
+  };
+  const countsText = countsLine(namedGap);
+  const summaryText = countsLine(false).trim();
   // Opened from Today at one card: move there once it's laid out, with its people (and their Prepare a note) open.
   const titles = useRef(new Map<string, HTMLElement>());
   const titleRef = (key: string) => (el: HTMLElement | null) => { if (el) titles.current.set(key, el); else titles.current.delete(key); };
@@ -1501,7 +1680,7 @@ export function SundayPage(props: {
     (titles.current.get(focusTo) ?? resolvedHead.current ?? openHead.current)?.focus({ preventScroll: true });
   }, [focusTo]);
   const onDecide = (finding: Finding, choice: DecisionChoice, reason: string, previous: SundayDecision | null) => {
-    onDecisions(withDecision(decisions, decide(finding, choice, reason, new Date().toISOString(), previous)));
+    onDecisions(withDecision(decisions, decide(finding, choice, reason, new Date().toISOString(), previous, brief?.plan.date)));
     setFocusTo(`resolved:${finding.key}`);
     announce(decidedLine(d));
   };
@@ -1527,9 +1706,10 @@ export function SundayPage(props: {
     {brief?.mode === "recording" && <p className="banner dashed"><Icon name="clock" small />Saved copy of the check from {time(brief.completed_at)}. This is not a current check.</p>}
     {/* The fictional example's band is across the top of every page (App.tsx ExampleBand); the line below still says it. */}
     {brief && <p className="lede">
-      {brief.stale ? "This check is out of date, so it isn't a current picture. " : incomplete ? `${roleFacts ? rolesUnchecked(roleFacts.roles) : `Part of ${d.thisOne} couldn't be checked`}, so this isn't a full picture. ` : ""}
+      {incomplete && !namedGap ? `${limit} ` : ""}
       {/* The facts first, the limit on a quieter line of its own below (round 5). */}
       {countsText}
+      {namedGap ? `${limit} ` : ""}
       {counts.resolved > 0 && `You resolved ${counts.resolved} yourself. `}
       {/* Only the leader hides a finding ("This isn't right", "Stop flagging this"), so it says so, and where it can come back. */}
       {setAside.length > 0 && `You hid ${setAside.length === 1 ? "one finding" : `${setAside.length} findings`}: ${setAside.length === 1 ? "it's" : "they're"} under “${HIDDEN_BY_YOU}” at the end of this page, where you can bring ${setAside.length === 1 ? "it" : "them"} back. `}
@@ -1538,7 +1718,7 @@ export function SundayPage(props: {
     {!brief && (props.uncheckedLine ? <p className="lede" role="status">{props.uncheckedLine}</p>
       : part ? <p className="lede">{part.name ?? SERVICE_UNNAMED} hasn't been checked yet. Ozzie reads it with your other services.</p>
       : <p className="lede">{DayName(d)} hasn't been checked yet. Check {w.name} now, or look around the fictional example first.</p>)}
-    {!part ? <PageControls {...props} summary={countsText.trim()} /> : <>
+    {!part ? <PageControls {...props} summary={summaryText} /> : <>
       {props.problem && !props.refused && <p role="alert" className="problem">{props.problem}</p>}
       {props.problem === CHECK_REFUSED && !props.refused && <CopyForAdministrator />}
       {props.problem && props.refused && <Refused onSettings={props.onSettings} />}

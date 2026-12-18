@@ -17,7 +17,9 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Icon } from "./icons.js";
 import { useModal } from "./modal.js";
 import { promise } from "./promises.js";
-import { connection, granted, moreOf, type ConnectionStatus } from "./connection.js";
+import { connection, granted, judgedStatus, moreOf, noteSignInEnd, ofSignIn, type ConnectionStatus } from "./connection.js";
+import { useBackCloses } from "./back-button.js";
+import { onDevice } from "./phone-words.js";
 import "./finish.css";
 
 export const PEOPLE_TITLE = "Fill in who it's to?";
@@ -35,11 +37,20 @@ export const PEOPLE_TO_READ = "Each time you open a note for one person in Mail 
  * allowed (review P, L8).
  */
 export const CARD_NAMES_READ = "While you check cards on the Visitor cards page, Ozzie looks up the name on each card in Planning Center People, only to show whether someone with that name is already there. It reads only the name of each person it finds and the number Planning Center uses for them, keeps nothing after the cards end, and never sends a card's name to an AI.";
-export const PEOPLE_READS = `${PEOPLE_TO_READ} ${CARD_NAMES_READ} ` +
-  // Native reads rooms, follow-ups and group events only while Settings' switch is on, never because of this grant
-  // (sunday_check.rs ChurchReads::operations, commit 2159c645; first-run review H1).
-  "Allowing it starts nothing else: room bookings, follow-ups and group meetings are read only if you turn them on in Settings.";
+/** Native reads rooms, follow-ups and group events only while Settings' switch is on, never because of this grant
+ *  (sunday_check.rs ChurchReads::operations, commit 2159c645; first-run review H1). */
+const STARTS_NOTHING = "Allowing it starts nothing else: room bookings, follow-ups and group meetings are read only if you turn them on in Settings.";
+export const PEOPLE_READS = `${PEOPLE_TO_READ} ${CARD_NAMES_READ} ${STARTS_NOTHING}`;
+/** On a phone, where the sheet is asked only for visitor cards (Android): a phone can't open a note in Mail or Messages
+ *  (draft_apps.rs, macOS only), so People's only read there is the names on the cards. */
+export const PEOPLE_READS_PHONE = `${CARD_NAMES_READ} ${STARTS_NOTHING}`;
+/** A sign-in page that didn't open, on a phone: its default browser is chosen in the phone's own settings (as first run's). */
+export const PEOPLE_BROWSER_PHONE = "Planning Center's sign-in page didn't open. Press the button again. If nothing happens, choose a default browser in your phone's settings.";
 export const ALLOW_PEOPLE = "Allow People access in my browser";
+/** The same on a phone, whose Planning Center page opens in a sheet over Ozzie or in the browser (2026-12-10). */
+export const ALLOW_PEOPLE_PHONE = "Allow People access in Planning Center";
+/** The button, as this device says it. */
+export const allowPeople = () => onDevice(ALLOW_PEOPLE, ALLOW_PEOPLE_PHONE);
 /** The sheet on the Visitor cards page. */
 export const CARDS_PEOPLE_TITLE = "Look up the names in Planning Center?";
 export const cardsPeopleBody = () =>
@@ -47,6 +58,9 @@ export const cardsPeopleBody = () =>
 export const CARDS_NOT_GRANTED = "Planning Center didn't add People this time, so Ozzie still can't look up the names on the cards. Nothing else changed.";
 export const WITHOUT_ADDRESS = "Open it without an address";
 export const PEOPLE_WAITING = "Waiting for you to choose Allow in your browser…";
+export const PEOPLE_WAITING_PHONE = "Waiting for you to choose Allow in Planning Center…";
+/** The wait, as this device says it. */
+export const peopleWaiting = () => onDevice(PEOPLE_WAITING, PEOPLE_WAITING_PHONE);
 export const PEOPLE_CHECKING = "Planning Center said yes. Checking…";
 
 /** How the sign-in for People ended, in the page's own words; null when it worked. Nothing changed in any of them. */
@@ -62,20 +76,30 @@ export const PEOPLE_ENDS: Record<PeopleEnd, string> = {
 
 /** The Planning Center sign-in this sheet starts and watches (tests pass their own). */
 export interface PeopleAccess {
-  /** Starts a browser sign-in that asks for People too, keeping the other products the connection has. */
-  start(): Promise<unknown>;
+  /**
+   * Starts a browser sign-in that asks for People too, keeping the other products the connection has. `current`: whether
+   * this Allow still stands; once it doesn't (Cancel, pressed while the connection's status was being read first), no
+   * sign-in is started (review 2026-12-10 round 4, finding 6).
+   */
+  start(current?: () => boolean): Promise<unknown>;
   status(): Promise<ConnectionStatus | null>;
   cancel(): Promise<unknown>;
 }
+/** Reads the connection's status first, for what it already has, then starts the sign-in only while `current` holds. */
+const startFor = (purpose: "people-for-to" | "people-for-cards") => async (current: () => boolean = () => true) => {
+  const status = await connection.status().catch(() => null);
+  if (!current()) return null;
+  return connection.connectApp(true, moreOf(status), purpose);
+};
 export const peopleAccess: PeopleAccess = {
   // Said to be for People on the To line, so native never lets its grant start rooms, follow-ups or group reads (review M1).
-  start: async () => connection.connectApp(true, moreOf(await connection.status().catch(() => null)), "people-for-to"),
+  start: startFor("people-for-to"),
   status: () => connection.status(),
   cancel: () => connection.cancel(),
 };
 /** The same sign-in for the Visitor cards page: said to be for the cards, so its grant starts nothing else either. */
 export const cardsPeopleAccess: PeopleAccess = {
-  start: async () => connection.connectApp(true, moreOf(await connection.status().catch(() => null)), "people-for-cards"),
+  start: startFor("people-for-cards"),
   status: () => connection.status(),
   cancel: () => connection.cancel(),
 };
@@ -98,6 +122,27 @@ export function peopleOutcome(status: ConnectionStatus | null): PeopleEnd | null
 }
 const endOf = (state: unknown, problem: unknown): PeopleEnd =>
   problem === "denied" ? "denied" : state === "expired" ? "expired" : state === "cancelled" ? "cancelled" : "failed";
+
+const asStatus = (value: unknown): (ConnectionStatus & { sign_in?: unknown }) | null =>
+  value && typeof value === "object" && "state" in value && typeof (value as { state?: unknown }).state === "string"
+    ? value as ConnectionStatus & { sign_in?: unknown }
+    : null;
+
+/**
+ * Evaluates `status` for sign-in `signIn` (`ofSignIn`), using any recorded ending for `signIn` when replaced and
+ * falling back to `"failed"` rather than reading a replacement's progress or grants as this attempt's outcome.
+ */
+export function outcomeFor(status: ConnectionStatus | null, signIn: number | null): PeopleEnd | null | undefined {
+  if (signIn === null || !status) return peopleOutcome(status);
+  const seen = judgedStatus(status, signIn);
+  if (!seen) return peopleOutcome(seen);
+  switch (ofSignIn(seen, signIn)) {
+    case "older": return undefined;
+    case "replaced": return "failed";
+    case "own":
+    case "ended": return peopleOutcome(seen);
+  }
+}
 
 export function PeopleQuestion({ purpose = "note", name = "this person", onAddressed, onWithout = () => undefined, onClose, access, pollMs = 1000, clock = Date.now }: {
   /** What People is asked for: a note's To line (as always), or the names on visitor cards. */
@@ -126,17 +171,31 @@ export function PeopleQuestion({ purpose = "note", name = "this person", onAddre
   useModal(sheet, title);
   useEffect(() => () => { alive.current = false; }, []);
   const waiting = phase !== "ask";
+  // Back does what Escape does: nothing while Planning Center's answer is on its way.
+  useBackCloses(true, () => { if (!waiting) onClose(); });
 
   const allow = async () => {
     const mine = ++attempt.current;
     const current = () => alive.current && attempt.current === mine;
     setEnd(null);
     setPhase("waiting");
-    try { await signIn.start(); }
+    let started: unknown = null;
+    try { started = await signIn.start(current); }
     catch (error) {
       if (!current()) return;
       setPhase("ask");
       setEnd(JSON.stringify(error ?? "").includes("browser-unavailable") ? "browser" : "failed");
+      return;
+    }
+    if (!current()) return;
+    const startStatus = asStatus(started);
+    const signInNumber = typeof startStatus?.sign_in === "number" ? startStatus.sign_in : null;
+    if (startStatus) noteSignInEnd(startStatus);
+    const startOutcome = startStatus ? outcomeFor(startStatus, signInNumber) : undefined;
+    if (startOutcome !== undefined) {
+      if (startOutcome === null) { onAddressed(); return; }
+      setPhase("ask");
+      setEnd(startOutcome);
       return;
     }
     const until = clock() + WAIT_MS;
@@ -146,8 +205,11 @@ export function PeopleQuestion({ purpose = "note", name = "this person", onAddre
       let status: ConnectionStatus | null;
       try { status = await signIn.status(); } catch { status = null; }
       if (!current()) return;
-      const outcome = peopleOutcome(status);
-      if (outcome === undefined && clock() < until) { setPhase(status?.state === "checking" ? "checking" : "waiting"); continue; }
+      noteSignInEnd(status);
+      const seen = signInNumber !== null ? judgedStatus(status, signInNumber) : status;
+      const outcome = outcomeFor(status, signInNumber);
+      const checking = seen?.state === "checking" && (signInNumber === null || ofSignIn(seen, signInNumber) === "own");
+      if (outcome === undefined && clock() < until) { setPhase(checking ? "checking" : "waiting"); continue; }
       if (outcome === null) { onAddressed(); return; }
       setPhase("ask");
       setEnd(outcome ?? "expired");
@@ -162,15 +224,16 @@ export function PeopleQuestion({ purpose = "note", name = "this person", onAddre
       onKeyDown={e => { if (e.key === "Escape" && !waiting) { e.stopPropagation(); onClose(); } }}>
       <h2 id={`${id}-t`} className="h3" tabIndex={-1} ref={title}>{cards ? CARDS_PEOPLE_TITLE : PEOPLE_TITLE}</h2>
       <p id={`${id}-b`}>{cards ? cardsPeopleBody() : peopleBody(name)}</p>
-      <p className="small">{PEOPLE_READS}</p>
-      <p className="people-wait" aria-live="polite">{waiting && <><Icon name="spinner" small spin />{phase === "checking" ? PEOPLE_CHECKING : PEOPLE_WAITING}</>}</p>
+      <p className="small">{onDevice(PEOPLE_READS, PEOPLE_READS_PHONE)}</p>
+      <p className="people-wait" aria-live="polite">{waiting && <><Icon name="spinner" small spin />{phase === "checking" ? PEOPLE_CHECKING : peopleWaiting()}</>}</p>
       {end && <p role={end === "cancelled" ? undefined : "alert"} className={end === "cancelled" ? "small" : "problem"}>{cards && end === "not-granted" ? CARDS_NOT_GRANTED
-        : cards && end === "cancelled" ? "Nothing changed. You can try again, or check the cards without looking the names up." : PEOPLE_ENDS[end]}</p>}
+        : cards && end === "cancelled" ? "Nothing changed. You can try again, or check the cards without looking the names up."
+          : end === "browser" ? onDevice(PEOPLE_ENDS.browser, PEOPLE_BROWSER_PHONE) : PEOPLE_ENDS[end]}</p>}
       <div className="people-acts">
         {waiting
           ? <button type="button" className="btn btn-quiet" onClick={cancel}>Cancel</button>
           : <>
-            <button type="button" className="btn btn-primary" onClick={() => { void allow(); }}>{ALLOW_PEOPLE}</button>
+            <button type="button" className="btn btn-primary" onClick={() => { void allow(); }}>{allowPeople()}</button>
             {!cards && <button type="button" className="btn btn-secondary" onClick={onWithout}>{WITHOUT_ADDRESS}</button>}
             <button type="button" className="btn btn-quiet btn-sm" onClick={onClose}>Not now</button>
           </>}

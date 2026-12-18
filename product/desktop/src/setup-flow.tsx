@@ -14,8 +14,11 @@ import {
   attemptOf, connectFailure, firstRunScreen, isConnected, isPending, RESUME_LINE, setupMemory as defaultMemory, type AiAnswer, type Failure, type FirstRunScreen,
 } from "./first-run-state.js";
 import { BrowserStep, ConnectedBanner, IntroScreen, NotMyChurchSheet, PromisesSheet, WaitingStep, type IntroAt } from "./first-run-screens.js";
-import { YourService, type ResultView } from "./your-service.js";
+import { YourService, type KnownPlan, type PhoneKept, type ResultView } from "./your-service.js";
 import { ConnectForm, SwitchQuestionPanel, useConnectionControl } from "./planning-center-forms.js";
+import { deviceStorage } from "./device-storage.js";
+import { PhoneConnectPage, PhoneConnectSheet, PhoneWelcome } from "./phone-start.js";
+import type { SundayRules } from "../../../core/src/sunday-capture.js";
 
 const START_ASKED = "ozzie.start-with-mac-asked.v1";
 /**
@@ -23,8 +26,8 @@ const START_ASKED = "ozzie.start-with-mac-asked.v1";
  * Only that it was answered: the answer itself is the Mac's own login item.
  */
 export const startMemory = {
-  asked: (): boolean => { try { return localStorage.getItem(START_ASKED) === "1"; } catch { return false; } },
-  answer: () => { try { localStorage.setItem(START_ASKED, "1"); } catch { /* per-device convenience only */ } },
+  asked: (): boolean => { try { return deviceStorage()?.getItem(START_ASKED) === "1"; } catch { return false; } },
+  answer: () => { try { deviceStorage()?.setItem(START_ASKED, "1"); } catch { /* per-device convenience only */ } },
 };
 
 /** Where first run is: one of the required screens, or the AI screen after the first result. */
@@ -33,7 +36,15 @@ const atFrom = (start: FirstRunScreen): At => start === "waiting" ? "browser" : 
 const clock = (ms: number) => new Date(ms).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
 
 export function FirstRun({ status, settings, onSettings, onStatus, start, read, result, rules, intervalMinutes, nowMs, onExample, onLeave, onDeferred, onWatching, renderAi,
-  bridge = onboarding, memory = defaultMemory(), builtIn: builtInProp, cards = 0, onDiscardCards, again = false, onDisconnectTried, onChooseAgain, setUpBefore = false }: {
+  bridge = onboarding, memory = defaultMemory(), builtIn: builtInProp, cards = 0, onDiscardCards, again = false, onDisconnectTried, onChooseAgain, setUpBefore = false, phone }: {
+  /**
+   * Getting started on a phone (owner decisions 2026-12-09, issue 76; phone-start.tsx): the welcome and "Ozzie reads your
+   * Planning Center" in place of the three first screens and the browser step, no step counter, and once connected, Today
+   * (`onToday`), where the first answer fills in, in place of the service step. The service step, opened to choose a
+   * service, hands the plan chosen to Today (`onToday(known)`; your-service.tsx `onRead`), with what the phone keeps of
+   * the service it watches (`kept`; review round 3). Never given on a Mac, whose first run is as it was.
+   */
+  phone?: { rules: SundayRules; onToday: (known?: KnownPlan) => void; kept: PhoneKept } | undefined;
   /** This Mac was set up before, on any system (App's `setUpBefore`): no three first screens. */
   setUpBefore?: boolean;
   /** Back to "What does your church use?" from the first screen, while Planning Center isn't connected. */
@@ -57,7 +68,7 @@ export function FirstRun({ status, settings, onSettings, onStatus, start, read, 
   /** The plan Ozzie now watches (its date and times only), so the pages name its real day at once. */
   onWatching?: ((plan: PlanOption, zone: string | null, service: string | null) => void) | undefined;
   /** The AI screen (ai-choice.tsx), once, after the first result; `done` when the person chose or left it. */
-  renderAi?: (done: (how?: AiAnswer) => void) => ReactNode;
+  renderAi?: ((done: (how?: AiAnswer) => void) => ReactNode) | undefined;
   bridge?: OnboardingBridge;
   memory?: ReturnType<typeof defaultMemory>;
   /** Tests only: whether Ozzie's own Planning Center registration is built in, instead of asking the app. */
@@ -86,6 +97,9 @@ export function FirstRun({ status, settings, onSettings, onStatus, start, read, 
   const [triedHere, setTriedHere] = useState(false);
   const [justConnected, setJustConnected] = useState(false);
   const [resume] = useState(() => memory.get().lastAttempt);
+  // A phone's "Ozzie reads your Planning Center" over the welcome: open from "Connect Planning Center", or from where
+  // setup opened (the step before the browser, with no sign-in that didn't finish to say first).
+  const [sheet, setSheet] = useState(() => start === "browser" && !resume);
   const [builtIn, setBuiltIn] = useState<boolean | null>(builtInProp ?? null);
   useEffect(() => {
     if (builtInProp !== undefined) return;
@@ -113,6 +127,8 @@ export function FirstRun({ status, settings, onSettings, onStatus, start, read, 
     if (status?.state === "connected" && (at === "first" || at === "browser")) {
       memory.set({ lastAttempt: null });
       setThrown(null);
+      // A phone goes to Today, where the first answer fills in (getting started 8): no service step, result or AI screen.
+      if (phone) { phone.onToday(); return; }
       setJustConnected(true);
       setAt("service");
     }
@@ -123,30 +139,29 @@ export function FirstRun({ status, settings, onSettings, onStatus, start, read, 
   useEffect(() => { if (fromStatus) memory.set({ lastAttempt: attemptOf(fromStatus) }); }, [fromStatus?.row]);
 
   const open = async () => {
-    setThrown(null); setWorking(true); setAttempted(true); setTriedHere(true);
+    setThrown(null); setAttempted(true); setTriedHere(true);
     memory.set({ lastAttempt: "cancelled" });
-    try {
+    await control.openSignIn(async current => {
       if (pending) await connection.cancel().catch(() => undefined);
+      if (!current()) return undefined;
       // For a church saved on this Mac (Sign in again, Connect again), what it holds now (review 2026-11-18, late).
-      onStatus(await connectOneClick(againFor(status, settings)));
-    } catch (error) { setThrown(connectFailure(error)); }
-    finally { setWorking(false); }
+      return await connectOneClick(againFor(status, settings));
+    }, error => setThrown(connectFailure(error)));
   };
   const cancel = async () => {
-    setWorking(true);
-    try { await connection.cancel(); const now = await connection.status(); if (now) onStatus(now); }
-    catch { /* the next status poll says where it stands */ }
-    finally { setWorking(false); setAt("browser"); }
+    try { await control.cancelOpening(); }
+    finally { setAt("browser"); }
   };
   const church = churchShort(status?.organization ?? "", status?.organization_name);
   const churchName = status?.organization_name ? church : "your church";
 
+  const busy = working || control.working;
   // Row 9: a sign-in for another church while one is in use asks which church Ozzie uses, as Settings does.
   const question = parseSwitchQuestion(status?.switch);
   if (question) return <SwitchStep question={question} settings={settings} onSettings={onSettings} onStatus={onStatus} cards={cards} />;
   if (at === "ai" && renderAi) return <>{renderAi(how => { memory.set({ aiOffered: true, ...(how ? { aiAnswer: how } : {}) }); onLeave("sunday"); })}</>;
   if (pending && at !== "service") {
-    return <WaitingStep checking={status?.state === "checking"} slow={waitingSince.current !== null && nowMs - waitingSince.current >= 4 * 60_000} working={working}
+    return <WaitingStep step={phone ? null : undefined} checking={status?.state === "checking"} slow={waitingSince.current !== null && nowMs - waitingSince.current >= 4 * 60_000} working={phone ? busy : busy || control.opening}
       onAgain={() => { void open(); }} onCancel={() => { void cancel(); }} />;
   }
   // The service step stays while the connection is unknown for a moment (a status not read yet); a refused or ended one
@@ -157,15 +172,31 @@ export function FirstRun({ status, settings, onSettings, onStatus, start, read, 
     return <>
       <YourService bridge={bridge} settings={settings} onSettings={onSettings} church={churchName} read={read} result={result} rules={rules}
         intervalMinutes={intervalMinutes} aiOffered={memory.get().aiOffered || !renderAi} banner={banner} nowMs={nowMs} onDeferred={onDeferred} onWatching={onWatching}
-        onNext={to => { if (to === "ai") { setAt("ai"); return; } onLeave(to); }} />
-      {notMine && <NotMyChurchSheet church={churchName} working={working} onKeep={() => setNotMine(false)} onDisconnect={() => {
-        setWorking(true);
+        onNext={to => { if (to === "ai") { setAt("ai"); return; } onLeave(to); }} onRead={phone ? known => phone.onToday(known) : undefined} kept={phone?.kept} />
+      {notMine && <NotMyChurchSheet cards={cards} church={churchName} working={phone ? busy : busy || control.opening} onKeep={() => setNotMine(false)} onDisconnect={() => {
+        control.invalidateOpening(); setWorking(true);
         void connection.disconnect().then(after => {
           onStatus(after);
-          if (after.state === "disconnected" && cards > 0) onDiscardCards?.();
+          if (after.state === "disconnected") onDiscardCards?.();
           setNotMine(false); setJustConnected(false); setAttempted(false); setAt("browser");
         }, () => setNotMine(false)).finally(() => { setWorking(false); onDisconnectTried?.(); });
       }} />}
+    </>;
+  }
+  const selfBuilt = builtIn === false
+    ? <ConnectForm status={status} settings={settings} onSettings={onSettings} control={control} firstRun cards={cards} onDiscardCards={onDiscardCards} onDisconnectTried={onDisconnectTried} /> : undefined;
+  const resumeLine = !triedHere && resume ? RESUME_LINE[resume] : null;
+  if (phone && (at === "first" || at === "browser")) {
+    const connect = { failure, resume: resumeLine, offline, working: busy || control.opening || builtIn === null, onOpen: () => { void open(); }, selfBuilt };
+    const endPending = () => { if (control.opening || pending) void control.cancelOpening(); };
+    // A phone set up before never sees the welcome again: the sheet's words as a page, and "Not now" goes to Today.
+    if (returning) return <PhoneConnectPage {...connect} again={again} onNotNow={() => { endPending(); onLeave("today"); }} />;
+    return <>
+      <PhoneWelcome rules={phone.rules} resume={failure ? null : resumeLine} onConnect={() => setSheet(true)} onPromises={() => setPromises(true)}
+        onExample={() => { memory.set({ exampleSeen: true }); onExample(); }} />
+      {/* A failure opens it too, so what happened is said where the button to try again is. "Not now": back to the welcome. */}
+      {(sheet || failure) && <PhoneConnectSheet {...connect} onNotNow={() => { endPending(); setSheet(false); setThrown(null); setAttempted(false); }} />}
+      {promises && <PromisesSheet onClose={() => setPromises(false)} />}
     </>;
   }
   if (at === "first" && !failure) {
@@ -178,9 +209,7 @@ export function FirstRun({ status, settings, onSettings, onStatus, start, read, 
       {promises && <PromisesSheet onClose={() => setPromises(false)} />}
     </>;
   }
-  const selfBuilt = builtIn === false
-    ? <ConnectForm status={status} settings={settings} onSettings={onSettings} control={control} firstRun cards={cards} onDiscardCards={onDiscardCards} onDisconnectTried={onDisconnectTried} /> : undefined;
-  return <BrowserStep failure={failure} resume={!triedHere && resume ? RESUME_LINE[resume] : null} offline={offline} working={working || builtIn === null}
+  return <BrowserStep failure={failure} resume={resumeLine} offline={offline} working={busy || control.opening || builtIn === null}
     // Back: the last of the three first screens, or Today for a Mac set up before (it doesn't see them again).
     onOpen={() => { void open(); }} onBack={() => { setThrown(null); setAttempted(false); if (returning) onLeave("today"); else { setIntro(2); setAt("first"); } }}
     onNotNow={() => onLeave("today")} selfBuilt={selfBuilt} again={again} />;

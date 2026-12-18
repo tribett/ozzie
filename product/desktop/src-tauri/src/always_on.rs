@@ -95,6 +95,8 @@ struct TimerState {
     next_due_ms: Option<u64>,
     /// When the last wake for due work happened (wall clock).
     last_due_ms: Option<u64>,
+    /// A phone brought Ozzie back to the screen: wake the page once, now (`wake_now`). Never set on the Mac.
+    wake: bool,
     stop: bool,
 }
 /// The timer thread's shared state: when the page wants to be woken next, and whether to stop.
@@ -139,6 +141,13 @@ impl Timer {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).stop = true;
         self.changed.notify_all();
     }
+    /// Ozzie on a phone came back to the screen (issue 76): one wake now, which isn't due work and leaves the page's due
+    /// time and the gap alone. The page runs what is due, as on any wake. Several before the thread looks are one.
+    #[cfg(any(mobile, test))]
+    fn wake_now(&self) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).wake = true;
+        self.changed.notify_all();
+    }
     /// Waits until the next wake. None when stopping.
     fn next(&self, tick: Duration) -> Option<TickEvent> {
         let (wall_before, awake_from) = (unix_ms(), Instant::now());
@@ -151,7 +160,12 @@ impl Timer {
             let due_at = self.due_at(&state, now);
             let due = due_at.is_some_and(|d| now >= d);
             let waited = awake_from.elapsed();
-            if due || waited >= tick || now.saturating_sub(wall_before) >= tick.as_millis() as u64 {
+            if due
+                || state.wake
+                || waited >= tick
+                || now.saturating_sub(wall_before) >= tick.as_millis() as u64
+            {
+                state.wake = false;
                 if due {
                     // The page sets the next one after it has run what was due.
                     state.next_due_ms = None;
@@ -231,17 +245,21 @@ pub const PAUSE_FAILED: &str =
     "Ozzie couldn't change Pause everything just now. Open Ozzie to try again.";
 /// The menu bar icon: a black-and-clear silhouette of Ozzie's icon that macOS tints to match the
 /// menu bar (a template image), 44 pixels for the 22-point menu bar at 2x.
+#[cfg(desktop)]
 const TRAY_ICON: tauri::image::Image<'static> = tauri::include_image!("./icons/tray-template.png");
 pub fn pause_label(paused: bool) -> &'static str {
     if paused { MENU_RESUME } else { MENU_PAUSE }
 }
 
-/// The menu item that pauses or resumes everything, so its words follow the store.
+/// The menu item that pauses or resumes everything, so its words follow the store. A phone has no menu bar (spike,
+/// issue 76).
+#[cfg(desktop)]
 struct PauseItem(Mutex<Option<tauri::menu::MenuItem<tauri::Wry>>>);
 
 pub(crate) fn show_main<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
+        #[cfg(desktop)]
         let _ = window.unminimize();
         let _ = window.set_focus();
         let _ = app.emit("ozzie:shown", ());
@@ -262,9 +280,12 @@ pub(crate) const ACTIVATION_GRACE: Duration = Duration::from_millis(300);
 /// kept the front (macOS 27.2, 2026-11-19). Opening the running app brings that one copy forward, as a person would.
 /// Never waits: the look runs on a thread of its own, and never in tests.
 pub(crate) fn ask_to_front<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    #[cfg(desktop)]
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.request_user_attention(Some(tauri::UserAttentionType::Informational));
     }
+    #[cfg(mobile)]
+    let _ = app;
     #[cfg(all(target_os = "macos", not(test)))]
     {
         let app = app.clone();
@@ -335,6 +356,7 @@ fn is_active<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Option<bool> {
     receive.recv_timeout(Duration::from_secs(2)).ok().flatten()
 }
 fn set_paused_everywhere<R: tauri::Runtime>(app: &tauri::AppHandle<R>, paused: bool) {
+    #[cfg(desktop)]
     if let Some(item) = app
         .state::<PauseItem>()
         .0
@@ -346,6 +368,7 @@ fn set_paused_everywhere<R: tauri::Runtime>(app: &tauri::AppHandle<R>, paused: b
     }
     let _ = app.emit("ozzie:paused", serde_json::json!({ "paused": paused }));
 }
+#[cfg(desktop)]
 fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
     use tauri::tray::TrayIconBuilder;
@@ -402,6 +425,7 @@ fn menu_action(id: &str) -> Option<MenuAction> {
 /// Every menu's clicks, the menu bar icon's and the app menu's: Tauri gives one handler all of them, so there is
 /// exactly one (installed by `manage` through app_menu::install), and a click never runs twice. Tests drive this very
 /// function with Tauri's own MenuEvent on a mock app (review G, L-b).
+#[cfg(desktop)]
 fn on_menu_event<R: tauri::Runtime>(app: &tauri::AppHandle<R>, event: tauri::menu::MenuEvent) {
     match menu_action(event.id().as_ref()) {
         Some(MenuAction::Open) => show_main(app),
@@ -454,12 +478,29 @@ pub const AT_LOGIN: &str = "--at-login";
 /// login item at all (`manage`, `autostart_set`), and its identifier would never name the real app's.
 pub const LAUNCH_AGENT_LABEL: &str = ozzie_native_auth::variant::APP_IDENTIFIER;
 /// Closing the window hides it; Ozzie keeps running in the menu bar. "Quit Ozzie" quits.
+///
+/// On a phone (issue 76), Ozzie coming back to the screen (Tauri's `WindowEvent::Resumed`: Android's `onResume` after
+/// the first, the iPhone's `applicationWillEnterForeground`) wakes the timer at once, so the page runs what is due now
+/// rather than at the next tick: the check when Ozzie is opened. The page decides what is due (core schedule.ts
+/// `phoneTickSchedule`); a quick return finds nothing. Checks in the background, when the phone allows them, are not
+/// here yet (docs/planning/mobile-basics.md step 4).
 pub fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
     if let tauri::WindowEvent::CloseRequested { api, .. } = event
         && window.label() == "main"
     {
         api.prevent_close();
         let _ = window.hide();
+    }
+    #[cfg(mobile)]
+    if let tauri::WindowEvent::Resumed = event {
+        window.state::<Background>().timer.wake_now();
+    }
+    // Android: the window has focus back (the shade or Quick Settings closed, with Ozzie still on screen), which the web
+    // view doesn't tell the page itself; Keeping watch reads again what the phone's settings may have changed (slice 6).
+    #[cfg(target_os = "android")]
+    if let tauri::WindowEvent::Focused(true) = event {
+        use tauri::Emitter;
+        let _ = window.emit(crate::closed_android::FOCUS_BACK, ());
     }
 }
 // ---- Asking before quitting (audit items 20 and 23) ----------------------------------------------------
@@ -581,8 +622,11 @@ pub struct Background {
 /// Everything managed here, for main.rs to add in one place.
 pub fn manage(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
     // The app menu replaces the framework's default, whose Quit would end Ozzie with no question (app_menu.rs).
+    #[cfg(desktop)]
     let builder = crate::app_menu::install(builder, on_menu_event);
-    // The test copy of Ozzie never opens at login: no Launch Agent is ever read, written or removed by it.
+    // The test copy of Ozzie never opens at login: no Launch Agent is ever read, written or removed by it. A phone has
+    // no login item (spike, issue 76).
+    #[cfg(desktop)]
     let builder = if ozzie_native_auth::variant::IS_TEST_COPY {
         builder
     } else {
@@ -594,10 +638,11 @@ pub fn manage(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry>
                 .build(),
         )
     };
+    #[cfg(desktop)]
+    let builder = builder.manage(PauseItem(Mutex::new(None)));
     builder
         .manage(Responsibilities::default())
         .manage(Background::default())
-        .manage(PauseItem(Mutex::new(None)))
         .manage(QuitGuard::default())
 }
 /// At start: open the store, keep App Nap away, add the menu bar icon and start the timer thread.
@@ -609,6 +654,7 @@ pub fn setup(app: &mut tauri::App) -> tauri::Result<()> {
         .map(|dir| Arc::new(ResponsibilityStore::open(&dir, fast_schedule())));
     let _ = app.state::<Responsibilities>().0.set(store);
     keep_checks_running();
+    #[cfg(desktop)]
     build_tray(app)?;
     let tick = if fast_schedule() { FAST_TICK } else { TICK };
     spawn_timer(
@@ -667,6 +713,7 @@ pub fn background_next_due(background: tauri::State<'_, Background>, at_ms: Opti
 }
 
 /// Whether Ozzie opens when this person logs in to the Mac.
+#[cfg(desktop)]
 #[tauri::command]
 pub fn autostart_get(app: tauri::AppHandle) -> Result<bool, &'static str> {
     use tauri_plugin_autostart::ManagerExt;
@@ -684,6 +731,7 @@ pub fn autostart_get(app: tauri::AppHandle) -> Result<bool, &'static str> {
 /// build (`target/debug/ozzie-desktop`), it starts THAT binary at login — not an installed Ozzie.app
 /// — until it is turned off again or turned on from the installed app. A Launch Agent written by an
 /// earlier build under the old label (~/Library/LaunchAgents/Ozzie.plist) is not removed by this one.
+#[cfg(desktop)]
 #[tauri::command]
 pub fn autostart_set(app: tauri::AppHandle, enabled: bool) -> Result<bool, &'static str> {
     use tauri_plugin_autostart::ManagerExt;
@@ -699,6 +747,19 @@ pub fn autostart_set(app: tauri::AppHandle, enabled: bool) -> Result<bool, &'sta
     };
     result.map_err(|_| "autostart-unavailable")?;
     launcher.is_enabled().map_err(|_| "autostart-unavailable")
+}
+/// A phone has no login item (spike, issue 76): both answer that it is unavailable, as the test copy does.
+#[cfg(mobile)]
+#[tauri::command]
+pub fn autostart_get(app: tauri::AppHandle) -> Result<bool, &'static str> {
+    let _ = app;
+    Err("autostart-unavailable")
+}
+#[cfg(mobile)]
+#[tauri::command]
+pub fn autostart_set(app: tauri::AppHandle, enabled: bool) -> Result<bool, &'static str> {
+    let _ = (app, enabled);
+    Err("autostart-unavailable")
 }
 
 /// Lock-screen privacy: every notice Ozzie shows for a responsibility. Fixed here; never names or details.
@@ -717,14 +778,39 @@ pub fn notice_body(kind: &str) -> Option<&'static str> {
 /// The page names which fixed notice to show and passes no text. While "A notice on your phone" is on,
 /// the same kind's fixed line also goes to the leader's phone (phone_notice.rs), after this one, unless
 /// the page says it stays on this Mac (`local_only`: a notice only about a background check).
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 pub fn notify_ozzie(
     app: tauri::AppHandle,
     kind: String,
     local_only: Option<bool>,
 ) -> Result<(), &'static str> {
+    notice_now(&app, &kind, local_only)
+}
+/// On an iPhone or iPad, the same on a blocking thread: its notice waits for iOS (closed_ios.rs `show_notice`, up to 10 s
+/// for its permission and 10 more for the notice), and a plain command runs on the main thread (review round 1, N11).
+#[cfg(target_os = "ios")]
+#[tauri::command]
+pub async fn notify_ozzie(
+    app: tauri::AppHandle,
+    kind: String,
+    local_only: Option<bool>,
+) -> Result<(), &'static str> {
+    tauri::async_runtime::spawn_blocking(move || notice_now(&app, &kind, local_only))
+        .await
+        .unwrap_or(Err("notification-unavailable"))
+}
+fn notice_now(app: &tauri::AppHandle, kind: &str, local_only: Option<bool>) -> Result<(), &'static str> {
+    #[cfg(not(mobile))]
     use tauri_plugin_notification::NotificationExt;
-    let body = notice_body(&kind).ok_or("invalid")?;
+    let body = notice_body(kind).ok_or("invalid")?;
+    // On a phone, Ozzie's own notice (closed_android.rs and closed_ios.rs `show_notice`), as main.rs
+    // `notify_sunday_attention`'s.
+    #[cfg(target_os = "android")]
+    let shown = crate::closed_android::show_notice(NOTICE_TITLE, body);
+    #[cfg(target_os = "ios")]
+    let shown = crate::closed_ios::show_notice(NOTICE_TITLE, body);
+    #[cfg(not(mobile))]
     let shown = app
         .notification()
         .builder()
@@ -732,8 +818,8 @@ pub fn notify_ozzie(
         .body(body)
         .show()
         .map_err(|_| "notification-unavailable");
-    if let Some(line) = Line::for_notice(&kind) {
-        crate::phone_notice::also_to_phone(&app, line, local_only);
+    if let Some(line) = Line::for_notice(kind) {
+        crate::phone_notice::also_to_phone(app, line, local_only);
     }
     shown
 }
@@ -1435,9 +1521,59 @@ mod tests {
         let state = TimerState {
             next_due_ms: Some(before),
             last_due_ms: Some(before + 3_600_000),
-            stop: false,
+            ..TimerState::default()
         };
         assert_eq!(timer.due_at(&state, before), Some(before + 5_000));
+    }
+
+    #[test]
+    fn a_phone_coming_back_to_the_screen_wakes_the_page_at_once_and_once() {
+        // Issue 76: on a return the page hears at once, not at the next tick, and decides itself what is due (a check
+        // younger than its interval is not repeated: core schedule.ts phoneTickSchedule). The wake isn't due work.
+        let timer = Arc::new(Timer::default());
+        let woken = timer.clone();
+        let waiter = std::thread::spawn(move || {
+            let started = Instant::now();
+            (woken.next(Duration::from_secs(60)), started.elapsed())
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        timer.wake_now();
+        let (event, took) = waiter.join().unwrap();
+        assert!(!event.unwrap().due);
+        assert!(took < Duration::from_secs(5), "{took:?}");
+        // Several returns before the thread looks are one wake, and the wait after it is the tick's again.
+        timer.wake_now();
+        timer.wake_now();
+        let started = Instant::now();
+        assert!(!timer.next(Duration::from_secs(60)).unwrap().due);
+        assert!(started.elapsed() < Duration::from_secs(1));
+        let started = Instant::now();
+        assert!(!timer.next(Duration::from_millis(200)).unwrap().due);
+        assert!(started.elapsed() >= Duration::from_millis(150));
+        // The page's own due time is kept for its own wake, and the due gap isn't spent by a return.
+        let timer = Timer::with_limits(Duration::ZERO, Duration::from_secs(60));
+        let due = unix_ms() + 60_000;
+        timer.set_next_due(Some(due));
+        timer.wake_now();
+        assert!(!timer.next(Duration::from_secs(60)).unwrap().due);
+        let state = timer.state.lock().unwrap();
+        assert_eq!((state.next_due_ms, state.last_due_ms), (Some(due), None));
+    }
+
+    #[test]
+    fn only_a_phone_returning_to_the_screen_wakes_the_timer_early() {
+        let here = include_str!("always_on.rs");
+        let code = here.split("#[cfg(test)]\nmod tests").next().unwrap();
+        // Built only for the phones (and these tests): the Mac has no such wake.
+        assert!(code.contains("#[cfg(any(mobile, test))]\n    fn wake_now(&self)"));
+        // Its one caller: the window coming back on a phone (Tauri's WindowEvent::Resumed, phones only).
+        assert_eq!(code.matches(".wake_now()").count(), 1);
+        let window = &code[code.find("pub fn on_window_event(").unwrap()..];
+        let window = &window[..window.find("\n}\n").unwrap()];
+        let hook = window
+            .find("#[cfg(mobile)]\n    if let tauri::WindowEvent::Resumed = event {")
+            .unwrap();
+        assert!(hook < window.find(".wake_now()").unwrap());
     }
 
     fn store_with_a_run(label: &str) -> (std::path::PathBuf, ResponsibilityStore, String) {

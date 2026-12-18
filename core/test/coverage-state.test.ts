@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { evaluateCoverage } from "../src/coverage.js";
 import { observed } from "./fixtures/coverage/base.js";
 import { createCoverageState, transitionCoverage } from "../src/coverage-state.js";
@@ -247,5 +247,27 @@ describe("authorized Sunday dispositions", () => {
     expect(evaluateCoverage(input).positions[0]?.remaining_need).toBe(1);
     expect(state.findings[0]?.facts.remaining_need).toBe(1);
     expect(JSON.parse(JSON.stringify(state))).toEqual(state);
+  });
+});
+
+describe("the same order on every device", () => {
+  it("names a language in every localeCompare, so a device set to Swedish orders as an English one", () => {
+    const original = String.prototype.localeCompare;
+    const unnamed: string[] = [];
+    const spy = vi.spyOn(String.prototype, "localeCompare").mockImplementation(function (this: string, that: string, ...rest: unknown[]) {
+      if (rest[0] === undefined) unnamed.push(`${this} vs ${that}`);
+      return original.call(this, that, ...(rest as [string, Intl.CollatorOptions]));
+    });
+    try {
+      const input = observation(0);
+      input.positions[0]!.lead.value.mapping = "required";
+      const checked = refresh(stateOf(createCoverageState(access)), input);
+      const lead = checked.findings.find(f => f.kind === "required-lead")!;
+      const manual = stateOf(transitionCoverage(checked, access, { type: "disposition-recorded", scope: access.scope,
+        finding_id: lead.id, choice: "intentional-exception", reason: "Fictional Sunday decision", actor_id: "leader-a",
+        recorded_at: "2026-11-22T12:01:00Z" }));
+      refresh(manual, observation(1));
+    } finally { spy.mockRestore(); }
+    expect(unnamed).toEqual([]);
   });
 });

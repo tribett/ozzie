@@ -3,10 +3,11 @@
 // how to stop it. Only `{ "seen": true }` is kept, on this Mac: never a name, a card or anything Planning Center said.
 // App owns it and hands the cards page only `seen` and `see`, so the cards' own code keeps no storage.
 import type { KeyValue } from "./moments.js";
+import { deviceStorage } from "./device-storage.js";
 
 export const CARD_NAMES_NOTICE_KEY = "ozzie.card-names-notice.v1";
 export interface CardNamesNotice { seen(): boolean; see(): void }
-const thisMac = (): KeyValue | null => { try { return typeof localStorage === "undefined" ? null : localStorage; } catch { return null; } };
+const thisMac = (): KeyValue | null => deviceStorage();
 export function cardNamesNotice(storage: () => KeyValue | null = thisMac): CardNamesNotice {
   return {
     seen: () => { try { return (JSON.parse(storage()?.getItem(CARD_NAMES_NOTICE_KEY) ?? "null") as { seen?: unknown } | null)?.seen === true; } catch { return false; } },

@@ -4,6 +4,9 @@
 // seen, setup never opens by itself again. This Mac keeps only a few facts about setup, never anything about the church.
 // Every Planning Center outcome becomes one fixed sentence chosen by a closed code; native text is never shown (§0.4).
 import { parseOrganizationDiagnostic, type ConnectionStatus } from "./connection.js";
+import { onPhone } from "./phone.js";
+import { onThisPhone } from "./phone-words.js";
+import { deviceStorage } from "./device-storage.js";
 
 export type Attempt = "denied" | "expired" | "cancelled";
 /** How the AI screen ended: a way chosen, "No AI for now" (an answer), or "Decide later". */
@@ -33,7 +36,7 @@ export function readSetupMemory(raw: string | null): SetupMemory {
   } catch { return { ...FRESH }; }
 }
 type Store = Pick<Storage, "getItem" | "setItem">;
-const browser = (): Store | null => { try { return typeof localStorage === "undefined" ? null : localStorage; } catch { return null; } };
+const browser = (): Store | null => deviceStorage();
 /**
  * `ozzie.setup.v2`: whether the AI screen was offered and how it ended, whether the example was seen, how the last
  * sign-in ended, and whether a first result was ever seen. Never anything about the church.
@@ -99,7 +102,7 @@ export const RESUME_LINE: Record<Attempt, string> = {
 
 /** One Planning Center outcome as the person sees it: the row of the spec's table, its sentence, and its buttons. */
 export interface Failure { row: number; text: string; alert: boolean; notNow: boolean }
-const fail = (row: number, text: string, notNow = true, alert = true): Failure => ({ row, text, alert, notNow });
+const fail = (row: number, text: string, notNow = true, alert = true): Failure => ({ row, text: phoneText(text), alert, notNow });
 export const FAILURE_TEXT = {
   denied: "You chose not to allow Ozzie in Planning Center, so nothing was connected. Ozzie can't show your service without it.",
   expired: "That took longer than 5 minutes, so Ozzie stopped waiting. Nothing was connected.",
@@ -114,6 +117,23 @@ export const FAILURE_TEXT = {
   again: "Planning Center no longer accepts Ozzie's sign-in, so nothing was read. Connect again to see your service.",
   other: "Planning Center didn't finish connecting, so nothing was connected. Please try again.",
 } as const;
+/**
+ * The same three on a phone (issue 76): its default browser is chosen in the phone's own settings (Android's sign-in tab
+ * is that browser's, and a phone with no sign-in sheet opens the page there), it is the phone that goes online, and its
+ * secure storage's refusals have phone-words.ts PHONE_STORE_AGAIN's step (unlocking isn't one: the phone is unlocked
+ * while Ozzie is open). The rest are the Mac's words as they are.
+ */
+export const FAILURE_TEXT_PHONE: Readonly<Partial<Record<keyof typeof FAILURE_TEXT, string>>> = {
+  // Planning Center's page opens in a sheet over Ozzie, or in the phone's browser where there is none (2026-12-10).
+  browser: "Planning Center's sign-in page didn't open. Press the button again. If nothing happens, choose a default browser in your phone's settings, then try again.",
+  dropped: "Planning Center said yes, but the internet connection dropped before Ozzie could finish. Nothing was saved. Check that this phone is online, then try again.",
+  keychain: "Planning Center said yes, but this phone didn't let Ozzie keep the connection. Try again in a moment. If it keeps happening, restart your phone, then try again.",
+};
+const phoneText = (text: string) => {
+  if (!onPhone()) return text;
+  const key = (Object.keys(FAILURE_TEXT) as (keyof typeof FAILURE_TEXT)[]).find(k => FAILURE_TEXT[k] === text);
+  return onThisPhone((key && FAILURE_TEXT_PHONE[key]) ?? text);
+};
 
 /**
  * What happened to a sign-in, from a status (or a rejected call's closed code), as a fixed sentence; null while it is

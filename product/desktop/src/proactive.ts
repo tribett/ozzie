@@ -3,24 +3,27 @@ import { connection, type ConnectionStatus } from "./connection.js";
 import { sundayProblem, sundaySource, type Settings } from "./sunday-source.js";
 import { desktopRecorder } from "./harness-bridge.js";
 import type { SundayCapture, SundayRules } from "../../../core/src/sunday-capture.js";
+import type { SundayChange, SundayCheckRecord } from "../../../core/src/sunday-changes.js";
 import {
-  changeStillHolds, compareSundayCheck, DEFAULT_URGENT_WITHIN_HOURS, recordSundayCheck, type SundayChange, type SundayCheckMemory, type SundayCheckRecord,
-} from "../../../core/src/sunday-changes.js";
-import {
-  DEFAULT_QUIET_HOURS, DEFAULT_SCHEDULE, finishRun, holdNotice, inQuietHours, launchSchedule, newSchedule, noticeDecision, parseClock,
-  pauseSchedule, releaseHeld, rescheduleFor, resumeSchedule, settledQuietHours, startManual, tickSchedule, type RunTrigger, type ScheduleState,
+  finishRun, holdNotice, inQuietHours, launchSchedule, newSchedule,
+  pauseSchedule, phoneLaunchSchedule, phoneTickSchedule, releaseHeld, rescheduleFor, resumeSchedule, startManual, tickSchedule,
+  type RunTrigger, type ScheduleState,
 } from "../../../core/src/schedule.js";
-import { changeFindingKind, feedbackOf, foundOf, rightAwayChanges, routeChanges, stableFindingKey } from "../../../core/src/finding-feedback.js";
-import { buildSundayBrief, type SundayBrief } from "../../../core/src/sunday-brief.js";
-import { roomsReadComplete, sundayOperations, type OperationsOptions, type SundayOperations } from "../../../core/src/operations-capture.js";
-import { localDate } from "../../../core/src/church-time.js";
-import { thisMacOnly, type NoticeOptions } from "./phone-notice.js";
+import { feedbackOf, routeChanges } from "../../../core/src/finding-feedback.js";
+import { checkDigest, type CheckDigest } from "./check-digest.js";
+import { roomsReadComplete, type OperationsOptions } from "../../../core/src/operations-capture.js";
+import type { NoticeOptions } from "./phone-notice.js";
 import { withFormsOn } from "../../../core/src/church-reads/rules.js";
-import { noticeDayOf } from "./day-phrases.js";
+import {
+  cleanPrefs, compareCheck, historyText, HISTORY_LIMIT, keptChecks, keyOf, keptText, loadPrefs, macOnlyFor, noticeStep, PC_KEYS, readHistory, readJson, savePrefs,
+  scheduleText, stillNotifying as stillNotifyingOf, validSchedule, WAITING_KEY, waitingOf, waitingText, type HistoryEntry, type KeyValueStore, type NoticeFound, type ProactiveKeys, type ProactivePrefs,
+} from "./check-compare.js";
 import type { NoticeDay } from "./onboarding-bridge.js";
 import type { CheckFound } from "./harness-words.js";
 import type { SystemConnection } from "./church-system.js";
 import type { SystemCapture } from "../../../core/src/church-systems/types.js";
+import { onPhone } from "./phone.js";
+import { deviceStorage, onStoredChange, refreshDeviceStorage } from "./device-storage.js";
 
 /**
  * The Sunday check the app has always run: re-verify a saved connection when needed, then read.
@@ -46,11 +49,9 @@ export async function verifiedSundayCheck(ctx: { settings: Settings; status: Con
  * watched service's real day. Absent, native says "Service coverage needs attention".
  */
 export const notifySundayAttention = (options?: NoticeOptions) => {
-  const args = { ...(options?.localOnly ? { localOnly: true } : {}), ...(options?.day ? { day: options.day } : {}) };
+  const args = { ...(options?.localOnly ? { localOnly: true } : {}), ...(options?.day ? { day: options.day } : {}), ...(options?.held ? { held: options.held } : {}) };
   return Object.keys(args).length ? invoke<void>("notify_sunday_attention", args) : invoke<void>("notify_sunday_attention");
 };
-/** Whether the Sunday notice for these changes stays on this Mac: every one is about a background check. Kinds only. */
-const macOnlyFor = (changes: readonly SundayChange[]) => thisMacOnly(changes.map(c => c.finding?.kind ?? changeFindingKind(c.kind)));
 
 /**
  * On launch nothing is connected in memory yet, so automatic checks would wait forever: check the saved sign-in once
@@ -72,41 +73,15 @@ export function proactiveReadiness(settings: Settings, status: ConnectionStatus 
   return (status?.state === "connected" || status?.state === "stored-unchecked") && status.organization === settings.organization ? "ready" : "not-connected";
 }
 
-/** Per-person preferences on this Mac. The urgency window is a Church rule. */
-export interface ProactivePrefs {
-  intervalMinutes: number; runOnLaunch: boolean;
-  quietStart: string; quietEnd: string; urgentDuringQuiet: boolean;
-  urgentWithinHours: number;
-}
-export const DEFAULT_PREFS: ProactivePrefs = {
-  intervalMinutes: DEFAULT_SCHEDULE.intervalMinutes, runOnLaunch: DEFAULT_SCHEDULE.runOnLaunch,
-  quietStart: DEFAULT_QUIET_HOURS.start, quietEnd: DEFAULT_QUIET_HOURS.end, urgentDuringQuiet: false,
-  urgentWithinHours: DEFAULT_URGENT_WITHIN_HOURS,
-};
+// Preferences, What changed and the memory of earlier checks, as the store keeps them, and the comparison itself:
+// check-compare.ts, which a check while Ozzie is closed runs too.
+export { DEFAULT_PREFS, loadPrefs, type HistoryEntry, type KeyValueStore, type ProactiveKeys, type ProactivePrefs } from "./check-compare.js";
 export const INTERVAL_CHOICES = [15, 30, 60, 120, 240];
 
-/** What the page lists. Name-free: changes carry person ids; names are resolved only at render. */
-export interface HistoryEntry {
-  at: string;
-  kind: "first-check" | "changes" | "missed" | "failed" | "interrupted";
-  trigger?: RunTrigger;
-  plan_id?: string; plan_dates?: string | null;
-  changes?: SundayChange[];
-  /**
-   * What happened to the notice for this entry. "in-app": a person was already looking. "briefing": every
-   * change that got worse is a kind the person's Church rules keep for the briefing. "handed": waiting on
-   * Keep Sunday covered's run; "responsibility": that run decided the notice, so this check sent none.
-   */
-  notice?: "sent" | "held" | "sent-later" | "in-app" | "unavailable" | "briefing" | "handed" | "responsibility" | "none";
-  scheduled_for?: string;
-  problem?: string;
-}
-
-export interface KeyValueStore { get(key: string): string | null; set(key: string, value: string): void }
-/** localStorage, best effort: a blocked or full store never breaks a check. */
+/** This device's storage (device-storage.ts), best effort: a blocked or full store never breaks a check. */
 export const browserStore: KeyValueStore = {
-  get: key => { try { return localStorage.getItem(key); } catch { return null; } },
-  set: (key, value) => { try { localStorage.setItem(key, value); } catch { /* per-device convenience only */ } },
+  get: key => { try { return deviceStorage()?.getItem(key) ?? null; } catch { return null; } },
+  set: (key, value) => { try { deviceStorage()?.setItem(key, value); } catch { /* per-device convenience only */ } },
 };
 
 /**
@@ -157,7 +132,7 @@ export interface ProactiveHooks<C = SundayCapture> {
    * took the changes: this check sends no notice of its own unless it resolves false (that run was refused,
    * failed, was paused or decided nothing), so one change brings at most one notice.
    */
-  onChanges?: (changes: SundayChange[], about: { plan_id: string; notice: boolean }) => Promise<boolean> | void;
+  onChanges?: (changes: SundayChange[], about: { plan_id: string; notice: boolean; told?: boolean }) => Promise<boolean> | void;
   /** A check of one of the other services watched (ProactiveContext `also`), in the same round. */
   onAlsoCapture?: (capture: C, trigger: RunTrigger) => void;
   /** A check of one of them that brought nothing: its own page part says so; the round goes on with the rest. */
@@ -165,35 +140,15 @@ export interface ProactiveHooks<C = SundayCapture> {
   /** A check of one of them that ended after it stopped being watched: its saved copy is deleted, nothing else is kept. */
   onAlsoDropped?: (capture: C) => void;
 }
+export type { CheckDigest } from "./check-digest.js";
 /**
- * What a finished check is compared by: the church and service it is of, its name-free record (sunday-changes.ts), the
- * brief and rooms it shows, and whether every read completed. Null: not a live read of the church watched now, so nothing
- * is compared, kept or told.
- */
-export interface CheckDigest {
-  /** The church: Planning Center's organization, or `<system>:<church id>`. */
-  owner: string;
-  plan_id: string;
-  record: SundayCheckRecord;
-  brief: SundayBrief;
-  ops: SundayOperations | null;
-  /** Every read ended whole (or wasn't asked for): only then can a check count as having found nothing new. */
-  complete: boolean;
-}
-/**
- * Planning Center's live check, as the schedule has always compared it. `part`: for another service than the first, the
- * rooms and group meetings its part of the Services page shows (core operations-capture.ts OperationsOptions).
+ * Planning Center's live check, as the schedule has always compared it (check-digest.ts `checkDigest`, which a check
+ * while Ozzie is closed runs too). `part`: for another service than the first, the rooms and group meetings its part of
+ * the Services page shows (core operations-capture.ts OperationsOptions).
  */
 export function sundayDigest(capture: SundayCapture, ctx: ProactiveContext, now: string, part: Pick<OperationsOptions, "followUps" | "rooms"> = {}): CheckDigest | null {
-  if (capture.kind !== "live") return null;
-  return {
-    owner: capture.organization, plan_id: capture.plan_id, record: recordSundayCheck(capture, ctx.rules, now),
-    brief: buildSundayBrief(capture, ctx.rules, now), ops: sundayOperations(capture, ctx.rules, { now, ...part }),
-    complete: capture.reads.every(r => r.outcome === "ok" || r.outcome === "not-requested"),
-  };
+  return checkDigest(capture, ctx.rules, now, part);
 }
-/** Where a controller keeps its state on this Mac. Preferences are the person's own, shared by every controller. */
-export interface ProactiveKeys { prefs: string; schedule: string; history: string; memory: string; seen: string; everything: string }
 export interface ProactiveDeps<C = SundayCapture> {
   store: KeyValueStore;
   /** Where its state is kept; Planning Center's keys by default. */
@@ -228,6 +183,21 @@ export interface ProactiveDeps<C = SundayCapture> {
   /** Fixed local copy for a failed check. */
   problem: (error: unknown) => string;
   timers: { setInterval: (fn: () => void, ms: number) => unknown; clearInterval: (handle: unknown) => void };
+  /**
+   * Ozzie on iPhone and Android (issue 76): checks run when Ozzie is opened and when it comes back to the screen (every
+   * tick, which native sends at once on a return: always_on.rs), a check younger than the interval is never repeated, and
+   * nothing is called missed (core `phoneLaunchSchedule`, `phoneTickSchedule`). Asked when the controller starts and on
+   * every tick, not when it is made: the page marks a phone (phone.ts) after the app's controllers exist. The Mac by default.
+   */
+  phone?: () => boolean;
+  /**
+   * On a phone: takes what a check while Ozzie was closed wrote meanwhile (device-storage.ts `refreshDeviceStorage`, which
+   * reloads this controller through `reloadWhenStored`), so a change already told is never told again (reviews 1 and 2,
+   * H). Asked only when it matters: before a check starts or a held notice is released, and when each check comes back,
+   * before it is compared and before waiting changes are handed over, so a closed run that ended while the page's check
+   * waited for the turn is seen. Never on the Mac.
+   */
+  refresh?: () => Promise<void>;
 }
 export interface ProactiveView {
   prefs: ProactivePrefs;
@@ -270,12 +240,18 @@ export interface ProactiveController<C = SundayCapture> {
   markSeen(): void;
   view(): ProactiveView;
   subscribe(listener: () => void): () => void;
+  /** Whether `key` is one of the store's keys this schedule keeps in memory (ProactiveKeys). */
+  keeps(key: string): boolean;
+  /**
+   * Reads again what the store keeps of this schedule (preferences, schedule, What changed, its checks' memory, when they
+   * were seen, Pause everything) and tells subscribers; it saves nothing until something changes. On a phone, after
+   * watch.json's value of one of its keys won over the page's (device-storage.ts), so its next save never puts the older
+   * value back.
+   */
+  reload(): void;
 }
 
-const KEYS: ProactiveKeys = {
-  prefs: "ozzie.proactive.prefs.v1", schedule: "ozzie.proactive.schedule.v1", history: "ozzie.proactive.history.v1", memory: "ozzie.proactive.sundays.v1", seen: "ozzie.proactive.seen.v1",
-  everything: "ozzie.proactive.everything.v1",
-};
+const KEYS: ProactiveKeys = PC_KEYS;
 /** A church on B1 Church or Breeze: its own schedule, history and checks, and the person's own preferences. */
 export const SYSTEM_KEYS: ProactiveKeys = {
   prefs: KEYS.prefs, schedule: "ozzie.proactive.system.schedule.v1", history: "ozzie.proactive.system.history.v1", memory: "ozzie.proactive.system.sundays.v1",
@@ -283,114 +259,50 @@ export const SYSTEM_KEYS: ProactiveKeys = {
 };
 const KEYS_PC = KEYS;
 const TICK_MS = 10_000;
-const HISTORY_LIMIT = 20;
-/** Days whose room clashes are kept (ProactiveController `days`): a few weeks of every watched service's days. */
-const DAYS_KEPT = 24;
-/** Each watched service's newest checks (up to four services, watched-services.ts MAX_WATCHED). */
-const SUNDAYS_KEPT = 12;
 
-function read<T>(store: KeyValueStore, key: string): T | null {
-  try { const raw = store.get(key); return raw ? JSON.parse(raw) as T : null; } catch { return null; }
-}
-function cleanPrefs(raw: Partial<ProactivePrefs> | null): ProactivePrefs {
-  const int = (v: unknown, min: number, max: number, fallback: number) => Number.isInteger(v) && (v as number) >= min && (v as number) <= max ? v as number : fallback;
-  const clock = (v: unknown, fallback: string) => typeof v === "string" && parseClock(v) !== null ? v : fallback;
-  return {
-    intervalMinutes: int(raw?.intervalMinutes, 15, 24 * 60, DEFAULT_PREFS.intervalMinutes),
-    runOnLaunch: typeof raw?.runOnLaunch === "boolean" ? raw.runOnLaunch : DEFAULT_PREFS.runOnLaunch,
-    quietStart: clock(raw?.quietStart, DEFAULT_PREFS.quietStart), quietEnd: clock(raw?.quietEnd, DEFAULT_PREFS.quietEnd),
-    urgentDuringQuiet: raw?.urgentDuringQuiet === true,
-    urgentWithinHours: int(raw?.urgentWithinHours, 1, 7 * 24, DEFAULT_PREFS.urgentWithinHours),
-  };
-}
-/** Saved preferences carry this once the settled defaults (owner decision, October 26) have been applied to them. */
-const SETTLED = 1;
-/**
- * Saved preferences, with quiet hours moved to the settled default (9:00 PM to 7:00 AM) only when they
- * still equal the earlier default and haven't been settled before. A person's own choice is never changed.
- */
-export function loadPrefs(store: KeyValueStore, key = KEYS.prefs): ProactivePrefs {
-  const raw = read<Partial<ProactivePrefs> & { settled?: number }>(store, key);
-  const prefs = cleanPrefs(raw);
-  if (!raw || raw.settled === SETTLED) return prefs;
-  const quiet = settledQuietHours({ start: prefs.quietStart, end: prefs.quietEnd });
-  const settled = { ...prefs, quietStart: quiet.start, quietEnd: quiet.end };
-  savePrefs(store, settled, key);
-  return settled;
-}
-const savePrefs = (store: KeyValueStore, prefs: ProactivePrefs, key = KEYS.prefs) => store.set(key, JSON.stringify({ ...prefs, settled: SETTLED }));
-const validSchedule = (s: ScheduleState | null): s is ScheduleState =>
-  s !== null && typeof s === "object" && s.version === 1 && typeof s.paused === "boolean" && typeof s.failures === "number";
-const keyOf = (organization: string, planId: string) => `${organization}:${planId}`;
+const read = readJson;
 const worse = (e: HistoryEntry) => e.kind === "missed" || e.kind === "failed" || (e.kind === "changes" && Boolean(e.changes?.some(c => c.effect === "worse")));
-const sameKeys = (a: readonly string[], b: readonly string[]) => { const before = new Set(a), now = new Set(b); return before.size === now.size && [...now].every(k => before.has(k)); };
-/** Two checks' name-free facts (each role, lead and who is scheduled and how), apart from when each finished. */
-const sameFacts = (a: SundayCheckRecord, b: SundayCheckRecord) => JSON.stringify({ ...a, completed_at: "" }) === JSON.stringify({ ...b, completed_at: "" });
-/**
- * When things were read, and the row-order ids and "Why I flagged this" lines that carry it: left out of a check's print.
- * So are a role's plain reasons under its card's title (`role_facts`), which repeat Why I flagged this in the system's
- * order: the print is as it was before they were shown (polish 2026-11-21).
- */
-const READ_TIMES: ReadonlySet<string> = new Set(["id", "why", "source", "checked_at", "check_time", "valid_until", "evaluated_at", "stale", "role_facts"]);
-/**
- * What a check shows, as a short hash (cyrb53): the service page's findings and, while current, its rooms, follow-ups and
- * group meetings, without when anything was read. Two checks that show the same have the same print. Ids and fixed words
- * go in; only the hash is kept. A room or follow-up finding's id names the read it came from (its binding's access_epoch
- * is the check's start, operations-capture.ts), so it goes in as its stable key, as foundOf keeps it.
- */
-function shownPrint(brief: SundayBrief, ops: SundayOperations | null): string {
-  const fresh = ops && !ops.stale ? ops : null;
-  const result = fresh?.result ? { status: fresh.result.status, findings: fresh.result.findings, uncertainties: fresh.result.uncertainties, unchecked: fresh.result.unchecked_scope_ids } : null;
-  const text = JSON.stringify([brief.findings, result, fresh?.group_meetings ?? null],
-    (k, v: unknown) => READ_TIMES.has(k) ? undefined : k === "finding_id" && typeof v === "string" ? stableFindingKey(v) : v);
-  let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
-  for (let i = 0; i < text.length; i++) { const c = text.charCodeAt(i); h1 = Math.imul(h1 ^ c, 2654435761); h2 = Math.imul(h2 ^ c, 1597334677); }
-  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
-}
-/** A room overlap's kept key (stableFindingKey of its finding id, operations-findings `["room", …]`). */
-const isRoomKey = (k: string) => k.startsWith('["room",');
-/** A kept key of a room overlap, a follow-up or a group meeting: none in what was kept of a check compared without them. */
-const isOpsKey = (k: string) => isRoomKey(k) || k.startsWith('["follow-up",') || k.startsWith("group:");
-/** The Sunday the newest kept check was of. */
-const newestOf = (sundays: Record<string, SundayCheckMemory>) =>
-  Object.entries(sundays).sort(([, a], [, b]) => b.latest.completed_at.localeCompare(a.latest.completed_at))[0]?.[0] ?? null;
 
 export function createProactive<C = SundayCapture>(deps: ProactiveDeps<C>): ProactiveController<C> {
   const KEYS = deps.keys ?? KEYS_PC;
   const digestOf = deps.digest ?? (sundayDigest as unknown as NonNullable<ProactiveDeps<C>["digest"]>);
   const readyNow = deps.ready ?? ((ctx: ProactiveContext) => proactiveReadiness(ctx.settings, ctx.status) === "ready");
   const ownerOf = deps.owner ?? ((ctx: ProactiveContext) => ctx.settings.organization);
-  let prefs = loadPrefs(deps.store, KEYS.prefs);
-  const loaded = read<ScheduleState>(deps.store, KEYS.schedule);
-  let schedule = validSchedule(loaded) ? loaded : newSchedule();
-  let history = read<{ version: 1; entries: HistoryEntry[] }>(deps.store, KEYS.history)?.entries ?? [];
-  // A record of another shape is dropped; the next check for that Sunday becomes a fresh baseline.
-  const remembered = read<{ version: 1; sundays: Record<string, SundayCheckMemory>; found?: Record<string, string[]>; prints?: Record<string, string>; round?: unknown;
-    days?: unknown }>(deps.store, KEYS.memory);
-  let sundays = Object.fromEntries(Object.entries(remembered?.sundays ?? {})
-    .filter(([, m]) => m?.latest?.version === 2 && m?.known?.version === 2));
+  /** What the store keeps of this schedule, read at start and again by `reload`. */
+  const fromStore = () => {
+    const loaded = read<ScheduleState>(deps.store, KEYS.schedule);
+    // A record of another shape is dropped; the next check for that Sunday becomes a fresh baseline.
+    return {
+      prefs: loadPrefs(deps.store, KEYS.prefs),
+      schedule: validSchedule(loaded) ? loaded : newSchedule(),
+      history: readHistory(deps.store, KEYS.history),
+      ...keptChecks(deps.store, KEYS.memory),
+      seenAt: read<string>(deps.store, KEYS.seen),
+      beforeEverything: read<{ paused: boolean }>(deps.store, KEYS.everything),
+    };
+  };
+  const stored = fromStore();
+  let prefs = stored.prefs;
+  let schedule = stored.schedule;
+  let history = stored.history;
+  let sundays = stored.sundays;
   /** The finding keys (ids only) the newest check of each Sunday showed, so a kind told right away is told when it is new. */
-  let foundBy: Record<string, string[]> = Object.fromEntries(Object.entries(remembered?.found ?? {})
-    .filter(([k, keys]) => Object.hasOwn(sundays, k) && Array.isArray(keys) && keys.every(x => typeof x === "string")));
+  let foundBy: Record<string, string[]> = stored.foundBy;
   /** The print (shownPrint) of what the newest check of each Sunday showed, so a check can say it found nothing new. */
-  let printBy: Record<string, string> = Object.fromEntries(Object.entries(remembered?.prints ?? {})
-    .filter(([k, p]) => Object.hasOwn(sundays, k) && typeof p === "string"));
+  let printBy: Record<string, string> = stored.printBy;
   /**
    * The services (owner:plan) the last round read, one check of each watched service: a check can find "nothing new" only
    * when its service was read in the round before (with one service, the check right before was of it, as always).
    * Unknown (a Mac that kept none): the newest check kept, as before.
    */
-  let lastRound: string[] = Array.isArray(remembered?.round) ? remembered.round.filter((k): k is string => typeof k === "string" && Object.hasOwn(sundays, k)) : [];
+  let lastRound: string[] = stored.lastRound;
   /**
    * With more than one service watched: each church-local day's room clashes as the service showing that day's rooms
    * (services-merge.ts roomsHolders) last showed them in a full read, by `<church>\u0000<YYYY-MM-DD>`, so a clash a day's
    * rooms carried from one service to another is never told as new, across a restart too. Kept with the memory as an
    * optional `days` field (older versions ignore it): ids only, the room-overlap keys foundOf keeps, never a name.
    */
-  let roomsOfDay: Record<string, string[]> = Object.fromEntries(Object.entries(remembered?.days && typeof remembered.days === "object" ? remembered.days as Record<string, unknown> : {})
-    .filter((e): e is [string, string[]] => Array.isArray(e[1]) && e[1].every(k => typeof k === "string" && isRoomKey(k))).slice(-DAYS_KEPT));
+  let roomsOfDay: Record<string, string[]> = stored.roomsOfDay;
   /** This round so far, and whether its one notice already went: one round of checks sends at most one coverage notice. */
   let thisRound: string[] = [];
   let roundSent: { macOnly: boolean } | null = null;
@@ -398,11 +310,10 @@ export function createProactive<C = SundayCapture>(deps: ProactiveDeps<C>): Proa
   const dayByPlan = new Map<string, NoticeDay>();
   /** How many checks of each other service failed in a row: only the first is put in the history. */
   const alsoFailures = new Map<string, number>();
-  const saveMemory = () => deps.store.set(KEYS.memory, JSON.stringify({ version: 1, sundays, found: foundBy, prints: printBy, round: lastRound,
-    ...(Object.keys(roomsOfDay).length ? { days: roomsOfDay } : {}) }));
-  let seenAt = read<string>(deps.store, KEYS.seen);
+  const saveMemory = () => deps.store.set(KEYS.memory, keptText({ sundays, foundBy, printBy, lastRound, roomsOfDay }));
+  let seenAt = stored.seenAt;
   /** While "Pause everything" is on: whether this check was paused on its own, to restore when it's lifted. */
-  let beforeEverything = read<{ paused: boolean }>(deps.store, KEYS.everything);
+  let beforeEverything = stored.beforeEverything;
   const setBefore = (value: { paused: boolean } | null) => { beforeEverything = value; deps.store.set(KEYS.everything, JSON.stringify(value)); };
   /** Pausing drops a held notice; its entry stops saying it is waiting. */
   const pauseNow = () => {
@@ -422,7 +333,7 @@ export function createProactive<C = SundayCapture>(deps: ProactiveDeps<C>): Proa
   const quiet = () => ({ start: prefs.quietStart, end: prefs.quietEnd });
   const saved = { schedule: "", history: "" };
   const save = () => {
-    const s = JSON.stringify(schedule), h = JSON.stringify({ version: 1, entries: history });
+    const s = scheduleText(schedule), h = historyText(history);
     if (s !== saved.schedule) deps.store.set(KEYS.schedule, saved.schedule = s);
     if (h !== saved.history) deps.store.set(KEYS.history, saved.history = h);
   };
@@ -437,11 +348,12 @@ export function createProactive<C = SundayCapture>(deps: ProactiveDeps<C>): Proa
   const add = (entry: HistoryEntry) => { history = [entry, ...history].slice(0, HISTORY_LIMIT); };
   /**
    * `macOnly`: only background checks brought it, so "A notice on your phone" leaves it on this Mac. The notice names the
-   * watched service's day by a closed code, never text.
+   * watched service's day by a closed code, never text. `held`: on a phone, the held notice it releases (when it was
+   * held), so native code shows it once, this page or a check while Ozzie is closed releasing it first (review 3, M).
    */
-  const deliver = async (macOnly: boolean, about?: NoticeDay): Promise<"sent" | "unavailable"> => {
+  const deliver = async (macOnly: boolean, about?: NoticeDay, held?: string): Promise<"sent" | "unavailable"> => {
     const day = about ?? hooks?.context().noticeDay ?? checkedDay;
-    const options: NoticeOptions = { ...(macOnly ? { localOnly: true as const } : {}), ...(day ? { day } : {}) };
+    const options: NoticeOptions = { ...(macOnly ? { localOnly: true as const } : {}), ...(day ? { day } : {}), ...(held ? { held } : {}) };
     try { await (Object.keys(options).length ? deps.notify(options) : deps.notify()); return "sent"; } catch { return "unavailable"; }
   };
 
@@ -457,79 +369,28 @@ export function createProactive<C = SundayCapture>(deps: ProactiveDeps<C>): Proa
     const holds = ctx.holdsRooms?.(capture as unknown as SundayCapture, now) ?? true;
     const digest = digestOf(capture, ctx, now, also ? { followUps: false, ...(holds ? {} : { rooms: false }) } : holds ? undefined : { rooms: false });
     if (!digest) return null;
-    const { record, brief, ops } = digest;
-    const rules = ctx.rules;
-    const key = keyOf(digest.owner, digest.plan_id);
-    const prior = sundays[key] ?? null;
-    const follows = lastRound.length ? lastRound.includes(key) : newestOf(sundays) === key;
-    thisRound.push(key);
-    const { changes, memory } = compareSundayCheck(prior, record, { now, urgentWithinHours: prefs.urgentWithinHours });
-    // Every finding this check shows, kids teams, rooms and follow-ups included, with what the last check of this Sunday showed.
-    const entries = feedbackOf(rules);
-    const day = noticeDayOf(brief.day);
+    thisRound.push(keyOf(digest.owner, digest.plan_id));
+    const compared = compareCheck({ sundays, foundBy, printBy, lastRound, roomsOfDay }, digest, {
+      rules: ctx.rules, also, holds, several: Boolean(ctx.also?.length), urgentWithinHours: prefs.urgentWithinHours, trigger,
+      roomsComplete: () => roomsReadComplete(capture as unknown as SundayCapture, ctx.rules),
+    }, now);
+    const { day, about, found, listed, sunday, outcome } = compared;
     if (!also) checkedDay = day;
     dayByPlan.set(digest.plan_id, day);
-    const shown = foundOf(brief, ops), print = shownPrint(brief, ops);
-    let before = prior ? foundBy[key] ?? null : null;
-    let printBefore = prior ? printBy[key] ?? null : null;
-    // Another service's first check since its own rooms and group meetings were compared (0.7.0): what was kept of it was
-    // compared without them, and showed exactly what this check shows apart from them. They are kept as what it showed,
-    // never told as new; a service watched for the first time is a baseline anyway, and anything new after this is told.
-    if (also && before !== null && printBefore !== null && !before.some(isOpsKey) && print !== printBefore && printBefore === shownPrint(brief, null)) {
-      before = [...before, ...shown.filter(f => f.kind === "room-overlap" || f.kind === "group-meeting").map(f => f.key)];
-      printBefore = print;
-    }
-    // A day's room clash already shown by the service showing that day's rooms before is never new here: a day's rooms move
-    // to another service on that day when one's read fails or goes out of date (services-merge.ts roomsHolders). The day is
-    // the plan's church-local date, as roomsHolders keys it. What that day last showed (`days`), or, before anything was
-    // kept for it, what each same-day service's kept check showed.
-    const date = brief.plan.date, zone = brief.time_zone;
-    const dayKey = ctx.also?.length && date ? `${record.organization}\u0000${date}` : null;
-    const sameDay = (m: SundayCheckMemory) => m.latest.organization === record.organization && m.latest.plan_starts_at !== null && zone !== null
-      && localDate(m.latest.plan_starts_at, zone) === date;
-    const dayRooms = dayKey === null ? [] : Object.hasOwn(roomsOfDay, dayKey) ? roomsOfDay[dayKey]!
-      : Object.entries(sundays).filter(([k, m]) => k !== key && sameDay(m)).flatMap(([k]) => (foundBy[k] ?? []).filter(isRoomKey));
-    // Kept only from the check showing the day's rooms, and only from a full read of them.
-    if (dayKey !== null && holds && ops && !ops.stale && roomsReadComplete(capture as unknown as SundayCapture, rules)) {
-      roomsOfDay = Object.fromEntries([...Object.entries(roomsOfDay).filter(([k]) => k !== dayKey), [dayKey, shown.filter(f => f.kind === "room-overlap").map(f => f.key)]]
-        .slice(-DAYS_KEPT));
-    }
-    sundays = Object.fromEntries([...Object.entries({ ...sundays, [key]: memory })]
-      .sort(([, a], [, b]) => b.latest.completed_at.localeCompare(a.latest.completed_at)).slice(0, SUNDAYS_KEPT));
-    foundBy = Object.fromEntries(Object.keys(sundays).flatMap(k => k === key ? [[k, shown.map(f => f.key)]] : foundBy[k] ? [[k, foundBy[k]]] : []));
-    printBy = Object.fromEntries(Object.keys(sundays).flatMap(k => k === key ? [[k, print]] : printBy[k] ? [[k, printBy[k]]] : []));
+    ({ sundays, foundBy, printBy, roomsOfDay } = compared.kept);
     saveMemory();
-    const about = { trigger, plan_id: digest.plan_id, plan_dates: record.plan_dates };
-    if (!prior) { add({ at: now, kind: "first-check", ...about, notice: "none" }); return null; }
-    // The person's Church rules on notices: kinds kept for the briefing, kinds told right away (a kind the Sunday
-    // comparison doesn't follow is told when this check newly finds one), and what they asked Ozzie to stop
-    // flagging (left out here altogether, as they are on the Sunday page).
-    const all = [...changes, ...rightAwayChanges(shown, before && dayRooms.length ? [...before, ...dayRooms] : before, entries)];
-    // What What happened may fold. Nothing new only when every read completed, the check right before this one was of
-    // this service, nothing changed (not even what the person asked Ozzie to stop flagging), and this check shows exactly
-    // what that one did: the same facts of each role and who is scheduled, and the same findings saying the same. Unsure is null.
-    const differs = all.length > 0 || (before !== null && !sameKeys(before, shown.map(f => f.key))) || (printBefore !== null && printBefore !== print)
-      || !sameFacts(prior.latest, record);
-    const outcome: CheckFound | null = differs ? "changes"
-      : follows && before !== null && printBefore !== null && digest.complete ? "nothing-new" : null;
-    const routed = routeChanges(all, entries);
-    const listed = all.filter(c => !routed.stopped.includes(c));
+    if (compared.first) { add({ at: now, kind: "first-check", ...about, notice: "none" }); return null; }
     if (!listed.length) return outcome;
-    const found = { worse: routed.notify.length > 0, urgent: routed.urgent, macOnly: macOnlyFor(routed.notify) };
-    // Keep Sunday covered is handed the Sunday's own changes. A new finding told right away is this check's notice
-    // to send, so then nothing is handed over and one notice goes out.
-    const own = routed.notify.some(c => c.kind === "finding-new");
-    const sunday = listed.filter(c => c.kind !== "finding-new");
     let handed: Promise<boolean> | void = undefined;
     // Keep services covered runs over the first service's check: the other services' changes bring their own notice.
-    if (!also && trigger !== "manual" && !own && sunday.length) {
+    if (compared.hand) {
       try { handed = hooks?.onChanges?.(sunday, { plan_id: digest.plan_id, notice: found.worse }); } catch { /* the check itself finished */ }
     }
     let notice: HistoryEntry["notice"] = "none";
     if (found.worse && trigger === "manual") notice = "in-app";
     else if (found.worse && handed) { notice = "handed"; void afterHandoff(now, handed, found); }
     else if (found.worse) notice = await decide(found, now, also ? day : undefined);
-    else if (routed.briefing.length && trigger !== "manual") notice = "briefing";
+    else if (compared.briefing && trigger !== "manual") notice = "briefing";
     add({ at: now, kind: "changes", ...about, changes: listed, notice });
     return outcome;
   }
@@ -538,10 +399,10 @@ export function createProactive<C = SundayCapture>(deps: ProactiveDeps<C>): Proa
    * the other services, when it is about one. A round of checks sends one notice: a second service with something worse in
    * the same round is told by the notice already sent (unless that one stayed on this Mac and this one may go further).
    */
-  async function decide(found: { worse: boolean; urgent: boolean; macOnly: boolean }, now: string, day?: NoticeDay, oncePerRound = true): Promise<NonNullable<HistoryEntry["notice"]>> {
-    const decision = noticeDecision(found, { quiet: quiet(), urgentDuringQuiet: prefs.urgentDuringQuiet }, now, deps.timeZone());
+  async function decide(found: NoticeFound, now: string, day?: NoticeDay, oncePerRound = true): Promise<NonNullable<HistoryEntry["notice"]>> {
     // A late hand-off's notice (afterHandoff) belongs to its own round, not the one under way now.
-    if (decision === "send" && oncePerRound && roundSent && (!roundSent.macOnly || found.macOnly)) return "sent";
+    const decision = noticeStep(found, { quiet: quiet(), urgentDuringQuiet: prefs.urgentDuringQuiet }, now, deps.timeZone(), roundSent, oncePerRound);
+    if (decision === "sent") return "sent";
     if (decision === "send") {
       const sent = await deliver(found.macOnly, day);
       if (sent === "sent") roundSent = { macOnly: found.macOnly };
@@ -556,7 +417,7 @@ export function createProactive<C = SundayCapture>(deps: ProactiveDeps<C>): Proa
    * it), so nothing goes silent. Paused meanwhile: dropped, as a held notice is. Seen in Ozzie meanwhile:
    * that counts as being told.
    */
-  async function afterHandoff(at: string, handed: Promise<boolean>, found: { worse: boolean; urgent: boolean; macOnly: boolean }) {
+  async function afterHandoff(at: string, handed: Promise<boolean>, found: NoticeFound) {
     const decided = await handed.catch(() => false);
     const outcome: NonNullable<HistoryEntry["notice"]> = decided ? "responsibility" : schedule.paused ? "none"
       : seenAt && seenAt >= at ? "in-app" : await decide(found, deps.now(), undefined, false);
@@ -576,6 +437,7 @@ export function createProactive<C = SundayCapture>(deps: ProactiveDeps<C>): Proa
     const ledger: { task?: string } = {};
     try {
       const capture = await deps.check(its, s => hooks?.onStatus(s), trigger, source, id => { ledger.task = id; });
+      await takeFresh();
       alsoFailures.delete(plan.planId);
       // Stopped watching while it was read: nothing of it is kept here, and App deletes the copy native just saved.
       if (!hooks?.context().also?.some(p => p.planId === plan.planId && p.serviceTypeId === plan.serviceTypeId)) {
@@ -587,10 +449,28 @@ export function createProactive<C = SundayCapture>(deps: ProactiveDeps<C>): Proa
       if (found && ledger.task) try { deps.found?.(ledger.task, found); } catch { /* What happened then shows the check on its own */ }
       hooks?.onAlsoCapture?.(capture, trigger);
     } catch (error) {
+      // Given up on the turn a check while Ozzie is closed held: that run reads this service too; no failure of its own.
+      if (closedChecking(error)) return;
       const failures = (alsoFailures.get(plan.planId) ?? 0) + 1;
       alsoFailures.set(plan.planId, failures);
       if (failures === 1) add({ at: deps.now(), kind: "failed", trigger, plan_id: plan.planId, problem: deps.problem(error) });
       try { hooks?.onAlsoFailure?.(plan.planId, error, trigger); } catch { /* the page's own words only */ }
+    }
+  }
+
+  /**
+   * Changes a check while Ozzie was closed found for Keep services covered (engine/closed-run.ts), handed to it once, at
+   * the page's next check on its own: the list is emptied before any is handed, so none is handed twice, even across a
+   * restart. One already told (the closed run sent or held its notice) brings no second notice (HandedChanges `told`).
+   * Planning Center's Keeping watch only; a Mac never has any.
+   */
+  function handWaiting() {
+    if (deps.keys && deps.keys.memory !== PC_KEYS.memory) return;
+    const waiting = waitingOf(deps.store);
+    if (!waiting.length || !hooks?.onChanges) return;
+    try { deps.store.set(WAITING_KEY, waitingText([])); } catch { return; }
+    for (const w of waiting) {
+      try { void hooks.onChanges(w.changes, { plan_id: w.plan_id, notice: false, told: w.told })?.catch(() => undefined); } catch { /* the job's own run, best effort */ }
     }
   }
 
@@ -605,11 +485,14 @@ export function createProactive<C = SundayCapture>(deps: ProactiveDeps<C>): Proa
         // The connection as this round leaves it, so the other services' checks don't sign in again.
         let status = ctx.status;
         const capture = await deps.check(ctx, s => { status = s; hooks?.onStatus(s); }, trigger, source, id => { ledger.task = id; });
+        // A closed run may have ended while this check waited for the turn: compared with what it kept.
+        await takeFresh();
         const now = deps.now();
         let found: CheckFound | null = null;
         // Compared with what this Mac knows of the church watched when it ends: a church let go meanwhile (a switch, a
         // disconnect) gives no digest, so nothing of it is kept or told.
         try { found = await afterCapture(capture, trigger, { ...ctx, ...pick(hooks?.context()) }, now); } catch { /* the check itself finished; comparing is best effort */ }
+        if (trigger !== "manual") handWaiting();
         if (found && ledger.task) try { deps.found?.(ledger.task, found); } catch { /* What happened then shows the check on its own */ }
         const others = ctx.also ?? [];
         if (!others.length) schedule = finishRun(schedule, scheduleSettings(), now, { ok: true });
@@ -620,6 +503,17 @@ export function createProactive<C = SundayCapture>(deps: ProactiveDeps<C>): Proa
         if (others.length) schedule = finishRun(schedule, scheduleSettings(), deps.now(), { ok: true });
         return capture;
       } catch (error) {
+        // A closed run may have ended while this check waited or read: its failure is kept on top of what that run kept,
+        // never lost to it (review 3, L1).
+        await takeFresh();
+        if (closedChecking(error)) {
+          // It gave up on the turn a check while Ozzie is closed held: that run is checking, and what it finds reaches
+          // this page through watch.json. No failure: nothing recorded or counted, the schedule as it was; a Check now
+          // the person pressed says what it says for any busy check.
+          schedule = { ...schedule, running: null };
+          if (trigger === "manual") try { hooks?.onFailure?.(error, trigger); } catch { /* the page's own words only */ }
+          throw error;
+        }
         const problem = deps.problem(error);
         const end = hooks?.context();
         if (deps.same && end && !deps.same(ctx, end)) {
@@ -653,12 +547,7 @@ export function createProactive<C = SundayCapture>(deps: ProactiveDeps<C>): Proa
    */
   const stillNotifying = (entry: HistoryEntry): SundayChange[] => {
     const ctx = hooks?.context();
-    const owner = ctx ? ownerOf(ctx) : undefined;
-    const own = owner && entry.plan_id ? keyOf(owner, entry.plan_id) : undefined;
-    const key = own && sundays[own] ? own : Object.keys(sundays).find(k => sundays[k]!.latest.plan_id === entry.plan_id);
-    const memory = key ? sundays[key] : undefined;
-    const holding = (entry.changes ?? []).filter(c => !memory || changeStillHolds(c, memory, foundBy[key!] ?? null));
-    return routeChanges(holding, feedbackOf(ctx?.rules ?? {})).notify;
+    return stillNotifyingOf(entry, { sundays, foundBy }, ctx?.rules, ctx ? ownerOf(ctx) : undefined);
   };
 
   /**
@@ -673,13 +562,34 @@ export function createProactive<C = SundayCapture>(deps: ProactiveDeps<C>): Proa
     return days.size === 1 ? [...days][0]! : "service";
   }
 
+  /**
+   * On a phone, watch.json's newer values taken now (`refresh`): what this controller holds is saved first, so what the
+   * file then holds has it too, and a reload meanwhile keeps the mark of a check of its own still running (`reload`).
+   */
+  async function takeFresh() {
+    if (!deps.refresh || !deps.phone?.()) return;
+    save();
+    await deps.refresh().catch(() => undefined);
+  }
+  /** Whether this tick would release a held notice or start a check, as it stands (so whether to look at watch.json first). */
+  function aboutToAct(): boolean {
+    if (!deps.refresh || !deps.phone?.() || !hooks) return false;
+    const now = deps.now();
+    const released = releaseHeld(schedule, inQuietHours(quiet(), now, deps.timeZone()));
+    return released.deliver || Boolean(phoneTickSchedule(released.state, now, readyNow(hooks.context()), scheduleSettings()).start);
+  }
+
   async function tick() {
+    if (!hooks) return;
+    if (aboutToAct()) await takeFresh();
     if (!hooks) return;
     const now = deps.now();
     const released = releaseHeld(schedule, inQuietHours(quiet(), now, deps.timeZone()));
+    // On a phone, the held notice released, by when it was held: native code shows it once (`deliver`).
+    const heldSince = released.deliver && deps.phone?.() ? schedule.held?.since : undefined;
     schedule = released.state;
     const ctx = hooks.context();
-    const step = tickSchedule(schedule, now, readyNow(ctx));
+    const step = deps.phone?.() ? phoneTickSchedule(schedule, now, readyNow(ctx), scheduleSettings()) : tickSchedule(schedule, now, readyNow(ctx));
     schedule = step.state;
     if (step.missed) add({ at: now, kind: "missed", scheduled_for: step.missed });
     const running = step.start ? run(step.start) : inflight;
@@ -687,11 +597,23 @@ export function createProactive<C = SundayCapture>(deps: ProactiveDeps<C>): Proa
       // One notice for whatever is still so; a held entry that no longer is says no notice was needed.
       const still = new Map(history.filter(e => e.notice === "held").map(e => [e, stillNotifying(e)] as const).filter(([, c]) => c.length > 0));
       const relevant = new Set(still.keys());
-      const outcome = relevant.size ? await deliver(macOnlyFor([...still.values()].flat()), heldDay([...relevant], ctx)) : null;
+      const outcome = relevant.size ? await deliver(macOnlyFor([...still.values()].flat()), heldDay([...relevant], ctx), heldSince) : null;
       history = history.map(e => e.notice !== "held" ? e : { ...e, notice: !relevant.has(e) ? "none" : outcome === "sent" ? "sent-later" : "unavailable" });
     }
     emit();
     await running?.catch(() => undefined);
+  }
+
+  function checkNow(source?: "manual" | "automatic"): Promise<C> {
+    if (inflight) return inflight;
+    if (!hooks) return Promise.reject("not-connected");
+    // Who started it, as the task ledger records it: a person unless Ozzie's own caller says "automatic".
+    const step = startManual(schedule, deps.now(), source === "automatic" ? "ozzie" : "person");
+    if (!step.start) return Promise.reject("busy");
+    schedule = step.state;
+    const work = run("manual", source);
+    emit();
+    return work;
   }
 
   return {
@@ -700,7 +622,7 @@ export function createProactive<C = SundayCapture>(deps: ProactiveDeps<C>): Proa
       if (!launched) {
         launched = true;
         const now = deps.now();
-        const step = launchSchedule(schedule, scheduleSettings(), now);
+        const step = (deps.phone?.() ? phoneLaunchSchedule : launchSchedule)(schedule, scheduleSettings(), now);
         schedule = step.state;
         if (step.interrupted) add({ at: now, kind: "interrupted", trigger: step.interrupted.trigger, scheduled_for: step.interrupted.started_at });
         if (step.missed) add({ at: now, kind: "missed", scheduled_for: step.missed });
@@ -722,17 +644,8 @@ export function createProactive<C = SundayCapture>(deps: ProactiveDeps<C>): Proa
       timer = null;
     },
     tick,
-    checkNow(source) {
-      if (inflight) return inflight;
-      if (!hooks) return Promise.reject("not-connected");
-      // Who started it, as the task ledger records it: a person unless Ozzie's own caller says "automatic".
-      const step = startManual(schedule, deps.now(), source === "automatic" ? "ozzie" : "person");
-      if (!step.start) return Promise.reject("busy");
-      schedule = step.state;
-      const work = run("manual", source);
-      emit();
-      return work;
-    },
+    // On a phone, watch.json is looked at when the check comes back, before it is compared (`run`).
+    checkNow,
     // A person pausing or resuming this check while everything is paused is what it returns to afterwards.
     pause() { if (beforeEverything) setBefore({ paused: true }); pauseNow(); emit(); },
     resume() { if (beforeEverything) setBefore({ paused: false }); schedule = resumeSchedule(schedule, deps.now()); emit(); void tick(); },
@@ -785,8 +698,34 @@ export function createProactive<C = SundayCapture>(deps: ProactiveDeps<C>): Proa
     },
     view: () => snapshot,
     subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    keeps: key => (Object.values(KEYS) as string[]).includes(key),
+    reload() {
+      // A check of its own still running stays marked running: it ends as its own (finishRun), whatever the file held.
+      const own = inflight ? schedule.running : null;
+      ({ prefs, schedule, history, sundays, foundBy, printBy, lastRound, roomsOfDay, seenAt, beforeEverything } = fromStore());
+      if (own) schedule = { ...schedule, running: own };
+      // What the store holds now counts as saved: the next save writes only what changes after this.
+      saved.schedule = deps.store.get(KEYS.schedule) ?? "";
+      saved.history = deps.store.get(KEYS.history) ?? "";
+      snapshot = build();
+      listeners.forEach(l => l());
+    },
   };
 }
+
+/**
+ * On a phone, when watch.json's value of a key one of `controllers` keeps in memory wins over the page's (device-storage.ts
+ * `onStoredChange`), that controller reads what it keeps again. App wires its controllers once, where it makes them.
+ */
+export function reloadWhenStored(controllers: readonly Pick<ProactiveController<unknown>, "keeps" | "reload">[]): () => void {
+  return onStoredChange(keys => { for (const c of controllers) if (keys.some(k => c.keeps(k))) c.reload(); });
+}
+
+/**
+ * A check that gave up waiting for the turn a check while Ozzie is closed held (native `busy-closed`, main.rs
+ * `check_turn`): on a phone, no failure (review 3, L1). Its words are any busy check's (sundayProblem).
+ */
+const closedChecking = (error: unknown) => (JSON.stringify(error) ?? "").includes('"busy-closed"');
 
 /** A check's own context, with the church watched when it ends (ProactiveContext `system`), for comparing it. */
 const pick = (ctx: ProactiveContext | undefined): Partial<ProactiveContext> => ctx ? { system: ctx.system ?? null } : {};
@@ -806,5 +745,7 @@ export function desktopProactive(): ProactiveController {
     notify: notifySundayAttention,
     problem: sundayProblem,
     timers: { setInterval: (fn, ms) => setInterval(fn, ms), clearInterval: handle => clearInterval(handle as ReturnType<typeof setInterval>) },
+    phone: onPhone,
+    refresh: refreshDeviceStorage,
   });
 }

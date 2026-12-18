@@ -17,12 +17,15 @@ import {
 } from "./church-system.js";
 import { buildVariant, TEST_COPY_NO_PLANNING_CENTER, TEST_COPY_USE_KEY } from "./build-variant.js";
 import { FIRST_RUN, IntroScreen, Sheet, StepHead, useTitleFocus, type IntroAt } from "./first-run-screens.js";
+import { DiscardCardsQuestion } from "./planning-center-forms.js";
 import { Icon } from "./icons.js";
-import { eyeLine, pageRef } from "./day-phrases.js";
+import { eyeLine, eyeWhen, pageRef } from "./day-phrases.js";
 import { roleFactsOf, rolesUnchecked } from "./sunday-page.js";
 import { promise, systemPromise } from "./promises.js";
 import { browserStore, loadPrefs } from "./proactive.js";
 import { zoneLabel } from "./proactive-page.js";
+import { onPhone } from "./phone.js";
+import { onThisPhone, ThisDevice } from "./phone-words.js";
 import "./first-run.css";
 
 export const CHOOSE = {
@@ -40,6 +43,14 @@ export const CHOOSE = {
   exampleIs: "The example church uses Planning Center. B1 Church, Breeze and Genesis each show their own example church on their next screen.",
   free: FIRST_RUN.free,
 } as const;
+/**
+ * The same screen on a phone (issue 76): Planning Center only. B1 Church, Breeze and Genesis take the church's key in
+ * through the Mac's own key window or its clipboard (key_sheet.rs `window::ask`, `clipboard::read`, macOS only).
+ */
+export const CHOOSE_PHONE = {
+  get onlyPlanningCenter() { return onThisPhone("B1 Church, Breeze and Genesis connect with a key that can't be entered on this phone yet, so for now this phone works with Planning Center only."); },
+  exampleIs: "The example church uses Planning Center.",
+} as const;
 
 /**
  * S0, before "Connect Planning Center" (decision 21): which system the church uses. Planning Center is first. The test
@@ -49,10 +60,12 @@ export function ChooseSystem({ onChoose, onExample, testCopy = buildVariant.test
   onChoose: (system: MainSystem) => void; onExample: () => void; testCopy?: boolean;
 }) {
   const title = useTitleFocus<HTMLHeadingElement>("choose");
+  const phone = onPhone();
+  const systems = phone ? CHOOSE.systems.filter(s => s.id === "planning-center") : CHOOSE.systems;
   return <section className="fr" aria-labelledby="fr-title">
     <h1 id="fr-title" className="fr-title" tabIndex={-1} ref={title}>{CHOOSE.title}</h1>
     <p className="fr-note">{CHOOSE.body}</p>
-    <ul className="fr-services" aria-label={CHOOSE.help}>{CHOOSE.systems.map(s => <li key={s.id}>
+    <ul className="fr-services" aria-label={CHOOSE.help}>{systems.map(s => <li key={s.id}>
       {testCopy && s.id === "planning-center"
         ? <button type="button" className="fr-service" disabled aria-disabled="true">
           <span className="fr-service-t">{s.name}</span><span className="fr-service-d">{TEST_COPY_NO_PLANNING_CENTER}</span>
@@ -60,9 +73,10 @@ export function ChooseSystem({ onChoose, onExample, testCopy = buildVariant.test
         : <button type="button" className="fr-service" onClick={() => onChoose(s.id)}>
           <span className="fr-service-t">{s.name}</span><span className="fr-service-d">{s.line}</span>
         </button>}</li>)}</ul>
-    <div className="fr-actions"><button type="button" className="fr-link" onClick={onExample}>{CHOOSE.example}</button></div>
+    {phone && <p className="fr-small">{CHOOSE_PHONE.onlyPlanningCenter}</p>}
+    <div className="fr-actions"><button type="button" className="btn btn-secondary fr-primary" onClick={onExample}>{CHOOSE.example}</button></div>
     {/* Which system the example shows (round 5); each other system's next screen offers its own. */}
-    <p className="fr-small">{CHOOSE.exampleIs}</p>
+    <p className="fr-small">{phone ? CHOOSE_PHONE.exampleIs : CHOOSE.exampleIs}</p>
     <p className="fr-small">{CHOOSE.free}</p>
   </section>;
 }
@@ -83,8 +97,8 @@ const Checks = ({ lines }: { lines: readonly string[] }) =>
  * the key is in that system, the church's address (B1 Church, Breeze), then the key, taken in natively. `connect` is the
  * native call (church-system.ts `churchSystems.connect`); its outcome is said in its own words, and "works" hands on.
  */
-export function SystemConnect({ system, step, again = false, connect, onConnected, onBack, backLabel, notNow, onExample, testCopy = buildVariant.testCopy }: {
-  system: SystemId; step: string | null; again?: boolean;
+export function SystemConnect({ cards = 0, onDiscardCards, system, step, again = false, connect, onConnected, onBack, backLabel, notNow, onExample, testCopy = buildVariant.testCopy }: {
+  cards?: number; onDiscardCards?: (() => void) | undefined; system: SystemId; step: string | null; again?: boolean;
   /** "See an example church first": this system's own fictional church (core church-systems/fictional.ts). */
   onExample?: (() => void) | undefined;
   /** The test copy of Ozzie (build-variant.ts): also "Use the test key on this Mac" (`saved`). */
@@ -103,12 +117,20 @@ export function SystemConnect({ system, step, again = false, connect, onConnecte
   const needsAddress = system !== "genesis";
   const label = needsAddress ? addressLabel(system, typed) : null;
   const ready = !needsAddress || label !== null;
-  const go = async (how: KeyWay) => {
+  // The key may identify a different church. Ask before native code saves it.
+  const [confirm, setConfirm] = useState<KeyWay | null>(null);
+  const go = async (how: KeyWay, confirmed = false) => {
+    if (again && cards > 0 && !confirmed) { setConfirm(how); return; }
+    setConfirm(null);
     if (needsAddress && !label) { setProblem(connectProblem(system, "address", null)); return; }
     setWorking(true); setProblem(null);
     try {
       const r = await connect(label, how);
-      if (r.outcome === "works" && r.church) { onConnected(r.church, label ?? ""); return; }
+      if (r.outcome === "works" && r.church) {
+        if (confirmed) onDiscardCards?.();
+        onConnected(r.church, label ?? "");
+        return;
+      }
       setProblem(connectProblem(system, r.outcome === "works" ? "invalid-response" : r.outcome, label));
     } finally { setWorking(false); }
   };
@@ -131,13 +153,15 @@ export function SystemConnect({ system, step, again = false, connect, onConnecte
     {needsAddress && <div className="field">
       <label htmlFor="fr-system-address">{words.addressLabel}</label>
       <input id="fr-system-address" className="input" value={typed} autoComplete="off" spellCheck={false} placeholder={words.addressPlaceholder ?? ""}
-        onChange={e => { setTyped(e.target.value); setProblem(null); }} />
+        onChange={e => { setTyped(e.target.value); setProblem(null); setConfirm(null); }} />
       <p className="input-help">{typed && !label ? connectProblem(system, "address", null)!.text : words.addressHelp}</p>
     </div>}
     <p className="fr-small">{keyGoesTo(system, label)} If it works, Ozzie keeps it in this Mac's Keychain, never in a file, and never shows it again.</p>
     {problem && (problem.alert ? <div className="fr-failure" role="alert"><p>{problem.text}</p></div> : <p className="fr-note" role="status">{problem.text}</p>)}
     {working && <p className="fr-note" role="status"><Icon name="spinner" small spin /> Checking the key with {name}…</p>}
     {asking && <p className="fr-note" role="status">{keychainAsking(name)}</p>}
+    {confirm && <DiscardCardsQuestion id="replace-cards" cards={cards} working={working} replacing
+      onKeep={() => setConfirm(null)} onDiscard={() => { void go(confirm, true); }} />}
     <div className="fr-actions">
       <button type="button" className="btn btn-primary fr-primary" disabled={working || !ready} onClick={() => { void go("paste"); }}>Paste my key</button>
       <button type="button" className="btn btn-secondary" disabled={working || !ready} onClick={() => { void go("enter"); }}>Type or paste it in a window</button>
@@ -194,7 +218,7 @@ export function TimeZoneQuestion({ system, systemZone, startsAt, initial, onConf
       <select id="fr-zone" className="input" value={zone} onChange={e => setZone(e.target.value)}>
         {zones.map(z => <option key={z.zone} value={z.zone}>{z.label}</option>)}
       </select>
-      <p className="input-help">This Mac is set to {zoneLabel(macZone())}. Ozzie uses the zone you choose for the times and days it reads.</p>
+      <p className="input-help">{ThisDevice()} is set to {zoneLabel(macZone())}. Ozzie uses the zone you choose for the times and days it reads.</p>
     </div>
     <div className="fr-actions"><button type="button" className="btn btn-primary fr-primary" disabled={working} onClick={() => onConfirm(zone)}>Use {zoneLabel(zone)}</button></div>
   </div>;
@@ -607,7 +631,7 @@ function SystemResult({ view, day, system, aiOffered, onNext }: { view: SystemRe
     {/* Only facts about roles as the system lists them: said as roles, as the service's page says it (polish 2026-11-21). */}
     {partial && <p className="fr-note">{roleFactsOf(brief) ? rolesUnchecked(roleFactsOf(brief)!.roles) : `Part of ${day.day} couldn't be checked`}, so this isn't a full picture.</p>}
     {/* As Planning Center's first result says it (your-service.tsx), with the person's own schedule (proactive.ts loadPrefs). */}
-    <p className="fr-note">{eyeLine()} at least {every(loadPrefs(browserStore).intervalMinutes)} while it's open, and moves on to the next {system === "b1" ? "plan" : "event"} by itself after this one. To read it now, press {words.checkNow} on {pageRef()}.</p>
+    <p className="fr-note">{eyeLine()} {eyeWhen(every(loadPrefs(browserStore).intervalMinutes))}, and moves on to the next {system === "b1" ? "plan" : "event"} by itself after this one. To read it now, press {words.checkNow} on {pageRef()}.</p>
     <div className="fr-actions"><button type="button" className="btn btn-primary fr-primary" onClick={() => onNext(aiOffered ? "sunday" : "ai")}>{aiOffered ? `Open ${day.page}` : "Next: choose how Ozzie uses AI"}</button></div>
   </div>;
 }
@@ -623,11 +647,11 @@ export function systemFirstRunAt(state: ChurchSystemState, resultSeen: boolean):
  * First run for a church on B1 Church or Breeze: connect (step 1 of 2), then the service and its first result (step 2
  * of 2), then the AI screen once. Back from connecting goes to "What does your church use?".
  */
-export function SystemFirstRun({ state, onState, start, read, result, day, aiOffered, renderAi, onLeave, onChooseAgain, nowMs, bridge, onExample, refusal = null, setUpBefore = false }: {
+export function SystemFirstRun({ cards = 0, onDiscardCards, state, onState, start, read, result, day, aiOffered, renderAi, onLeave, onChooseAgain, nowMs, bridge, onExample, refusal = null, setUpBefore = false }: {
   onExample?: (() => void) | undefined; refusal?: string | null;
   /** This Mac was set up before, on any system (App's `setUpBefore`): no three first screens. */
   setUpBefore?: boolean;
-  state: ChurchSystemState; onState: (next: ChurchSystemState) => void; start: "connect" | "service";
+  cards?: number; onDiscardCards?: (() => void) | undefined; state: ChurchSystemState; onState: (next: ChurchSystemState) => void; start: "connect" | "service";
   read: (connection: SystemConnection) => Promise<string>; result: SystemResultView | null; day: DayWords; aiOffered: boolean;
   renderAi?: ((done: (how?: "chosen" | "none" | "later") => void) => ReactNode) | undefined;
   onLeave: (to: "today" | "sunday") => void; onChooseAgain: () => void; nowMs: number;
@@ -650,7 +674,7 @@ export function SystemFirstRun({ state, onState, start, read, result, day, aiOff
     return <IntroScreen system={system} aiAnswered={aiOffered || !renderAi} at={intro} onAt={setIntro} onStart={() => setAt("connect")} onExample={() => onExample?.()} onChooseAgain={onChooseAgain} />;
   }
   if (at === "connect" || !connection) {
-    return <SystemConnect system={system} step="Step 1 of 2" again={Boolean(connection)} connect={(address, how) => bridge.connect(system, address, how)}
+    return <SystemConnect system={system} cards={cards} onDiscardCards={onDiscardCards} step="Step 1 of 2" again={Boolean(connection)} connect={(address, how) => bridge.connect(system, address, how)}
       onConnected={(church, address) => {
         // A new key for the same church keeps what was chosen; another church starts afresh, and the key kept for the
         // church before it is forgotten (review L3).

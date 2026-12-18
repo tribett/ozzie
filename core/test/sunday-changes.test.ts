@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { changeStillHolds, compareSundayCheck, describeChange, diffSundayChecks, recordSundayCheck, type SundayChange, type SundayCheckMemory } from "../src/sunday-changes.js";
 import { nov22Capture, nov22LaterCapture, PEOPLE, TEAMS } from "../src/fictional-sunday.js";
 import type { SundayCapture, SundayRead, SundayRules } from "../src/sunday-capture.js";
@@ -284,5 +284,21 @@ describe("remembering what was already known", () => {
     const two = step(one.memory, other);
     expect(two.changes).toEqual([]);
     expect(two.memory.latest.plan_id).toBe("92902999");
+  });
+});
+
+describe("the same order on every device", () => {
+  it("names a language in every localeCompare, so a device set to Swedish orders as an English one", () => {
+    const original = String.prototype.localeCompare;
+    const unnamed: string[] = [];
+    const spy = vi.spyOn(String.prototype, "localeCompare").mockImplementation(function (this: string, that: string, ...rest: unknown[]) {
+      if (rest[0] === undefined) unnamed.push(`${this} vs ${that}`);
+      return original.call(this, that, ...(rest as [string, Intl.CollatorOptions]));
+    });
+    try {
+      record(nov22Capture());
+      record(nov22LaterCapture(), "2026-11-21T15:00:00Z");
+    } finally { spy.mockRestore(); }
+    expect(unnamed).toEqual([]);
   });
 });

@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_QUIET_HOURS, DEFAULT_SCHEDULE, EARLIER_DEFAULT_QUIET_HOURS, finishRun, holdNotice, inQuietHours, launchSchedule, newSchedule, noticeDecision,
-  parseClock, pauseSchedule, releaseHeld, resumeSchedule, retryDelayMs, rescheduleFor, settledQuietHours, startManual, tickSchedule,
-  type ScheduleState,
+  parseClock, pauseSchedule, phoneLaunchSchedule, phoneTickSchedule, releaseHeld, resumeSchedule, retryDelayMs, rescheduleFor, settledQuietHours,
+  startManual, tickSchedule, type ScheduleState,
 } from "../src/schedule.js";
 
 // A fake clock: every function takes `now`; nothing reads the system time.
@@ -170,6 +170,122 @@ describe("scheduled Sunday checks", () => {
   it("the first launch with no launch check still checks right away", () => {
     const s = launchSchedule(newSchedule(), { ...settings, runOnLaunch: false }, at(0)).state;
     expect(s).toMatchObject({ next_run_at: at(0), next_trigger: "launch" });
+  });
+});
+
+// Ozzie on iPhone and Android (issue 76): the phone checks when Ozzie is opened and when it comes back to the screen, not
+// on a clock while it is closed.
+describe("on a phone, checks when opened", () => {
+  it("opening Ozzie checks only when a check is due: never one younger than the interval, whatever run-on-launch says", () => {
+    const s = afterFirstCheck(); // finished at 1, next at 61
+    expect(settings.runOnLaunch).toBe(true);
+    // A quick return: the last check is younger than the interval, so nothing is made due.
+    const quick = phoneLaunchSchedule(s, settings, at(20));
+    expect(quick.state).toEqual(s);
+    expect(quick.missed).toBeUndefined();
+    expect(tickSchedule(quick.state, at(20), ready).start).toBeUndefined();
+    // The Mac's own launch would check again at once.
+    expect(launchSchedule(s, settings, at(20)).state.next_run_at).toBe(at(20));
+    // Opened just as the interval ran out: due, on schedule.
+    const onTime = phoneLaunchSchedule(s, settings, at(62));
+    expect(onTime.state).toMatchObject({ next_run_at: at(62), next_trigger: "scheduled" });
+    expect(tickSchedule(onTime.state, at(62), ready).start).toBe("scheduled");
+  });
+
+  it("opening Ozzie long after the interval checks at once, as Ozzie opening, and calls nothing missed", () => {
+    const s = afterFirstCheck();
+    const later = phoneLaunchSchedule(s, settings, at(61 + 9 * 60));
+    expect(later.missed).toBeUndefined();
+    expect(later.state).toMatchObject({ next_run_at: at(61 + 9 * 60), next_trigger: "launch" });
+    expect(tickSchedule(later.state, at(61 + 9 * 60), ready).start).toBe("launch");
+  });
+
+  it("the first opening checks right away; paused stays paused; a check the phone ended is recorded as interrupted", () => {
+    expect(phoneLaunchSchedule(newSchedule(), settings, at(0)).state).toMatchObject({ next_run_at: at(0), next_trigger: "launch" });
+    const paused = pauseSchedule(afterFirstCheck());
+    expect(phoneLaunchSchedule(paused, settings, at(600)).state).toEqual(paused);
+    const running = tickSchedule(afterFirstCheck(), at(61), ready).state;
+    const reopened = phoneLaunchSchedule(running, settings, at(65));
+    expect(reopened.interrupted).toMatchObject({ trigger: "scheduled", started_at: at(61), finished_at: at(65), outcome: "interrupted" });
+    expect(reopened.state.running).toBeNull();
+  });
+
+  it("a retry that came due while Ozzie was closed is still a retry when it is opened", () => {
+    const launched = launchSchedule(newSchedule(), settings, at(0)).state;
+    const failing = finishRun(tickSchedule(launched, at(0), ready).state, settings, at(1), failed); // retry at 6
+    const opened = phoneLaunchSchedule(failing, settings, at(300));
+    expect(opened.missed).toBeUndefined();
+    expect(opened.state).toMatchObject({ next_run_at: at(300), next_trigger: "retry" });
+    expect(phoneTickSchedule(failing, at(300), ready, settings)).toMatchObject({ start: "retry", state: { running: { trigger: "retry" } } });
+  });
+
+  it("coming back to the screen checks when the interval has run out, not on a quick return, and calls nothing missed", () => {
+    const s = afterFirstCheck(); // next at 61
+    // A quick return: not due.
+    expect(phoneTickSchedule(s, at(30), ready, settings)).toEqual({ state: s });
+    // Back on time: the regular check.
+    expect(phoneTickSchedule(s, at(62), ready, settings)).toMatchObject({ start: "scheduled" });
+    // Back hours later: Ozzie opening, not a missed check (the Mac's tick would call it missed and catch up).
+    const back = phoneTickSchedule(s, at(61 + 180), ready, settings);
+    expect(back.missed).toBeUndefined();
+    expect(back).toMatchObject({ start: "launch", state: { running: { trigger: "launch", started_at: at(61 + 180) }, waiting_since: null } });
+    expect(tickSchedule(s, at(61 + 180), ready)).toMatchObject({ start: "catch-up", missed: at(61) });
+  });
+
+  it("coming back with nothing set up waits, as the Mac does, and runs nothing while paused or already running", () => {
+    const s = afterFirstCheck();
+    expect(phoneTickSchedule(s, at(61 + 180), false, settings)).toEqual({ state: { ...s, waiting_since: at(61 + 180) } });
+    expect(phoneTickSchedule(pauseSchedule(s), at(600), ready, settings).start).toBeUndefined();
+    const running = tickSchedule(s, at(61), ready).state;
+    expect(phoneTickSchedule(running, at(600), ready, settings)).toEqual({ state: running });
+  });
+
+  it("a phone whose clock was set back checks when opened, not hours later (an impossible schedule is due now)", () => {
+    const s = afterFirstCheck(); // finished at 1, next at 61
+    // The clock went back ten hours: the last check "ends" in the future. Without this, nothing would run until at(61).
+    const back = at(-600);
+    expect(phoneLaunchSchedule(s, settings, back).state).toMatchObject({ next_run_at: back, next_trigger: "launch" });
+    expect(phoneTickSchedule(s, back, ready, settings)).toMatchObject({ start: "launch", state: { running: { trigger: "launch", started_at: back } } });
+    // The next check further off than the interval, which no schedule sets.
+    const far = { ...s, next_run_at: at(10 + 300) };
+    expect(phoneLaunchSchedule(far, settings, at(10)).state).toMatchObject({ next_run_at: at(10), next_trigger: "launch" });
+    expect(phoneTickSchedule(far, at(10), ready, settings).start).toBe("launch");
+    // With nothing set up it waits, as any due check does.
+    expect(phoneTickSchedule(s, back, false, settings).state).toMatchObject({ next_run_at: back, waiting_since: back, running: null });
+  });
+
+  it("a check the phone ended, then the clock set back: the end is recorded and a check is due at once (final review, E)", () => {
+    // A check running since at(61) (its next time left at 61) when the phone ended Ozzie; the clock then went back ten hours.
+    const running = tickSchedule(afterFirstCheck(), at(61), ready).state;
+    expect(running.running).not.toBeNull();
+    const back = at(-600);
+    const step = phoneLaunchSchedule(running, settings, back);
+    expect(step.interrupted).toMatchObject({ started_at: at(61), outcome: "interrupted" });
+    expect(step.state).toMatchObject({ running: null, next_run_at: back, next_trigger: "launch", last_run: { outcome: "interrupted" } });
+    // Without the clock going back, the ended check is recorded and the regular one is due as before.
+    expect(phoneLaunchSchedule(running, settings, at(70)).state).toMatchObject({ running: null, next_run_at: at(70), last_run: { outcome: "interrupted" } });
+  });
+
+  it("a possible schedule is left alone: clock drift and a small correction, a retry's backoff past the interval, a pause", () => {
+    const s = afterFirstCheck();
+    // A clock a few seconds behind the one that finished the check: not due, as before.
+    const drift = new Date(Date.parse(at(1)) - 30_000).toISOString();
+    expect(phoneLaunchSchedule(s, settings, drift).state).toEqual(s);
+    expect(phoneTickSchedule(s, drift, ready, settings)).toEqual({ state: s });
+    // A network clock correcting ten minutes back just after a check: no extra read (review 4, L1).
+    const corrected = new Date(Date.parse(at(1)) - 10 * 60_000).toISOString();
+    expect(phoneLaunchSchedule(s, settings, corrected).state).toEqual(s);
+    expect(phoneTickSchedule(s, corrected, ready, settings)).toEqual({ state: s });
+    // Six failures in a row: the retry waits 160 minutes, longer than the hourly interval but no longer than its cap.
+    let failing = launchSchedule(newSchedule(), settings, at(0)).state;
+    for (let i = 0; i < 6; i++) failing = finishRun(startManual(failing, at(i)).state, settings, at(i), failed);
+    expect(failing).toMatchObject({ next_trigger: "retry", next_run_at: at(5 + 160) });
+    expect(phoneLaunchSchedule(failing, settings, at(6)).state).toEqual(failing);
+    expect(phoneTickSchedule(failing, at(6), ready, settings)).toEqual({ state: failing });
+    // Paused stays paused whatever the clock says.
+    const paused = pauseSchedule(s);
+    expect(phoneLaunchSchedule(paused, settings, at(-600)).state).toEqual(paused);
+    expect(phoneTickSchedule(paused, at(-600), ready, settings)).toEqual({ state: paused });
   });
 });
 

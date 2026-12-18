@@ -1,0 +1,24 @@
+{
+  "about": "The page's stored values a check while Ozzie is closed needs on a phone (docs/planning/mobile-checks-while-closed.md 2.3): the keys watch.json may hold. Read by core/native-auth/src/watch_file.rs (include_str!) and by product/desktop/test/device-storage.test.ts, which holds product/desktop/src/device-storage.ts to this list. page: the page writes it when it changes. native: a later native run writes it too (the schedule, the memory of earlier checks, What changed, What happened's part, and the changes a check while Ozzie is closed leaves for Keep services covered). Planning Center only: B1 Church, Breeze and Genesis keys are left out (a phone connects to Planning Center only).",
+  "exact": {
+    "ozzie.settings.v1": "page",
+    "ozzie.rules.v1": "page",
+    "ozzie.rules-by-church.v1": "page",
+    "ozzie.also-watched.v1": "page",
+    "ozzie.watched-day.v1": "page",
+    "ozzie.moved-on.v1": "page",
+    "ozzie.proactive.prefs.v1": "page",
+    "ozzie.proactive.everything.v1": "page",
+    "ozzie.proactive.seen.v1": "page",
+    "ozzie.proactive.schedule.v1": "native",
+    "ozzie.proactive.history.v1": "native",
+    "ozzie.proactive.sundays.v1": "native",
+    "ozzie.ledger.checks.v1": "native",
+    "ozzie.ledger.found.v1": "native",
+    "ozzie.ledger.services.v1": "native",
+    "ozzie.proactive.waiting.v1": "native"
+  },
+  "prefixes": {
+    "ozzie.sunday-decisions.v1:": "page"
+  }
+}

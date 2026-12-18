@@ -1652,7 +1652,7 @@ fn take_turn(turns: &Turns) -> Result<crate::sunday_check::Turn, Refusal> {
         .take_now(Reader::Change)
         .map_err(|holder| match holder {
             Reader::Change => Refusal::BusyWithAnotherChange,
-            Reader::Check | Reader::Picker | Reader::Note => Refusal::BusyWithACheck,
+            Reader::Check | Reader::Picker | Reader::Note | Reader::Closed => Refusal::BusyWithACheck,
         })
 }
 

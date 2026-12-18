@@ -11,7 +11,10 @@ import {
   type MainSystem, type ServiceChoice, type SystemConnection,
 } from "./church-system.js";
 import { choiceLine, seriesBesideTyped, SystemConnect, TimeZoneQuestion, watchingPlan } from "./system-setup.js";
+import { DisconnectWithCards } from "./planning-center-forms.js";
 import { Icon } from "./icons.js";
+import { onPhone } from "./phone.js";
+import { onDevice, PHONE_STORE, thisDevice, REMOVE_GENESIS_KEY_PHONE, REMOVE_KEY_PHONE } from "./phone-words.js";
 import { zoneLabel } from "./proactive-page.js";
 import { useSettingsPlace, WATCHED_SERVICE_PLACE } from "./settings-places.js";
 
@@ -56,8 +59,8 @@ export function switchForgets(from: MainSystem, church: string | null, cards = 0
 }
 
 /** The section for a church on B1 Church or Breeze, where Planning Center's would be. */
-export function SystemSettings({ connection, onConnection, onForget, onConnect, startsAt, systemZone, bridge = defaultBridge }: {
-  connection: SystemConnection; onConnection: (next: SystemConnection) => void;
+export function SystemSettings({ cards = 0, connection, onConnection, onForget, onConnect, startsAt, systemZone, bridge = defaultBridge }: {
+  cards?: number; connection: SystemConnection; onConnection: (next: SystemConnection) => void;
   /** After the key is forgotten (Disconnect): App clears the connection. */
   onForget: () => void;
   /** "Connect again with a new key": first run's connect screen. */
@@ -90,7 +93,7 @@ export function SystemSettings({ connection, onConnection, onForget, onConnect, 
     setWorking(true);
     void bridge.forget(system, connection.church_id).then(word => {
       if (word === "forgotten") { setConfirm(false); onForget(); }
-      else setChecked({ ok: false, text: "This Mac didn't let Ozzie remove the key just now. Unlock this Mac (type your Mac password if it asks), then try again." });
+      else setChecked({ ok: false, text: onDevice("This Mac didn't let Ozzie remove the key just now. Unlock this Mac (type your Mac password if it asks), then try again.", REMOVE_KEY_PHONE) });
     }).finally(() => setWorking(false));
   };
   const list = () => {
@@ -100,7 +103,7 @@ export function SystemSettings({ connection, onConnection, onForget, onConnect, 
   return <section className="settings-sec" aria-labelledby="pco-title">
     <h2 id="pco-title" className="h3" tabIndex={-1}>{words.name} and which service Ozzie watches</h2>
     <div className="banner"><Icon name="lock" small /><div className="stack-tight">
-      <span><strong>Reads only.</strong> Ozzie never changes anything in {words.name}. {HOST_SENTENCE[system]} The key is kept in this Mac's Keychain, never in a file.</span>
+      <span><strong>Reads only.</strong> Ozzie never changes anything in {words.name}. {HOST_SENTENCE[system]} {onDevice("The key is kept in this Mac's Keychain, never in a file.", `The key is kept ${PHONE_STORE}, never in a file.`)}</span>
     </div></div>
     <section className="find" aria-labelledby="system-connected-title">
       <h3 id="system-connected-title" className="settings-t">Connected</h3>
@@ -109,13 +112,14 @@ export function SystemSettings({ connection, onConnection, onForget, onConnect, 
       {asking && <p className="small" role="status">{keychainAsking(words.name)}</p>}
       <div className="row form-actions">
         <button type="button" className="btn btn-secondary" disabled={working} onClick={verify}>Check the connection</button>
-        <button type="button" className="btn btn-quiet" disabled={working} onClick={onConnect}>Connect again with a new key</button>
+        {/* A new key is taken in through the Mac's own key window (key_sheet.rs, macOS only): not on a phone yet (issue 76). */}
+        {!onPhone() && <button type="button" className="btn btn-quiet" disabled={working} onClick={onConnect}>Connect again with a new key</button>}
         <button type="button" className="btn btn-quiet" disabled={working} onClick={() => setConfirm(true)}>Disconnect {words.name}</button>
       </div>
       {confirm && <div className="decide" role="group" aria-labelledby="system-disconnect-q">
-        <p id="system-disconnect-q" className="find-body"><strong>Disconnect {church}?</strong> Ozzie forgets its {words.name} key and the checks it saved on this Mac, and stops reading {words.name}. Nothing changes in {words.name}.</p>
+        <p id="system-disconnect-q" className="find-body"><strong>Disconnect {church}?</strong> Ozzie forgets its {words.name} key and the checks it saved on {thisDevice()}, and stops reading {words.name}. Nothing changes in {words.name}.</p>
         <div className="row">
-          <button type="button" className="btn btn-secondary" disabled={working} onClick={forget}>Disconnect and forget the key</button>
+          <DisconnectWithCards cards={cards} className="btn btn-secondary" working={working} onDisconnect={forget} label="Disconnect and forget the key" />
           <button type="button" className="btn btn-quiet" disabled={working} onClick={() => setConfirm(false)}>Keep {church}</button>
         </div>
       </div>}
@@ -197,8 +201,8 @@ export function OtherSystems({ state, onSwitch, genesis, cards = 0 }: {
 }
 
 /** Genesis, read beside the main system: connect, the zone its events need, read now, and what was read (counts only). */
-export function GenesisAlsoRead({ also, onAlso, bridge = defaultBridge }: {
-  also: AlsoRead | null; onAlso: (next: AlsoRead | null) => void; bridge?: Bridge;
+export function GenesisAlsoRead({ cards = 0, also, onAlso, bridge = defaultBridge }: {
+  cards?: number; also: AlsoRead | null; onAlso: (next: AlsoRead | null) => void; bridge?: Bridge;
 }) {
   const [connecting, setConnecting] = useState(false);
   const [capture, setCapture] = useState<SystemCapture | null>(null);
@@ -230,9 +234,9 @@ export function GenesisAlsoRead({ also, onAlso, bridge = defaultBridge }: {
     {!also.zone && <TimeZoneQuestion system="genesis" systemZone={null} startsAt={null} onConfirm={zone => { const next = { ...also, zone }; onAlso(next); read(next); }} />}
     <div className="row form-actions">
       {also.zone && <button type="button" className="btn btn-secondary" disabled={working} onClick={() => read(also)}>{working ? "Reading Genesis…" : "Read Genesis now"}</button>}
-      <button type="button" className="btn btn-quiet" disabled={working} onClick={() => {
-        void bridge.forget("genesis", also.church_id).then(word => { if (word === "forgotten") { setCapture(null); onAlso(null); } else setProblem("This Mac didn't let Ozzie remove the Genesis key just now. Unlock this Mac, then try again."); });
-      }}>Stop reading Genesis and forget its key</button>
+      <DisconnectWithCards cards={cards} className="btn btn-quiet" working={working} onDisconnect={() => {
+        void bridge.forget("genesis", also.church_id).then(word => { if (word === "forgotten") { setCapture(null); onAlso(null); } else setProblem(onDevice("This Mac didn't let Ozzie remove the Genesis key just now. Unlock this Mac, then try again.", REMOVE_GENESIS_KEY_PHONE)); });
+      }} label="Stop reading Genesis and forget its key" />
     </div>
     {asking && <p className="small" role="status">{keychainAsking("Genesis")}</p>}
     {problem && <p className="problem" role="alert">{problem}</p>}

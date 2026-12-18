@@ -140,7 +140,7 @@ describe("what the plugin says", () => {
     ];
     expect(prompts).toEqual(answered.map(a => a[0]));
     const rules = { sundayLeads: [], checkInAfterSundaysInARow: 3 };
-    expect(read("product/desktop/src/sunday-source.ts")).toContain(`export const defaultRules: SundayRules = { sundayLeads: [], checkInAfterSundaysInARow: 3 };`);
+    expect(read("product/desktop/src/stored-values.ts")).toContain(`export const defaultRules: SundayRules = { sundayLeads: [], checkInAfterSundaysInARow: 3 };`);
     const data = harnessData({ rules });
     const envelopes = await sharedEnvelopes(new HarnessTools(data, new HarnessSession(), { now: () => data.capture!.completed_at }));
     const server = new McpServer({ read: () => sharedCheckText(envelopes, [], "2026-11-20T15:06:00Z", "B4K7Q2X9M3T8"), skills: await bundledSkills() });

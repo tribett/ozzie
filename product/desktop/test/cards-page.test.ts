@@ -60,6 +60,27 @@ async function readWith(texts: (CardTextResult | Error)[], count = texts.length,
 }
 
 describe("reading visitor cards on this Mac", () => {
+  it.each(["closed", "removed", "removed during recognition"])("drops a card %s across a wait", async when => {
+    const { controller, ticket, files } = await openReview(2);
+    const seen: number[] = [];
+    const read = vi.fn(async () => {
+      if (when === "removed during recognition") controller.remove(ticket, 1);
+      return { status: "read" as const, text: CARD_A, unclearLines: [] };
+    });
+    let resume!: (bytes: ArrayBuffer) => void;
+    vi.spyOn(files[0]!, "arrayBuffer").mockImplementation(() => new Promise(resolve => { resume = resolve; }));
+    const run = readCardsLocally({
+      controller, ticket, files, read, live: () => controller.status === "active", edited: () => false,
+      onState() {}, onSuggested() {}, onRead: id => seen.push(id), onRecognizer() {},
+    });
+    if (when === "closed") controller.discard(ticket);
+    if (when === "removed") controller.remove(ticket, 1);
+    resume(PNG.buffer);
+    await run;
+    expect(read).toHaveBeenCalledTimes(when === "closed" ? 0 : when === "removed" ? 1 : 2);
+    expect(seen).toEqual(when === "closed" ? [] : [2]);
+  });
+
   it("fills what was read cleanly, flags what wasn't, and lets go of each photo's file once read", async () => {
     const { controller, states, suggested, recognizer, pending } = await readWith([{ status: "read", text: CARD_A, unclearLines: [] }, { status: "read", text: CARD_B, unclearLines: [] }]);
     const [a, b] = cardsOf(controller);
@@ -76,6 +97,18 @@ describe("reading visitor cards on this Mac", () => {
     expect(suggested).toEqual({ 1: { name: "read", phone: "read", email: "read", request: "read" }, 2: { name: "read", phone: "read", email: "read", request: "read" } });
     expect(recognizer).toBe("available");
     expect(pending).toEqual([null, null]);
+  });
+
+  it("falling back to typing skips a removed waiting card", async () => {
+    const { controller, ticket, files } = await openReview(3);
+    const states: Record<number, ReadState> = {};
+    await readCardsLocally({
+      controller, ticket, files, live: () => controller.status === "active", edited: () => false,
+      read: async () => { controller.remove(ticket, 2); return { status: "not-available" }; },
+      onState: (id, state) => { states[id] = state; }, onSuggested() {}, onRead() {}, onRecognizer() {},
+    });
+    expect(states).toEqual({ 1: "by-hand", 3: "by-hand" });
+    expect(files).toEqual([null, null, null]);
   });
 
   it("when this Mac can't read card text, leaves every field empty for typing", async () => {
@@ -172,7 +205,10 @@ describe("reading visitor cards on this Mac", () => {
     const html = renderPage(controller, ticket, { reading: { 1: "read" }, source: { 1: { name: "typed", phone: "typed", request: "read" } } }, { 1: lines });
     expect(html).toContain('value="Jordan Typed"');
     expect(html).toMatch(/<span id="card-1-line-1" class="cards-line-t">Riley Thornbury<\/span><span class="small">This Mac read this as the name\. Ozzie kept what you typed there\.<\/span>/u);
-    expect(html).toMatch(/<select[^>]*aria-label="Use line 1 as"[^>]*aria-describedby="card-1-line-1"/u);
+    // Named by its line's number, alone in its own span, and never described by the card's text (privacy review of the
+    // phone apps, M1a: Chromium's Autofill takes a field's label and description into the query it sends on Android).
+    expect(html).toMatch(/<span class="cards-line-use"><select class="input" aria-label="Use line 1 as">/u);
+    expect(html).not.toMatch(/<select[^>]*aria-describedby/u);
     expect(html).toContain("This Mac read this as the phone. Ozzie kept what you typed there.");
     expect(html).not.toContain("found no printed labels");
     // The person may still choose it: then it is in the field, marked as theirs to check.
@@ -395,7 +431,8 @@ describe("what this Mac read, for a person to put where it belongs", () => {
     expect(html.match(/<select[^>]*aria-label="Use line \d+ as"/g)!.length).toBe(8);
     // The line the reader couldn't read clearly says so, with the reason.
     expect(html).toMatch(/<span id="card-1-line-4" class="cards-line-t">202-555-0142<\/span><span class="badge b-look">.*?Worth a look<\/span><span class="small">Hard to read<\/span>/);
-    expect(html).toMatch(/<select[^>]*aria-label="Use line 4 as"[^>]*aria-describedby="card-1-line-4"/);
+    expect(html).toMatch(/<span class="cards-line-use"><select class="input" aria-label="Use line 4 as">/u);
+    expect(html).not.toMatch(/aria-describedby="card-1-line-/u);
     for (const option of [">Use as…</option>", ">Name</option>", ">Phone</option>", ">Email</option>", ">Request</option>"]) expect(html).toContain(option);
   });
 
@@ -473,8 +510,8 @@ describe("photos, controls and what is announced", () => {
     const source = readFileSync(new URL("../src/cards-page.tsx", import.meta.url), "utf8");
     // No browser file input is left to bypass the Mac's own checks.
     expect(source).not.toMatch(/type\s*=\s*["']file["']|createElement\(["']input["']\)|accept\s*=/u);
-    expect(source).toContain('invoke<unknown>("choose_card_photos")');
-    expect(source).not.toMatch(/invoke<[^>]*>\("choose_card_photos",/u);
+    expect(source).not.toContain('invoke<unknown>("choose_card_photos")');
+    expect(source.match(/invoke<[^>]*>\("choose_card_photos",[^)]*\)/gu)).toEqual(['invoke<unknown>("choose_card_photos", { choice })']);
   });
 
   it("opens the photos the Mac checked, in the order chosen, named only by card number", async () => {
@@ -494,6 +531,20 @@ describe("photos, controls and what is announced", () => {
       frameOf(...Array.from({ length: 9 }, () => [1, PNG] as [number, Uint8Array])), new Uint8Array([1, 0x00, 0x80, 0x00, 0x01, 137]),
     ]) expect(cardPhotoFiles(bad.buffer.slice(bad.byteOffset, bad.byteOffset + bad.byteLength)), String(bad.slice(0, 6))).toBeNull();
     for (const bad of [null, undefined, "photos", [1, 2, 3], { 0: 1 }]) expect(cardPhotoFiles(bad)).toBeNull();
+  });
+
+  it("makes no files from a late choice even while another choice is open", async () => {
+    const controller = new CardReviewController("fictional-test", { foreground: () => true, createURL: () => "blob:x", revokeURL() {}, decode: async () => true });
+    const made = vi.fn();
+    vi.stubGlobal("File", made);
+    try {
+      const old = pickCards(controller, async () => frameOf([1, PNG]).buffer, vi.fn(), vi.fn())!;
+      expect(controller.discard(old)).toBe("discarded");
+      const next = controller.choose(() => {})!;
+      await Promise.resolve();
+      expect(made).not.toHaveBeenCalled();
+      expect(controller.owns(next, "choosing")).toBe(true);
+    } finally { vi.unstubAllGlobals(); }
   });
 
   it("hands the chosen photos to the review once, closes quietly on Cancel and says plainly why photos were refused", async () => {
@@ -653,7 +704,7 @@ describe("cards are kept until the leader discards them or quits Ozzie (audit it
 
   it("App keeps the page mounted once opened, hidden on other pages and during setup, and hears only how many cards are open", () => {
     const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
-    expect(app).toContain('{(page === "cards" || cardsOpened) && <div hidden={showSetup || page !== "cards"} className="cards-kept">');
+    expect(app).toContain('{(page === "cards" || cardsOpened) && <div hidden={Boolean(over) || page !== "cards"} className="cards-kept">');
     expect(app).toContain("onScreen={visible} onOpenCards={setOpenCards}");
     const page = readFileSync(new URL("../src/cards-page.tsx", import.meta.url), "utf8");
     expect(page).not.toContain("bindForeground");
@@ -670,9 +721,14 @@ describe("cards are kept until the leader discards them or quits Ozzie (audit it
     const boundary = ALL.filter(p => !CARDS(p) && (SENDING.some(c => names(source(p), c)) || p.startsWith("core/src/harness/") || p.startsWith("core/mcp/")));
     expect(boundary.length).toBeGreaterThan(5);
     expect(boundary.flatMap(p => [...reach(p)].filter(CARDS).map(c => `${p} → ${c}`))).toEqual([]);
-    // The cards page names only the card reader's and the photo window's commands.
+    // The cards page names only the card reader's and the photo window's commands, Android's copy of the checked
+    // list to the phone's own clipboard, marked sensitive (slice 4; the Mac's page copies by itself, as before). Nothing
+    // else in the app's source names it. The phones' word that cards were open is gone: a phone keeps Ozzie out of its
+    // recent apps on every screen by itself (owner decision 2026-12-04).
     const named = NATIVE_COMMANDS.filter(c => names(source("product/desktop/src/cards-page.tsx"), c)).sort();
-    expect(named).toEqual(["cancel_card_reading", "choose_card_photos", "prepare_card_reader", "read_card_text"]);
+    expect(named).toEqual(["cancel_card_reading", "choose_card_photos", "copy_card_list", "prepare_card_reader", "read_card_text"]);
+    expect(ALL.filter(p => source(p).includes("copy_card_list"))).toEqual(["product/desktop/src/cards-page.tsx"]);
+    expect(ALL.filter(p => source(p).includes("card_review_open"))).toEqual([]);
     // The one way a card's name leaves this Mac: the lookup's bridge names only its own two commands, nothing else in the
     // app's source names them (so no model route, notice, What happened entry or other AI app can look a name up), and it
     // imports only the cards' own code.

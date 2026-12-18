@@ -7,9 +7,12 @@
 //
 // Nothing here sends, records or notifies: it only reads and writes these two keys.
 
-/** Where answers are kept. The app's is this Mac's localStorage; tests pass a Map-backed one. */
+import { deviceStorage } from "./device-storage.js";
+import { KIDS_MAX_TEAMS } from "../../../core/src/kids-rules.js";
+
+/** Where answers are kept. The app's is this device's storage (device-storage.ts); tests pass a Map-backed one. */
 export interface KeyValue { getItem(key: string): string | null; setItem(key: string, value: string): void }
-const browserStorage = (): KeyValue | null => { try { return typeof localStorage === "undefined" ? null : localStorage; } catch { return null; } };
+const browserStorage = (): KeyValue | null => deviceStorage();
 
 export const MOMENTS_KEY = "ozzie.moments.v1";
 export const FINISH_KEY = "ozzie.finish-list.v1";
@@ -125,13 +128,22 @@ export const looksLikeKids = (name: unknown): boolean =>
 
 export interface Team { id: string; name: string | null }
 /**
+ * The teams getting started on a phone suggests as kids teams, already ticked (owner decisions 2026-12-09, issue 76,
+ * getting started 3): in the order given (the check's), every team whose name is on the list and that wasn't answered
+ * "No", at most as many as Church rules keeps (KIDS_MAX_TEAMS). None while any team is already marked a kids team in
+ * Church rules. The one question below asks about the first of them, so the two never disagree.
+ */
+export function kidsTeamsToSuggest(teams: readonly Team[], markedKidsTeamIds: readonly string[], memory: Moments): Team[] {
+  if (markedKidsTeamIds.some(teamId)) return [];
+  return teams.filter(t => teamId(t.id) && looksLikeKids(t.name) && memory.kids[t.id] !== "no").slice(0, KIDS_MAX_TEAMS);
+}
+/**
  * The one team to ask "Does {team} serve with kids?" about: the first, in the order given (the check's), whose name is
  * on the list and that wasn't answered "No". None while any team is already marked a kids team in Church rules: the
  * question is only for a church that hasn't marked one.
  */
 export function kidsTeamToAsk(teams: readonly Team[], markedKidsTeamIds: readonly string[], memory: Moments): Team | null {
-  if (markedKidsTeamIds.some(teamId)) return null;
-  return teams.find(t => teamId(t.id) && looksLikeKids(t.name) && memory.kids[t.id] !== "no") ?? null;
+  return kidsTeamsToSuggest(teams, markedKidsTeamIds, memory)[0] ?? null;
 }
 /**
  * The facts behind "Mark the teams that serve with kids" on the Finish list: `looking`, a team in the check looks like

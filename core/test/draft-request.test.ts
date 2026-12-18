@@ -17,6 +17,15 @@ const hard: Record<string, string>[] = [
 ];
 
 describe("placeholder boundary", () => {
+  it("asks for someone without stating a count whether Greeter needs three people or one", () => {
+    const interval = { ...greeter.position!.interval!, starts_at: "2026-11-22T09:00:00Z" };
+    for (const remaining of [3, 1]) {
+      const finding = { ...greeter, remaining, position: { ...greeter.position!, interval } };
+      const draft = templateDraft({ ...ctx, finding, zone: "UTC" }, capture.names);
+      expect(draft.text.split("\n\n")[1]).toBe("We still need someone for Greeter on Sunday, November 22 at 9:00 AM. Would you be able to help?");
+    }
+  });
+
   it("a request carries only placeholders, the role and the time — no roster name", () => {
     const req = buildRewordRequest(templateDraft(ctx, capture.names), "warmer", capture.names);
     for (const n of Object.values(capture.names).flatMap(n => n.split(" "))) expect(wireOf(req)).not.toContain(fold(n));

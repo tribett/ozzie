@@ -235,6 +235,37 @@ describe("Sunday's decisions show once", () => {
     expect(items.map(i => i.id)).toEqual([`watching:${KEEP}`]);
   });
 
+  it("on a phone, the report folded into the Sunday card is in Today's answer: the write-up, when it was noticed, what changed, notes ready, and set aside", async () => {
+    const { markPhone } = await import("../src/phone.js");
+    markPhone({ classList: { add: () => {} } }, { userAgent: "Mozilla/5.0 (Linux; Android 16; Pixel 10) AppleWebKit/537.36 Chrome/140.0 Mobile Safari/537.36", maxTouchPoints: 5 });
+    try {
+      const check = { plan_id: brief.plan.id, completed_at: brief.completed_at };
+      const watch = { view: keepWatch({ noticed: [report({ check, at: FRI, overnight: true })], writeups: { "keep-found": writeup("keep-found", { at: FRI }) } }),
+        now: FRI, onAutomatic: () => {}, onOpen: () => {} };
+      const html = renderToStaticMarkup(React.createElement(TodayPage, { brief, names, onSunday: () => {}, now: FRI, zone: ET, store: memoryStore(), watch }));
+      // The answer card, up to the Needs you list under it (the write-up is a section of its own inside the card).
+      const answer = text(html.slice(html.indexOf('class="phone-answer'), html.indexOf('aria-labelledby="phone-needs-you"')));
+      // The Mac card's own words and parts, under the answer: none of them dropped.
+      expect(answer).toContain("Avery Brightwater hasn't accepted Greeter yet.");
+      expect(answer).toContain("Based on: Planning Center Services, checked Fri, Nov 20, 9:00 AM");
+      expect(answer).toMatch(/Ozzie noticed this at .+ while keeping an eye on your services\./u);
+      expect(answer).toContain("Notes ready Ozzie has a note ready for these on the Services page. Nothing has been sent.");
+      expect(answer).toContain("Overnight");
+      expect(answer).toContain("Set aside until tomorrow");
+      // Still no Sunday card of its own.
+      expect(html).not.toContain("Needs a decision</span>");
+      // Set aside, the report goes with it, to the set-aside list, and the answer stays.
+      const aside = memoryStore();
+      todayMemory(aside).setAsideUntil(`sunday:${brief.plan.id}`, "2026-11-21T05:00:00.000Z", FRI);
+      const later = text(renderToStaticMarkup(React.createElement(TodayPage, { brief, names, onSunday: () => {}, now: FRI, zone: ET, store: aside, watch })));
+      expect(later).toMatch(/Not yet\. Sunday has 2 things to decide\./u);
+      expect(later).not.toContain("while keeping an eye on your services");
+      expect(later).toContain("Set aside");
+    } finally {
+      markPhone({ classList: { add: () => {} } }, { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)", maxTouchPoints: 0 });
+    }
+  });
+
   it("on screen, the Sunday card leads with Keep Sunday covered's write-up, then the fixed decisions; or says quietly why there is no write-up", () => {
     const check = { plan_id: brief.plan.id, completed_at: brief.completed_at };
     const watchWith = (w: WriteUp) => ({ view: keepWatch({ noticed: [report({ check, at: FRI, overnight: true })], writeups: { "keep-found": w } }),
@@ -530,6 +561,32 @@ describe("Today says what is running and what was missed (audit item 24)", () =>
     expect(regularLine(regular({ runOnLaunch: false, intervalMinutes: 30, last: null }), FRI, ET)).toBe("Checks Planning Center at least every 30 minutes while Ozzie is open. Not checked yet. Next check 10:06 AM.");
     expect(regularLine(regular({ paused: true }), FRI, ET)).toContain("Paused: nothing runs until you resume it in Keeping watch.");
     expect(regularLine(regular({ running: true }), FRI, ET)).toContain("Checking now.");
+    // On a phone (review 3 of issue 76, M1; final review L1): at the time while Ozzie is on screen, otherwise when it is
+    // next opened after it; never while it is paused.
+    const phone = (over: Partial<RegularCheck> = {}) => regular({ phone: true, runOnLaunch: false, ...over });
+    expect(regularLine(phone(), FRI, ET)).toBe("Checks Planning Center when you open Ozzie and while it is on your screen, about every hour. Last checked 9:06 AM. Next check 10:06 AM, or when you next open Ozzie after that.");
+    // After a check that couldn't finish: the retry, said short (final review, A).
+    expect(regularLine(phone({ last: { at: "2026-11-20T14:06:00.000Z", ok: false }, next: "2026-11-20T14:11:00.000Z", retrying: true }), FRI, ET))
+      .toBe("Checks Planning Center when you open Ozzie and while it is on your screen, about every hour. Last checked 9:06 AM, but that check couldn't finish. Trying again at 9:11 AM, or when you next open Ozzie after that.");
+    // A retry on another day names the day, as the Mac's next check does (last re-review L3 and L4).
+    expect(regularLine(phone({ last: { at: "2026-11-20T14:06:00.000Z", ok: false }, next: "2026-11-21T14:11:00.000Z", retrying: true }), FRI, ET))
+      .toContain("Trying again at Sat 9:11 AM, or when you next open Ozzie after that.");
+    // A check the phone ended isn't a failure to retry (review 5, L): no "Trying again at", as Keeping watch says it.
+    expect(regularLine(phone({ last: { at: "2026-11-20T14:06:00.000Z", ok: false }, next: "2026-11-20T14:11:00.000Z" }), FRI, ET))
+      .toBe("Checks Planning Center when you open Ozzie and while it is on your screen, about every hour. Last checked 9:06 AM, but that check couldn't finish. Next check 9:11 AM, or when you next open Ozzie after that.");
+    // The Mac's after a failure, as before.
+    expect(regularLine(regular({ last: { at: "2026-11-20T14:06:00.000Z", ok: false }, next: "2026-11-20T14:11:00.000Z" }), FRI, ET))
+      .toBe("Checks Planning Center at least every hour while Ozzie is open, and when it opens. Last checked 9:06 AM, but that check couldn't finish. Next check 9:11 AM.");
+    expect(regularLine(phone({ intervalMinutes: 120, last: null }), FRI, ET, "Breeze")).toBe("Checks Breeze when you open Ozzie and while it is on your screen, about every 2 hours. Not checked yet. Next check 10:06 AM, or when you next open Ozzie after that.");
+    expect(regularLine(phone({ paused: true }), FRI, ET)).toContain("Paused: nothing runs until you resume it in Keeping watch.");
+    expect(regularLine(phone({ running: true }), FRI, ET)).toContain("Checking now.");
+    // Genesis's own reads: on every opening, and on the interval while Ozzie is on screen; no next time (review 3, L2).
+    expect(regularLine(phone({ runOnLaunch: true, next: null }), FRI, ET, "Genesis")).toBe("Checks Genesis when Ozzie opens, and every hour while it is on your screen. Last checked 9:06 AM.");
+    for (const c of [phone(), phone({ runOnLaunch: true, next: null }), phone({ intervalMinutes: 30 })]) {
+      for (const word of ["window", "quit", "this Mac", "while it is running", "while Ozzie is open", "at least", "at most"]) expect(regularLine(c, FRI, ET)).not.toContain(word);
+    }
+    // Without phone, or phone false, the Mac's line as before.
+    expect(regularLine(regular({ phone: false }), FRI, ET)).toBe("Checks Planning Center at least every hour while Ozzie is open, and when it opens. Last checked 9:06 AM. Next check 10:06 AM.");
     expect(regularLine(regular({ last: { at: "2026-11-19T14:06:00.000Z", ok: false } }), FRI, ET)).toContain("Last checked Thu 9:06 AM, but that check couldn't finish.");
     const keeping = responsibility(KEEP, "keep-sunday-covered");
     const items = todayItems(input({ regular: regular(), watch: view({ items: [keeping] }) }));

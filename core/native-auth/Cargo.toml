@@ -13,7 +13,6 @@ base64 = "0.22"
 getrandom = "0.3"
 zeroize = { version = "1.8", features = ["derive"] }
 url = "2.5"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 # Already locked through url -> idna; used for the native name guard (no new packages).
 icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
 icu_properties = "2.4"
@@ -21,12 +20,33 @@ icu_properties = "2.4"
 # (local_models.rs `free_bytes_at`). No new packages.
 libc = "0.2"
 
+# HTTPS (owner decision 2026-12-12, export compliance): rustls everywhere but iPhone; the iPhone's reqwest is below.
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "=3.7.0"
 # Already locked (through security-framework): the volume's free space as Finder counts it, purgeable space included
 # (local_models.rs `important_free`, review L-5). No new packages.
 core-foundation = "=0.10.1"
 core-foundation-sys = "=0.8.7"
+
+# iPhone (issue 76; device_store_ios.rs): the Keychain through Security.framework, as on the Mac. Already locked through
+# security-framework (and through Tauri in the app). reqwest's native-tls (2026-12-12) adds native-tls, hyper-tls and
+# tokio-native-tls, for iPhone builds only.
+[target.'cfg(target_os = "ios")'.dependencies]
+# HTTPS (owner decision 2026-12-12, export compliance): Apple's own TLS (native-tls, Security.framework), so the app
+# carries no encryption of its own and ITSAppUsesNonExemptEncryption = false is true (tools/mobile/ios-crypto-check.sh).
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "native-tls"] }
+security-framework-sys = "=2.17.0"
+core-foundation = "=0.10.1"
+core-foundation-sys = "=0.8.7"
+
+# Android (issue 76; device_store_android.rs): the Android Keystore through JNI, from the JavaVM and Context Tauri's
+# runtime hands ndk-context. Both already locked in the app through Tauri (tao, wry); no new downloads.
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "=0.21.1"
+ndk-context = "=0.1.1"
 
 # The test copy of Ozzie (variant.rs): its own Keychain names. Off by default; never on in a release.
 [features]

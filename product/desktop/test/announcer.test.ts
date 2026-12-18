@@ -5,14 +5,15 @@
 // and the mark's Undo gives it back to the button. Mounted on the fake document with focus kept; fixed fictional data.
 import { readFileSync } from "node:fs";
 import React, { useState } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { installFakeDom } from "./fake-dom.js";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(() => new Promise(() => {})) }));
-import { Announcer, useAnnounce } from "../src/announce.js";
+import { Announcer, SAID_FOR_MS, useAnnounce } from "../src/announce.js";
 import { BACK_IN_LIST, choiceText, decidedLine, DraftBox, LOOKS_GOOD, MARKED, PageControls, SundayPage, UNMARKED, type AskedLine } from "../src/sunday-page.js";
 import { SUNDAY_WORDS } from "../src/day-words.js";
+import { markPhone } from "../src/phone.js";
 import { buildSundayBrief, type SundayBrief } from "../../../core/src/sunday-brief.js";
-import { nov22Capture } from "../../../core/src/fictional-sunday.js";
+import { nov22Capture, PEOPLE } from "../../../core/src/fictional-sunday.js";
 import type { SundayDecision } from "../../../core/src/sunday-decisions.js";
 
 const dom = installFakeDom({ focus: true });
@@ -61,6 +62,27 @@ describe("the app's one status line", () => {
     await bare.done();
   });
 
+  it("lets go of a sentence once it has been said, so no one reading on meets it on a later page (issue 132)", async () => {
+    let say: (t: string) => void = () => undefined;
+    function Speaker() { say = useAnnounce(); return null; }
+    vi.useFakeTimers();
+    try {
+      const page = await mount(() => React.createElement(Announcer, null, React.createElement(Speaker)));
+      await page.act(async () => { say("Back in Needs you."); });
+      await page.act(async () => { vi.advanceTimersByTime(SAID_FOR_MS - 1); });
+      expect(status()).toEqual(["Back in Needs you."]);
+      // Another sentence has its own time.
+      await page.act(async () => { say("Card 1 checked."); });
+      await page.act(async () => { vi.advanceTimersByTime(SAID_FOR_MS - 1); });
+      expect(status()).toEqual(["Card 1 checked."]);
+      await page.act(async () => { vi.advanceTimersByTime(1); });
+      expect(status()).toEqual([""]);
+      await page.act(async () => { say("Card 1 checked."); });
+      expect(status()).toEqual(["Card 1 checked."]);
+      await page.done();
+    } finally { vi.useRealTimers(); }
+  });
+
   it("is App's, outside the shell, and Today's own line moved into it", () => {
     const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
     expect(app).toMatch(/<Announcer>\s*<div className=\{`shell /u);
@@ -72,6 +94,10 @@ describe("the app's one status line", () => {
 });
 
 describe("Check now", () => {
+  const MAC = { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", maxTouchPoints: 0 };
+  const IPHONE = { userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X)", maxTouchPoints: 5 };
+  afterEach(() => { markPhone({ classList: { add: () => undefined } }, MAC); });
+
   it("keeps the keyboard while it checks, and the check it started is said when it ends", async () => {
     const brief = live();
     const onCheck = vi.fn();
@@ -94,14 +120,46 @@ describe("Check now", () => {
     expect(status()[0]).toMatch(/^Checked \w{3}, \w{3} \d{1,2}, \d{1,2}:\d{2}\s[AP]M\. 2 things need a decision\.$/u);
     await page.done();
   });
+
+  it("on a phone with a named standing gap, keeps the announcement's count wording while the visible lede uses the new phrasing", async () => {
+    markPhone({ classList: { add: () => undefined } }, IPHONE);
+    const c = nov22Capture();
+    const capture = {
+      ...c,
+      reads: c.reads.map(r => r.collection === "needed_positions"
+        ? { ...r, body: { data: [], meta: { count: 0, total_count: 0 } } }
+        : r.collection === "person_blockouts" && r.person_id === PEOPLE.lyricsPending
+          ? { ...r, body: { data: [{ type: "Blockout", id: "899", attributes: { starts_at: "2026-10-04T13:00:00Z", ends_at: "2026-10-04T17:00:00Z", repeat_frequency: "every_1_week" } }], meta: { count: 1, total_count: 1 } } }
+          : r),
+    };
+    const brief = buildSundayBrief(capture, { sundayLeads: [], checkInAfterSundaysInARow: 3 }, capture.completed_at);
+    const render = (busy: boolean) => React.createElement(Announcer, null, React.createElement(SundayPage, {
+      brief, names, busy, problem: "", sender: "Pat", connected: true, hasRecording: false, configured: true, canReword: false,
+      decisions: [], onDecisions: () => undefined, operations: null, onCheck: () => undefined, onRecording: () => undefined, onExample: () => undefined,
+    }));
+    const page = await mount(() => render(false));
+    try {
+      const lede = all(dom.root).find(n => n.tagName === "P" && n.getAttribute("class") === "lede")!;
+      expect(lede.textContent.trim()).toBe("Nothing in what was read needs a decision, and 2 things are worth a look. Ozzie couldn't check 1 person's repeating blockouts.");
+      const check = all(dom.root).find(n => n.tagName === "BUTTON" && /Check/u.test(n.textContent ?? ""))!;
+      await page.press(check);
+      await page.render(render(true));
+      expect(status()).toEqual([""]);
+      await page.render(render(false));
+      expect(status()[0]).toMatch(/^Checked \w{3}, \w{3} \d{1,2}, \d{1,2}:\d{2}\s[AP]M\. Nothing in what was read needs a decision and 2 are worth a look\.$/u);
+    } finally {
+      await page.done();
+    }
+  });
 });
 
 describe("a decision on a card, and its Undo", () => {
+  let saved: SundayDecision[] = [];
   function Held({ brief }: { brief: SundayBrief }) {
     const [decisions, setDecisions] = useState<SundayDecision[]>([]);
     return React.createElement(Announcer, null, React.createElement(SundayPage, {
       brief, names, busy: false, problem: "", sender: "Pat", connected: true, hasRecording: false, configured: true, canReword: false,
-      decisions, onDecisions: setDecisions, operations: null, onCheck: () => undefined, onRecording: () => undefined, onExample: () => undefined,
+      decisions, onDecisions: next => { saved = next; setDecisions(next); }, operations: null, onCheck: () => undefined, onRecording: () => undefined, onExample: () => undefined,
     }));
   }
   const title = (words: string) => all(dom.root).find(n => n.tagName === "H3" && (n.textContent ?? "").includes(words)) ?? null;
@@ -126,6 +184,9 @@ describe("a decision on a card, and its Undo", () => {
     expect(done).not.toBeNull();
     expect(focused() === done).toBe(true);
     expect(status()).toEqual([decidedLine(SUNDAY_WORDS)]);
+    // Saved with the plan's own date, so it is deleted 12 weeks after that Sunday (issue 84).
+    expect(saved.map(d => d.sunday)).toEqual([live().plan.date]);
+    expect(live().plan.date).toMatch(/^\d{4}-\d{2}-\d{2}$/u);
     // Undo: back in the open list, the keyboard on its title again.
     await page.press(button("Undo — bring it back to the list"));
     expect(title(text.done("Greeter"))).toBeNull();

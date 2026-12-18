@@ -17,7 +17,7 @@ import { MAX_LABEL, MAX_TICKED, type SheetSource, type SourceMatch } from "../..
 import { CELLS_CUT, GUESSED_LETTERS, readFrom, ROWS_CUT, SAME_NAME, SOURCE_PROBLEMS, USE_MATCH } from "../../../core/src/sources/words.js";
 import { plainLine } from "../../../core/src/sources/text.js";
 import { useChurchSources, type ChurchSources, type SourceRead } from "./church-sources.js";
-import { LINK_TITLE, LinkForm } from "./church-link-form.js";
+import { LINK_TITLE, LinkForm, onThisListDevice, onThisListPhone } from "./church-link-form.js";
 import { Confirm, ListsSystemName, ListsTeamServices, sayFor, teamNames, useBackTo } from "./church-notes.js";
 import { ChurchNotes } from "./church-notes.js";
 import { Icon } from "./icons.js";
@@ -64,6 +64,16 @@ export const FORGET_CONFIRM = "Forget all lists and notes? Ozzie forgets which f
 export const removeConfirm = (label: string) => `Remove “${label}” from Ozzie? Ozzie forgets this list and its matches. The file stays where it is on this Mac.`;
 export const removeLinkConfirm = (label: string) => `Remove “${label}” from Ozzie? Ozzie forgets this list, its matches and its link, and deletes the link from this Mac's Keychain. The sheet itself doesn't change.`;
 export const FORGET_LINKS = "Forget all private links";
+/**
+ * On a phone (issue 76, phone pass): lists come only from private links, since a phone can't choose a file yet
+ * (church_sources.rs `run_panel`: macOS only), and there is no Siri, other AI apps, AI help, notice or window to name.
+ */
+export const LISTS_PRIVATE_PHONE = "Ozzie never sends them to an AI or changes them.";
+/** A phone has no notes (they come only from a file, church_notes_choose_file) and adds lists from links only. */
+export const LISTS_STAYS_PHONE = "Your lists stay on this phone.";
+export const FORGET_ALL_PHONE = "Forget all lists";
+export const FORGET_CONFIRM_PHONE = "Forget all lists? Ozzie forgets which links you added and every match you made, and deletes the links from this phone's secure storage. The sheets themselves don't change.";
+export const LISTS_WHEN_PHONE = "Ozzie reads each one from its link when you add it and when you ask. It also reads them when you open your service's page or this page: the first time after Ozzie starts, then at most once an hour. It never reads them while Ozzie isn't on your screen.";
 export const FORGET_LINKS_CONFIRM = "Forget all private links? Ozzie deletes every sheet link it saved in this Mac's Keychain, and the lists that read from them. The sheets themselves don't change, and you can add links again afterwards.";
 /**
  * What the page lays out at once, so a list of long cells can't hold up the window (timed in the built page: a table of
@@ -133,7 +143,10 @@ function MatchTable({ sheet, source, positions, onMatches }: {
         const suggestion: Suggestion | undefined = match ? undefined : suggestions.get(value);
         const known = match && choices.some(c => c.matches.some(m => key(m) === key(match)));
         return <tr key={value}>
-          <td className="match-value">{value}</td>
+          {/* The row's header, so a screen reader says it with the choice beside it; the choice's own label names the row
+              by number only, never by what the list says (nothing from a list is in a field's label: Chromium's Autofill
+              hashes labels into the query it sends Google on Android; docs/planning/mobile-cards.md). */}
+          <th scope="row" className="match-value">{value}</th>
           <td>
             <div className="match-cell">
               {match && <span className="match-now">{matchText(match, teams)}</span>}
@@ -142,7 +155,7 @@ function MatchTable({ sheet, source, positions, onMatches }: {
                 <button type="button" className="btn btn-secondary btn-sm" onClick={() => set(value, suggestion.match)}>{USE_MATCH}</button>
               </span>}
               {(choices.length > 0 || match) && <>
-                <label className="sr-only" htmlFor={`${id}-${i}`}>{`Match “${value}” to a team or position`}</label>
+                <label className="sr-only" htmlFor={`${id}-${i}`}>{`Match row ${i + 1} to a team or position`}</label>
                 {/* A match to a team not in this check stays until the leader chooses otherwise; "Not matched" removes it. */}
                 <select id={`${id}-${i}`} className="input match-select" value={!match ? "" : known ? key(match) : KEEP}
                   onChange={e => {
@@ -203,8 +216,8 @@ const ListTable = memo(function ListTable({ sheet, label }: { sheet: Sheet; labe
   </div>;
 });
 
-function ListCard({ source, read, positions, sources, reading }: {
-  source: SheetSource; read: SourceRead | undefined; positions: readonly PositionLabel[]; sources: ChurchSources; reading: boolean;
+function ListCard({ source, read, positions, sources, reading, phone }: {
+  source: SheetSource; read: SourceRead | undefined; positions: readonly PositionLabel[]; sources: ChurchSources; reading: boolean; phone: boolean | "iPhone" | "iPad";
 }) {
   const [name, setName] = useState(source.label);
   const [problem, setProblem] = useState<string | null>(null);
@@ -237,7 +250,7 @@ function ListCard({ source, read, positions, sources, reading }: {
         {rereading ? READING : again}</button>
     </div>
     <p className="small own-note">{LIST_FRAME}</p>
-    {read && !read.ok && <p role="alert" className="problem">{read.problem}</p>}
+    {read && !read.ok && <p role="alert" className="problem">{onThisListDevice(read.problem, phone)}</p>}
     {sheet && (sheet.flags.rowsCut || sheet.flags.cellsCut || sheet.flags.guessedEncoding) && <ul className="list own-flags">
       {sheet.flags.rowsCut && <li><Icon name="dot" small />{ROWS_CUT}</li>}
       {sheet.flags.cellsCut && <li><Icon name="dot" small />{CELLS_CUT}</li>}
@@ -273,44 +286,51 @@ function ListCard({ source, read, positions, sources, reading }: {
       </fieldset>
       <ListTable sheet={sheet} label={source.label} />
     </>}
-    {problem && <p role="alert" className="problem">{problem}</p>}
+    {problem && <p role="alert" className="problem">{onThisListDevice(problem, phone)}</p>}
     {!removing && <div className="find-next"><button type="button" ref={removeButton} className="btn btn-quiet btn-sm" onClick={() => setRemoving(true)}>{REMOVE_LIST}</button></div>}
-    {removing && <Confirm question={link ? removeLinkConfirm(source.label) : removeConfirm(source.label)} yes="Yes, remove it" no="Keep it"
+    {removing && <Confirm question={onThisListDevice(link ? removeLinkConfirm(source.label) : removeConfirm(source.label), phone)} yes="Yes, remove it" no="Keep it"
       onYes={() => { setRemoving(false); void sources.remove(source.id).then(setProblem); }} onNo={() => { setRemoving(false); backToRemove(); }} />}
   </section>;
 }
 
 /** "Forget all lists": the way out when the list on this Mac can't be read, and a clean start any time. */
-function ForgetAll({ sources, onDone }: {
-  sources: ChurchSources;
+function ForgetAll({ sources, onDone, phone }: {
+  sources: ChurchSources; phone: boolean | "iPhone" | "iPad";
   /** What came of it, in plain words, said by the page: this goes once no list is left (review T, L7). */
   onDone: (problem: string | null) => void;
 }) {
   const [confirm, setConfirm] = useState(false);
   const [forgetButton, backToForget] = useBackTo();
   return <div>
-    {!confirm && <div className="find-next"><button type="button" ref={forgetButton} className="btn btn-quiet btn-sm" onClick={() => setConfirm(true)}>{FORGET_ALL}</button></div>}
-    {confirm && <Confirm question={FORGET_CONFIRM} yes="Yes, forget them all" no="Keep them"
+    {!confirm && <div className="find-next"><button type="button" ref={forgetButton} className="btn btn-quiet btn-sm" onClick={() => setConfirm(true)}>{phone ? onThisListPhone(FORGET_ALL_PHONE, phone) : FORGET_ALL}</button></div>}
+    {confirm && <Confirm question={phone ? onThisListPhone(FORGET_CONFIRM_PHONE, phone) : FORGET_CONFIRM} yes="Yes, forget them all" no="Keep them"
       onYes={() => { setConfirm(false); void sources.forgetAll().then(onDone); }} onNo={() => { setConfirm(false); backToForget(); }} />}
   </div>;
 }
 
 /** "Forget all private links": the way out when the links' own list on this Mac can't be read. Files' lists stay. */
-function ForgetLinks({ sources }: { sources: ChurchSources }) {
+function ForgetLinks({ sources, phone }: { sources: ChurchSources; phone: boolean | "iPhone" | "iPad" }) {
   const [confirm, setConfirm] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [forgetButton, backToForget] = useBackTo();
   return <div className="find">
-    <p className="find-body">{SOURCE_PROBLEMS["links-unreadable"]}</p>
+    <p className="find-body">{onThisListDevice(SOURCE_PROBLEMS["links-unreadable"], phone)}</p>
     {!confirm && <div className="find-next"><button type="button" ref={forgetButton} className="btn btn-secondary btn-sm" onClick={() => setConfirm(true)}>{FORGET_LINKS}</button></div>}
-    {confirm && <Confirm question={FORGET_LINKS_CONFIRM} yes="Yes, forget them all" no="Keep them"
+    {confirm && <Confirm question={onThisListDevice(FORGET_LINKS_CONFIRM, phone)} yes="Yes, forget them all" no="Keep them"
       onYes={() => { setConfirm(false); void sources.forgetLinks().then(setProblem); }} onNo={() => { setConfirm(false); backToForget(); }} />}
-    {problem && <p role="alert" className="problem">{problem}</p>}
+    {problem && <p role="alert" className="problem">{onThisListDevice(problem, phone)}</p>}
   </div>;
 }
 
-export function ChurchListsPage({ sources, positions }: {
+export function ChurchListsPage({ sources, positions, phone = false, phoneStays = LISTS_STAYS_PHONE }: {
   sources: ChurchSources;
+  /** Ozzie on a phone, "iPhone" on an iPhone and "iPad" on an iPad (issue 76; App passes phone.ts `phoneKind()`): links only, in a phone's words. */
+  phone?: boolean | "iPhone" | "iPad";
+  /**
+   * Where the lists stay, on a phone: LISTS_STAYS_PHONE, which an iPhone says with the backups clause (App passes
+   * phone-words.ts `staysOnPhone(LISTS_STAYS_PHONE, "them")`; this page imports nothing that keeps state).
+   */
+  phoneStays?: string;
   /** The positions in the check on screen, as Church rules list them: what values can be matched to. */
   positions: readonly PositionLabel[];
 }) {
@@ -329,26 +349,27 @@ export function ChurchListsPage({ sources, positions }: {
     {/* One sentence, then the buttons; the file-format detail is folded away and what stays on this Mac follows. */}
     <p className="lede">{LISTS_BODY}</p>
     <div className="row">
-      <button type="button" className="btn btn-primary" disabled={choosing} onClick={choose}>
-        {choosing ? <><Icon name="spinner" small spin />Choosing a file…</> : ADD_LIST}</button>
+      {!phone && <button type="button" className="btn btn-primary" disabled={choosing} onClick={choose}>
+        {choosing ? <><Icon name="spinner" small spin />Choosing a file…</> : ADD_LIST}</button>}
       {!linking && <button type="button" className="btn btn-secondary" onClick={() => { setLinking(true); setProblem(null); }}>{ADD_LINK}</button>}
     </div>
-    <details className="listen-more"><summary><Icon name="chev" small />{HOW_LISTS}</summary><p className="small">{ADD_HELP}</p></details>
+    {!phone && <details className="listen-more"><summary><Icon name="chev" small />{HOW_LISTS}</summary><p className="small">{ADD_HELP}</p></details>}
     <div className="banner"><Icon name="lock" small /><div className="stack-tight">
-      <span><strong>{LISTS_STAYS}</strong> {LISTS_PRIVATE}</span>
-      <span>{LISTS_WHEN}</span>
+      <span><strong>{phone ? phoneStays : LISTS_STAYS}</strong> {phone ? onThisListPhone(LISTS_PRIVATE_PHONE, phone) : LISTS_PRIVATE}</span>
+      <span>{phone ? onThisListPhone(LISTS_WHEN_PHONE, phone) : LISTS_WHEN}</span>
     </div></div>
-    {problem && <p role="alert" className="problem">{problem}</p>}
-    {linking && <LinkForm sources={sources} onDone={() => setLinking(false)} />}
-    {state.linksUnreadable && <ForgetLinks sources={sources} />}
-    {state.listProblem && <p role="alert" className="problem">{state.listProblem}</p>}
+    {problem && <p role="alert" className="problem">{onThisListDevice(problem, phone)}</p>}
+    {linking && <LinkForm sources={sources} onDone={() => setLinking(false)} phone={phone} />}
+    {state.linksUnreadable && <ForgetLinks sources={sources} phone={phone} />}
+    {state.listProblem && <p role="alert" className="problem">{onThisListDevice(state.listProblem, phone)}</p>}
     {/* Something that stopped Ozzie listing them just now can be tried again; an unreadable list is forgotten below. */}
     {state.listProblem && !state.listUnreadable && <div className="row">
       <button type="button" className="btn btn-secondary btn-sm" disabled={state.reading} onClick={() => { void sources.load(); }}>{READ_AGAIN}</button></div>}
     {state.sources !== null && list.length === 0 && !state.listProblem && <p className="small">{NO_LISTS}</p>}
     {state.sources === null && <p className="small">{READING}</p>}
-    {list.map(s => <ListCard key={s.id} source={s} read={state.reads.get(s.id)} positions={positions} sources={sources} reading={state.reading} />)}
-    <ChurchNotes sources={sources} state={state} positions={positions} />
-    {(list.length > 0 || state.notes.length > 0 || state.listUnreadable) && <ForgetAll sources={sources} onDone={setProblem} />}
+    {list.map(s => <ListCard key={s.id} source={s} read={state.reads.get(s.id)} positions={positions} sources={sources} reading={state.reading} phone={phone} />)}
+    {/* Notes come only from a file (church_notes_choose_file), which a phone can't choose yet (issue 76). */}
+    {!phone && <ChurchNotes sources={sources} state={state} positions={positions} />}
+    {(list.length > 0 || state.notes.length > 0 || state.listUnreadable) && <ForgetAll sources={sources} onDone={setProblem} phone={phone} />}
   </div>;
 }

@@ -28,6 +28,7 @@ fn church_check(
             operations: true,
             forms,
             checkins_event: None,
+            budget_ms: None,
         },
     )
 }
@@ -698,6 +699,7 @@ fn a_chosen_check_ins_event_is_the_only_one_read_and_must_be_listed() {
             operations: true,
             forms: None,
             checkins_event: Some("621"),
+            budget_ms: None,
         },
     )
     .unwrap();
@@ -721,6 +723,7 @@ fn a_chosen_check_ins_event_is_the_only_one_read_and_must_be_listed() {
             operations: true,
             forms: None,
             checkins_event: Some("699"),
+            budget_ms: None,
         },
     )
     .unwrap();
@@ -737,6 +740,7 @@ fn a_chosen_check_ins_event_is_the_only_one_read_and_must_be_listed() {
                     operations: true,
                     forms: None,
                     checkins_event: Some(bad),
+                    budget_ms: None,
                 },
             )
             .err(),
@@ -757,6 +761,7 @@ fn a_recording_with_a_chosen_event_keeps_only_that_events_reads() {
             operations: true,
             forms: None,
             checkins_event: Some("621"),
+            budget_ms: None,
         },
     )
     .unwrap();

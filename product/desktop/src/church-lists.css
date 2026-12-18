@@ -24,6 +24,8 @@
 .oz .own-ticks .confirmation span { overflow-wrap: anywhere; }
 .oz .match-table td { vertical-align: middle; }
 .oz .match-value { font-weight: 600; }
+.oz .match-table th.match-value { color: var(--ink); background: transparent; vertical-align: middle; }
+.oz .match-table tbody tr:last-child th { border-bottom: 0; }
 .oz .match-cell { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
 .oz .match-now { color: var(--accent-ink); font-weight: 600; }
 .oz .match-suggest { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }

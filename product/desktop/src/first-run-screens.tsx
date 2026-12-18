@@ -3,10 +3,14 @@
 // (setup-flow.tsx) decides which one shows from facts (first-run-state.ts) and does the work. Promise sentences come from
 // promises.ts only.
 import { useEffect, useRef, type ReactNode } from "react";
+import { DisconnectWithCards } from "./planning-center-forms.js";
 import { Icon } from "./icons.js";
 import { useModal } from "./modal.js";
 import { allPromises, introPromises, promise } from "./promises.js";
 import type { Failure } from "./first-run-state.js";
+import { onPhone } from "./phone.js";
+import { onDevice, onThisPhone, ozzieListedAs, staysOnPhone } from "./phone-words.js";
+import { useBackCloses } from "./back-button.js";
 import "./first-run.css";
 
 export const FIRST_RUN = {
@@ -47,13 +51,24 @@ export const FIRST_RUN = {
   readBody: "For each service Ozzie watches: its times, the roles, who is scheduled and who said yes, each team's members and leaders, the times those people said they'll be away, and the other services they're scheduled for. Nothing more unless you ask for it later, and Ozzie asks first.",
   readWording: "Planning Center's page may say Ozzie could also make changes. That's how Planning Center words every connection.",
   offline: "This Mac isn't connected to the internet. Connect to Wi-Fi, then try again.",
+  offlinePhone: "This phone isn't connected to the internet. Connect to Wi-Fi or mobile data, then try again.",
   selfBuilt: "For a copy of Ozzie you built yourself",
   pictureAlt: "Ozzie and Planning Center, about to be connected.",
   waitingEyebrow: "Step 2 of 3",
   waitingTitle: "Waiting for you to choose Allow in your browser",
   waitingSteps: ["Sign in to Planning Center if it asks.", "If it asks which church, choose yours.", "Choose Allow. Then come back to Ozzie: it comes to the front, or press Go back to Ozzie on that page."],
+  /**
+   * The same on a phone (the sign-in sheet, 2026-12-10): Planning Center's page opens in a sheet over Ozzie, or in the
+   * phone's browser where there is no sheet, so it is named for what it is. The last step ends at Allow: a phone's
+   * return page on ozzie.church has no Go back to Ozzie (that is the Mac's own page), and whether Ozzie comes to the
+   * front by itself depends on the phone (an iPhone's sheet closes onto Ozzie; a browser hands over through the verified
+   * link, which an older iPhone may keep in Safari).
+   */
+  waitingTitlePhone: "Waiting for you to choose Allow in Planning Center",
+  waitingStepsPhone: ["Sign in to Planning Center if it asks.", "If it asks which church, choose yours.", "Choose Allow."],
   waitingSmall: "Planning Center's page may list more than reading.",
   allowAlt: "A drawing of Planning Center's page asking whether Ozzie for Mac may use your account. The Allow button is at the bottom.",
+  allowAltPhone: "A drawing of Planning Center's page asking whether Ozzie for phones may use your account. The Allow button is at the bottom.",
   openAgain: "Open the page again",
   cancel: "Cancel",
   checking: "Planning Center said yes. Checking which church it is…",
@@ -63,6 +78,12 @@ export const FIRST_RUN = {
   notMine: "This isn't my church",
   disconnectTitle: (church: string) => `Disconnect ${church}?`,
   disconnectBody: (church: string) => `Ozzie signs out of ${church} in Planning Center. Then, in your browser, choose your own church when Planning Center asks. If it doesn't ask, sign out of Planning Center in your browser first.`,
+  /**
+   * The same on a phone. Android's tab and a browser keep the browser's own Planning Center sign-in, so signing out
+   * there first helps; an iPhone's private sheet keeps none, so the browser is named only where the page opened in it.
+   * Whether Planning Center asks which church is Planning Center's, for the account (2026-12-10 review, finding 5).
+   */
+  disconnectBodyPhone: (church: string) => `Ozzie signs out of ${church} in Planning Center. Then choose your own church when Planning Center asks. If the sign-in opens in your phone's browser and goes straight back to ${church}, sign out of Planning Center in that browser first.`,
   disconnectAgain: "Disconnect and try again",
   keep: (church: string) => `Keep ${church}`,
 } as const;
@@ -93,6 +114,7 @@ export function Sheet({ title, onClose, children, labelId }: { title: string; on
   const heading = useRef<HTMLHeadingElement>(null);
   const sheet = useRef<HTMLDivElement>(null);
   useModal(sheet, heading);
+  useBackCloses(true, onClose);
   useEffect(() => {
     const key = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); onClose(); } };
     document.addEventListener("keydown", key);
@@ -131,7 +153,11 @@ export const INTRO = {
     b1: "Sign in to B1 Church: paste your church's key here.",
     breeze: "Connect Breeze: paste your church's key here.",
   } satisfies Record<IntroSystem, string>,
+  /** Planning Center's on a phone, where its sign-in page opens in a sheet over Ozzie or in the browser (2026-12-10). */
+  firstStepPhone: "Sign in on Planning Center's own sign-in page, then choose Allow.",
   laterSteps: ["See your next service: who's confirmed and what's still open.", "Choose whether Ozzie uses AI. It works without it."],
+  /** The second on a phone, where AI can't be set up yet (issue 76). */
+  get laterAiPhone() { return onThisPhone("Ozzie works without AI, which can't be set up on this phone yet."); },
   takes: "It takes a few minutes.",
   /** The step indicator, in words: "Step 1 of 3" is the browser step's own counter, which comes next. */
   of: (n: number) => `${n} of 3`,
@@ -145,7 +171,7 @@ export type IntroAt = 0 | 1 | 2;
  * church), so first run won't show it after the first result and the AI step is left off (integration review L1).
  */
 export const introSteps = (system: IntroSystem, aiAnswered = false): string[] =>
-  [INTRO.firstStep[system], ...(aiAnswered ? INTRO.laterSteps.slice(0, 1) : INTRO.laterSteps)];
+  [system === "planning-center" ? onDevice(INTRO.firstStep[system], INTRO.firstStepPhone) : INTRO.firstStep[system], ...(aiAnswered ? INTRO.laterSteps.slice(0, 1) : onPhone() ? [INTRO.laterSteps[0], INTRO.laterAiPhone] : INTRO.laterSteps)];
 
 /** Three short bars, the screens so far filled in; drawn only (the words say where you are). */
 function IntroBars({ at }: { at: IntroAt }) {
@@ -178,21 +204,38 @@ export function IntroScreen({ at, onAt, onStart, onExample, onPromises, onChoose
     <div className="fr-actions">
       {at < 2
         ? <button type="button" className="btn btn-primary fr-primary" onClick={() => onAt((at + 1) as IntroAt)}>{INTRO.next}</button>
-        : <button type="button" className="btn btn-primary fr-primary" onClick={onStart}>{INTRO.start}</button>}
+        : <><button type="button" className="btn btn-primary fr-primary" onClick={onStart}>{INTRO.start}</button>
+          {/* As large as Get started and second to it: the quickest way to see what Ozzie does (issue 134). */}
+          <button type="button" className="btn btn-secondary fr-primary" onClick={onExample}>{FIRST_RUN.example}</button></>}
       {at > 0 && <button type="button" className="fr-link" onClick={() => onAt((at - 1) as IntroAt)}>{INTRO.back}</button>}
       {at === 1 && onPromises && <button type="button" className="fr-link" onClick={onPromises}>{FIRST_RUN.allPromises}</button>}
-      {at === 2 && <button type="button" className="fr-link" onClick={onExample}>{FIRST_RUN.example}</button>}
       {at === 0 && onChooseAgain && <button type="button" className="fr-link" onClick={onChooseAgain}>{FIRST_RUN.chooseAgain}</button>}
     </div>
   </section>;
 }
+
+/** The reads a phone never makes, by what they say: a note opened in Mail or Messages. */
+const NOT_ON_PHONE_READS = /\bin Mail or Messages\b|\bemail app or Messages\b/u;
+/**
+ * Every read Ozzie can make, as this device makes them. On a phone (issue 76, phone pass) what Ozzie reads before a
+ * change stays on this phone; the two about opening a note in Mail or Messages are left out, since a phone can't open
+ * a draft in another app yet (draft_apps.rs `open_url`: macOS only). The one about visitor cards stays: Android and the
+ * iPhone read cards and look their names up as the Mac does (docs/planning/mobile-cards.md, slices 4 and 5).
+ */
+export const readsShown = (): readonly string[] => onDevice(FIRST_RUN.reads, FIRST_RUN.reads
+  .filter(line => !NOT_ON_PHONE_READS.test(line))
+  // What Ozzie reads just before a change goes into the change's record, saved in changes-log.jsonl (change.rs, rule 10):
+  // on an iPhone the sentence says Ozzie asks it to leave that out of backups, as Settings' identical sentence does.
+  .map(line => line.replace("It stays on this Mac and never goes to an AI.", staysOnPhone("It stays on this phone, and Ozzie never sends it to an AI.", "it"))
+    // What Ozzie sends, not what reaches an AI: the phone's own assistant can see the screen when asked (privacy review, M3).
+    .replace("and no card's name goes to an AI.", "and Ozzie never sends a card's name to an AI.")));
 
 /** S1b: every promise, one tap from the first screen. */
 export function PromisesSheet({ onClose }: { onClose: () => void }) {
   return <Sheet title={FIRST_RUN.promisesTitle} onClose={onClose} labelId="fr-promises-title">
     <Checks lines={allPromises()} />
     <h3 className="fr-h2">{FIRST_RUN.readsTitle}</h3>
-    <ul className="fr-reads">{FIRST_RUN.reads.map(line => <li key={line}>{line}</li>)}</ul>
+    <ul className="fr-reads">{readsShown().map(line => <li key={line}>{line}</li>)}</ul>
     <div className="fr-actions"><button type="button" className="btn btn-primary fr-primary" onClick={onClose}>{FIRST_RUN.backToSetup}</button></div>
   </Sheet>;
 }
@@ -237,7 +280,7 @@ export function BrowserStep({ failure, resume, offline, working, onOpen, onBack,
     <Checks lines={lines} />
     {failure && <FailurePanel failure={failure} onTryAgain={onOpen} onNotNow={onNotNow} />}
     {!failure && resume && <p className="fr-note" role="status">{resume}</p>}
-    {offline && <p className="fr-note" role="status">{FIRST_RUN.offline}</p>}
+    {offline && <p className="fr-note" role="status">{onDevice(FIRST_RUN.offline, FIRST_RUN.offlinePhone)}</p>}
     {selfBuilt
       ? <section className="fr-self" aria-labelledby="fr-self-title"><h2 id="fr-self-title" className="fr-h2">{FIRST_RUN.selfBuilt}</h2>{selfBuilt}</section>
       : <div className="fr-actions">
@@ -254,11 +297,11 @@ export function BrowserStep({ failure, resume, offline, working, onOpen, onBack,
 
 /** A drawing of Planning Center's Allow page (not the real page: the clean-Mac capture isn't in the repo yet). */
 function AllowPicture() {
-  return <svg className="fr-allow" viewBox="0 0 320 180" role="img" aria-label={FIRST_RUN.allowAlt}>
+  return <svg className="fr-allow" viewBox="0 0 320 180" role="img" aria-label={onDevice(FIRST_RUN.allowAlt, FIRST_RUN.allowAltPhone)}>
     <rect x="1" y="1" width="318" height="178" rx="12" className="fr-allow-page" />
     <rect x="1" y="1" width="318" height="26" rx="12" className="fr-allow-bar" />
     <circle cx="18" cy="14" r="4" className="fr-allow-dot" /><circle cx="32" cy="14" r="4" className="fr-allow-dot" /><circle cx="46" cy="14" r="4" className="fr-allow-dot" />
-    <text x="160" y="58" textAnchor="middle" className="fr-allow-h">Ozzie for Mac</text>
+    <text x="160" y="58" textAnchor="middle" className="fr-allow-h">{ozzieListedAs()}</text>
     <text x="160" y="80" textAnchor="middle" className="fr-allow-t">would like to use your Planning Center account</text>
     <rect x="70" y="96" width="180" height="8" rx="4" className="fr-allow-lines" />
     <rect x="90" y="110" width="140" height="8" rx="4" className="fr-allow-lines" />
@@ -269,14 +312,16 @@ function AllowPicture() {
 }
 
 /** S3, while Planning Center waits for Allow: what to do there, a new attempt for a closed tab, and Cancel. */
-export function WaitingStep({ checking, slow, working, onAgain, onCancel }: {
+export function WaitingStep({ checking, slow, working, onAgain, onCancel, step = FIRST_RUN.waitingEyebrow }: {
   checking: boolean; slow: boolean; working: boolean; onAgain: () => void; onCancel: () => void;
+  /** "Step 2 of 3"; none on a phone, whose getting started has no counted steps (review of bfa50888, L1). */
+  step?: string | null | undefined;
 }) {
   const title = useTitleFocus<HTMLHeadingElement>("waiting");
   return <section className="fr" aria-labelledby="fr-title">
-    <StepHead step={FIRST_RUN.waitingEyebrow} titleRef={title}>{FIRST_RUN.waitingTitle}</StepHead>
+    <StepHead step={step} titleRef={title}>{onDevice(FIRST_RUN.waitingTitle, FIRST_RUN.waitingTitlePhone)}</StepHead>
     <AllowPicture />
-    <ol className="fr-steps">{FIRST_RUN.waitingSteps.map(s => <li key={s}>{s}</li>)}</ol>
+    <ol className="fr-steps">{onDevice<readonly string[], readonly string[]>(FIRST_RUN.waitingSteps, FIRST_RUN.waitingStepsPhone).map(s => <li key={s}>{s}</li>)}</ol>
     <p className="fr-note" aria-live="polite">{checking ? FIRST_RUN.checking : slow ? FIRST_RUN.stillThere : ""}</p>
     <p className="fr-small">{FIRST_RUN.waitingSmall} {promise("still")}</p>
     <div className="fr-actions">
@@ -299,11 +344,11 @@ export function ConnectedBanner({ church, checkedAt, onNotMine }: { church: stri
 }
 
 /** Row 6: the wrong church. Disconnecting signs Ozzie out; then the person signs in to their own church. */
-export function NotMyChurchSheet({ church, working, onDisconnect, onKeep }: { church: string; working: boolean; onDisconnect: () => void; onKeep: () => void }) {
+export function NotMyChurchSheet({ cards = 0, church, working, onDisconnect, onKeep }: { cards?: number; church: string; working: boolean; onDisconnect: () => void; onKeep: () => void }) {
   return <Sheet title={FIRST_RUN.disconnectTitle(church)} onClose={onKeep} labelId="fr-not-mine-title">
-    <p>{FIRST_RUN.disconnectBody(church)}</p>
+    <p>{onDevice(FIRST_RUN.disconnectBody(church), FIRST_RUN.disconnectBodyPhone(church))}</p>
     <div className="fr-actions">
-      <button type="button" className="btn btn-primary fr-primary" disabled={working} onClick={onDisconnect}>{FIRST_RUN.disconnectAgain}</button>
+      <DisconnectWithCards cards={cards} className="btn btn-primary fr-primary" working={working} onDisconnect={onDisconnect} label={FIRST_RUN.disconnectAgain} />
       <button type="button" className="fr-link" onClick={onKeep}>{FIRST_RUN.keep(church)}</button>
     </div>
   </Sheet>;

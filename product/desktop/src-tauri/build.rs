@@ -360,8 +360,59 @@ fn variant_agrees() {
     }
 }
 
+/// An iPhone's checks while Ozzie is closed (src/closed_ios.rs, slice 5 of docs/planning/mobile-checks-while-closed.md)
+/// run Ozzie's findings engine built into the app: product/desktop/engine's built engine (`pnpm build:engine`, which the
+/// iPhone build runs first), refused unless its hash is the one engine/engine.sha256 names (the engine the cases were
+/// checked against; engine.test.ts keeps it), as Android's build refuses it (gen/android OzzieEngineAssets), so no app
+/// is built with a stale or changed engine. The checked copy is written beside the build as `ozzie-engine.js`, which
+/// closed_ios.rs builds in. The first of its known cases (engine/cases.json), the engine's test before
+/// each run, is written beside the build as `engine-probe.json`. Nothing for any other target.
+const ENGINE: &str = "../engine/dist-engine/ozzie-engine.js";
+const ENGINE_HASH: &str = "../engine/engine.sha256";
+const ENGINE_CASES: &str = "../engine/cases.json";
+fn iphone_engine() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("ios") {
+        return;
+    }
+    for path in [ENGINE, ENGINE_HASH, ENGINE_CASES] {
+        println!("cargo:rerun-if-changed={path}");
+    }
+    // The engine is copied beside the build first and the copy is what is hashed and built in (closed_ios.rs includes
+    // it from OUT_DIR), so the bytes checked are the bytes the app runs, and the public copy needs no built file.
+    let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
+    let copy = out.join("ozzie-engine.js");
+    std::fs::copy(ENGINE, &copy)
+        .unwrap_or_else(|_| panic!("no engine at {ENGINE}: run pnpm build:engine (build.rs, iphone_engine)"));
+    let output = Command::new("/usr/bin/shasum")
+        .arg("-a")
+        .arg("256")
+        .arg(&copy)
+        .output()
+        .expect("shasum");
+    let built = String::from_utf8_lossy(&output.stdout);
+    let built = built.split_whitespace().next().filter(|_| output.status.success()).unwrap_or_else(|| {
+        panic!("no engine at {ENGINE}: run pnpm build:engine (build.rs, iphone_engine)")
+    });
+    let named = std::fs::read_to_string(ENGINE_HASH).expect("engine/engine.sha256");
+    assert_eq!(
+        built,
+        named.trim(),
+        "The engine isn't the one engine/engine.sha256 names (build.rs, iphone_engine): run pnpm build:engine, then \
+         the engine tests."
+    );
+    let cases: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(ENGINE_CASES).expect("engine/cases.json")).expect("engine/cases.json");
+    let known = &cases["cases"][0];
+    let (Some(input), Some(output)) = (known["input"].as_str(), known["output"].as_str()) else {
+        panic!("engine/cases.json: the first case has no input or output text")
+    };
+    let probe = serde_json::json!({ "input": input, "output": output }).to_string();
+    std::fs::write(out.join("engine-probe.json"), probe).expect("engine-probe.json");
+}
+
 fn main() {
     variant_agrees();
     helpers();
+    iphone_engine();
     tauri_build::build()
 }

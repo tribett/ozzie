@@ -353,7 +353,7 @@ pub trait Post: Send + Sync {
     fn post(&self, request: &Request) -> Outcome;
 }
 
-/// HTTPS only, through rustls, no system proxy, no redirect followed, no referer.
+/// HTTPS only, through rustls (Apple's own TLS on iPhone), no system proxy, no redirect followed, no referer.
 fn client(https_only: bool, limit: Duration) -> Option<reqwest::blocking::Client> {
     reqwest::blocking::Client::builder()
         .https_only(https_only)

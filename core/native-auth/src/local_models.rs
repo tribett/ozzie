@@ -311,7 +311,15 @@ pub fn free_bytes_at(path: &Path) -> Option<u64> {
     }
     Some(free)
 }
+/// statvfs's space free to this user. Not on an iPhone or iPad: nothing there downloads a model (AI can't be set up on a
+/// phone), and statvfs is one of Apple's "required reason" APIs, which the app would otherwise have to declare in its
+/// privacy manifest (gen/apple/ozzie-desktop_iOS/PrivacyInfo.xcprivacy).
+#[cfg(target_os = "ios")]
+pub(crate) fn statvfs_free(_path: &Path) -> Option<u64> {
+    None
+}
 /// statvfs's space free to this user.
+#[cfg(not(target_os = "ios"))]
 pub(crate) fn statvfs_free(path: &Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
@@ -324,7 +332,7 @@ pub(crate) fn statvfs_free(path: &Path) -> Option<u64> {
         }
         stat.assume_init()
     };
-    Some(u64::from(stat.f_bavail).saturating_mul(stat.f_frsize))
+    Some(u64::from(stat.f_bavail).saturating_mul(u64::from(stat.f_frsize)))
 }
 /// The volume's "available capacity for important usage" (CFURL.h, macOS 10.13 and later), through CoreFoundation,
 /// which this crate already links (security-framework); None when it can't be read.

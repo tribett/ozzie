@@ -91,19 +91,32 @@ impl CredentialStore for MacKeychain {
             .collect())
     }
 }
+/// Off the Mac: on an iPhone or Android phone the phone's own store (device_store.rs: the iPhone Keychain, or a key in
+/// the Android Keystore), under the same service and account as on the Mac. Anywhere else there is no store and every
+/// call is `Unavailable`; nothing is ever written as plain text.
 #[cfg(not(target_os = "macos"))]
 impl CredentialStore for MacKeychain {
-    fn put(&self, _: &str, _: &str, _: &[u8]) -> Result<(), StoreError> {
-        Err(StoreError::Unavailable)
+    fn put(&self, workspace: &str, organization: &str, value: &[u8]) -> Result<(), StoreError> {
+        let account = self.account(workspace, organization)?;
+        crate::device_store::put(&self.service, &account, value)
     }
-    fn get(&self, _: &str, _: &str) -> Result<Option<Vec<u8>>, StoreError> {
-        Err(StoreError::Unavailable)
+    fn get(&self, workspace: &str, organization: &str) -> Result<Option<Vec<u8>>, StoreError> {
+        let account = self.account(workspace, organization)?;
+        crate::device_store::get(&self.service, &account)
     }
-    fn delete(&self, _: &str, _: &str) -> Result<(), StoreError> {
-        Err(StoreError::Unavailable)
+    fn delete(&self, workspace: &str, organization: &str) -> Result<(), StoreError> {
+        let account = self.account(workspace, organization)?;
+        crate::device_store::delete(&self.service, &account)
     }
+    /// As on the Mac: the items' names alone, never a secret, and only accounts that are a (workspace, organization).
     fn accounts(&self) -> Result<Vec<(String, String)>, StoreError> {
-        Err(StoreError::Unavailable)
+        if self.service.is_empty() {
+            return Err(StoreError::Unavailable);
+        }
+        Ok(crate::device_store::accounts(&self.service)?
+            .iter()
+            .filter_map(|account| own_account(account))
+            .collect())
     }
 }
 

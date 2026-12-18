@@ -57,3 +57,17 @@ fn a_transition_that_panicked_never_leaves_every_later_one_busy() {
             .is_some()
     );
 }
+
+#[test]
+fn stamp_marks_cancellations_before_taking_the_turn() {
+    let lifetime = Lifetime::default();
+    let requested = lifetime.stamp();
+    assert!(lifetime.current(requested));
+    let _turn = lifetime.enter().unwrap();
+    // Taking a turn alone does not invalidate the stamp taken on arrival; Cancel does.
+    assert!(lifetime.current(requested));
+    lifetime.cancel();
+    assert!(!lifetime.current(requested));
+    let next = lifetime.stamp();
+    assert!(lifetime.current(next));
+}

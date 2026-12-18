@@ -12,6 +12,9 @@
 /// The real app's bundle identifier (tauri.conf.json `identifier`): its app data, caches and web view storage are
 /// named after it.
 pub const REAL_APP_IDENTIFIER: &str = "church.ozzie.desktop";
+/// The iPhone and Android app's identifier (tauri.ios.conf.json and tauri.android.conf.json `identifier`; issue 76): its
+/// own app on each store and its own data, apart from the Mac app's.
+pub const PHONE_APP_IDENTIFIER: &str = "church.ozzie.app";
 /// The test copy's bundle identifier (tauri.test-copy.conf.json `identifier`).
 pub const TEST_COPY_APP_IDENTIFIER: &str = "church.ozzie.desktop.test";
 
@@ -30,6 +33,8 @@ pub const IS_TEST_COPY: bool = cfg!(feature = "test-copy");
 /// This build's bundle identifier.
 pub const APP_IDENTIFIER: &str = if IS_TEST_COPY {
     TEST_COPY_APP_IDENTIFIER
+} else if cfg!(any(target_os = "ios", target_os = "android")) {
+    PHONE_APP_IDENTIFIER
 } else {
     REAL_APP_IDENTIFIER
 };
@@ -60,6 +65,21 @@ pub fn test_copy_service(real: &str) -> Option<String> {
     (!real.starts_with(TEST_COPY_KEYCHAIN_PREFIX) && !real.is_empty())
         .then(|| format!("{TEST_COPY_KEYCHAIN_PREFIX}{real}"))
 }
+
+/// Every Keychain service of Ozzie's, as this build names them: what a new install on an iPhone removes
+/// (device_store.rs `forget_after_reinstall`), so nothing of another app's is touched. A test holds every
+/// `keychain_service!` name in this crate and in church-systems to this list.
+pub const KEYCHAIN_SERVICES: [&str; 9] = [
+    crate::keychain_service!("church.ozzie.planning-center.v1"),
+    crate::keychain_service!("church.ozzie.model.v1"),
+    crate::keychain_service!("church.ozzie.phone-notice.v1"),
+    crate::keychain_service!("church.ozzie.source-links.v1"),
+    crate::keychain_service!("church.ozzie.calendar-links.v1"),
+    crate::keychain_service!("church.ozzie.church-system.b1.v1"),
+    crate::keychain_service!("church.ozzie.church-system.breeze.v1"),
+    crate::keychain_service!("church.ozzie.church-system.genesis.v1"),
+    crate::keychain_service!("church.ozzie.store-check.v1"),
+];
 
 /// Where a Planning Center sign-in is kept in this Mac's Keychain (one item per church).
 pub const PLANNING_CENTER_SERVICE: &str =

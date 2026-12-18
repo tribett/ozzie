@@ -623,8 +623,12 @@ pub(crate) fn find_reading(
         ),
     }
 }
-/// This Mac's memory (`sysctl -n hw.memsize`), or 0 when it can't be read.
+/// This Mac's memory (`sysctl -n hw.memsize`), or 0 when it can't be read. 0 on an iPhone or iPad: there Ozzie starts
+/// no program outside its own container.
 pub fn memory_bytes() -> u64 {
+    if cfg!(target_os = "ios") {
+        return 0;
+    }
     std::process::Command::new("/usr/sbin/sysctl")
         .args(["-n", "hw.memsize"])
         .output()
@@ -637,8 +641,13 @@ pub fn memory_bytes() -> u64 {
 pub fn installed_on_this_mac(app: App) -> bool {
     installed_at(app).is_some()
 }
-/// Where the app is: /Applications first, then the person's own Applications folder; None when in neither.
+/// Where the app is: /Applications first, then the person's own Applications folder; None when in neither. None on an
+/// iPhone or iPad, which has no Applications folder: there Ozzie looks at no file outside its own container (its privacy
+/// manifest says so: gen/apple/ozzie-desktop_iOS/PrivacyInfo.xcprivacy).
 pub fn installed_at(app: App) -> Option<std::path::PathBuf> {
+    if cfg!(target_os = "ios") {
+        return None;
+    }
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
     bundles(app, home.as_deref()).into_iter().find(|path| path.is_dir())
 }

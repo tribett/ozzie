@@ -186,4 +186,49 @@ describe("What happened: the new reads", () => {
       expect(operationsAsked.get()).toBe(false);
     } finally { vi.unstubAllGlobals(); }
   });
+
+  it("a late opening answer from a superseded sign-in never overwrites operationsAsked (review round 6, finding 2)", async () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, v); } });
+    try {
+      // Pair A: connectApp(true) held -> connectApp(false) resolves first -> held connectApp(true) resolves second.
+      let resolveFirst: (s: ConnectionStatus) => void = () => {};
+      invoke
+        .mockImplementationOnce(() => new Promise<ConnectionStatus>(resolve => { resolveFirst = resolve; }))
+        .mockResolvedValueOnce(status("services"));
+      const first = connection.connectApp(true);
+      await connection.connectApp(false);
+      expect(operationsAsked.get()).toBe(false);
+      resolveFirst(status("services"));
+      await first;
+      expect(operationsAsked.get()).toBe(false);
+
+      // Pair B: connect(..., false) held -> connect(..., true) resolves first -> held connect(..., false) resolves second.
+      let resolveConnectFirst: (s: ConnectionStatus) => void = () => {};
+      invoke
+        .mockImplementationOnce(() => new Promise<ConnectionStatus>(resolve => { resolveConnectFirst = resolve; }))
+        .mockResolvedValueOnce(status("services"));
+      const firstConnect = connection.connect("fictional-client", "1001", true, false);
+      await connection.connect("fictional-client", "1001", true, true);
+      expect(operationsAsked.get()).toBe(true);
+      resolveConnectFirst(status("services"));
+      await firstConnect;
+      expect(operationsAsked.get()).toBe(true);
+
+      // Pair C: connectApp(true) held -> connectAppAgain supersedes it -> late resolve leaves operationsAsked untouched.
+      operationsAsked.set(false);
+      let resolveSuperseded: (s: ConnectionStatus) => void = () => {};
+      invoke
+        .mockImplementationOnce(() => new Promise<ConnectionStatus>(resolve => { resolveSuperseded = resolve; }))
+        .mockResolvedValueOnce(status("services"));
+      const superseded = connection.connectApp(true);
+      await connection.connectAppAgain("1001");
+      resolveSuperseded(status("services"));
+      await superseded;
+      expect(operationsAsked.get()).toBe(false);
+    } finally {
+      invoke.mockReset();
+      vi.unstubAllGlobals();
+    }
+  });
 });

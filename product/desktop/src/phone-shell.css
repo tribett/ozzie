@@ -1,0 +1,270 @@
+/* Ozzie's frame on a phone (owner decision 2026-12-09, phone-native design, direction A; phone-shell.tsx, phone-today.tsx,
+   phone-sheet.tsx). Every rule is under html.on-phone, which the Mac never gets, so the Mac lays out exactly as before
+   (phone-shell.test.ts checks it). Hearth's paper, ink and tokens stay; the type is the phone's own system font, with
+   Newsreader for Today's one answer and empty states only, bundled and loaded from Ozzie itself (public/fonts, OFL). Ozzie
+   green fills only one button on a screen, marks the current tab and says covered. Targets are 48 points at least. */
+
+/* Its own family name, so the Mac's 'Newsreader' (hearth.css, never loaded there) doesn't start loading this file. */
+@font-face { font-family: "Ozzie Newsreader"; src: url("/fonts/newsreader.ttf") format("truetype"); font-weight: 200 800; font-display: swap; }
+
+html.on-phone .oz.phone-shell {
+  --f-ui: -apple-system, system-ui, Roboto, "Segoe UI", sans-serif; --f-display: var(--f-ui);
+  --f-answer: "Ozzie Newsreader", Georgia, "Times New Roman", serif;
+  --h-btn: 48px; --h-btn-sm: 48px;
+  --phone-glass: color-mix(in srgb, var(--surface) 82%, transparent);
+  --phone-tabs: 76px;
+  font-family: var(--f-ui);
+}
+html.on-phone .oz.phone-shell.phone-android { --phone-tabs: calc(80px + var(--phone-tabs-more)); }
+/* Android's web view grows text, and px line heights, by the phone's text size; px, em and rem stay. Its tabs' labels
+   may wrap to two lines then (owner decision 2026-12-14), and the bar grows with them, so what is kept clear for it (the
+   page's foot, the buttons pinned over it) grows too. Registered, it is worked out once, here, from Ozzie's own line
+   (16px text, line-height 1.5, hearth.css: 24px at 100%), as px every page under it inherits: nothing at 100%, then two
+   lines of a label's 16px line less the 16px the bar had to spare, from 115% (Android's next size) up. */
+@property --phone-tabs-more { syntax: "<length>"; inherits: true; initial-value: 0px; }
+html.on-phone .oz.phone-shell.phone-android { --phone-tabs-more: max(0px, min(calc(1lh * 4 / 3 - 16px), calc((1lh - 24px) * 6))); }
+/* Every page starts under the status bar, so the page scrolls below the clock and battery and the bar over a page sticks
+   at 0: the app frame keeps the inset that styles.css gives up on a narrow screen for the old top bar, which a phone's
+   frame doesn't draw. (Padding the scrolling page instead also pushes a sticky bar down, twice.) The inset is inside the
+   frame's 100dvh: hearth.css makes only what is inside .oz border-box, and added to it, it pushed that much of every
+   page's foot below the screen. */
+html.on-phone .oz.app.phone-shell { box-sizing: border-box; padding-top: env(safe-area-inset-top); }
+html.on-phone .oz.phone-shell .shell { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+html.on-phone .oz.phone-shell .main { flex: 1; min-height: 0; overflow-y: auto; gap: 16px;
+  padding: 0 16px calc(var(--phone-tabs) + 32px + env(safe-area-inset-bottom) + var(--keyboard, 0px)); -webkit-overflow-scrolling: touch; }
+html.on-phone .oz.phone-shell .col { max-width: none; }
+
+/* Titles: an iPhone's large title, Android's headline. */
+html.on-phone .oz.phone-ios .h1 { font: 700 34px/41px var(--f-ui); letter-spacing: .01em; }
+html.on-phone .oz.phone-android .h1 { font: 400 28px/36px var(--f-ui); letter-spacing: 0; }
+html.on-phone .oz.phone-shell .h2 { font: 700 22px/28px var(--f-ui); }
+html.on-phone .oz.phone-shell .h3 { font: 600 20px/25px var(--f-ui); }
+html.on-phone .oz.phone-shell .phone-title { display: flex; flex-direction: column; gap: 2px; margin-top: 2px; }
+html.on-phone .oz.phone-shell .phone-sub { font-size: 15px; line-height: 20px; color: var(--ink-2); }
+html.on-phone .oz.phone-shell .today-empty { font-family: var(--f-answer); font-size: 19px; line-height: 26px; color: var(--ink-2); }
+
+/* The bar over a page. */
+html.on-phone .oz.phone-shell .phone-top { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: 8px; min-height: 56px;
+  margin: 0 -16px; padding: 4px 12px; background: color-mix(in srgb, var(--paper) 88%, transparent);
+  -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px); }
+html.on-phone .oz.phone-android .phone-top { background: var(--paper); -webkit-backdrop-filter: none; backdrop-filter: none; }
+html.on-phone .oz.phone-shell .phone-top-acts { display: flex; align-items: center; gap: 2px; }
+html.on-phone .oz.phone-ios .phone-top-acts { padding: 2px; border-radius: 999px; background: var(--phone-glass); border: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  box-shadow: var(--shadow); -webkit-backdrop-filter: blur(20px) saturate(1.6); backdrop-filter: blur(20px) saturate(1.6); }
+html.on-phone .oz.phone-shell .phone-top-btn { width: 48px; height: 48px; border-radius: 50%; border: 0; background: transparent; color: var(--ink); display: grid; place-items: center; cursor: pointer; }
+html.on-phone .oz.phone-shell .phone-top-btn:active { background: var(--stone-tint); }
+html.on-phone .oz.phone-shell .phone-back { display: inline-flex; align-items: center; gap: 2px; min-height: 48px; padding: 0 8px 0 2px; border: 0; background: transparent;
+  color: var(--accent); font: 400 17px/22px var(--f-ui); cursor: pointer; }
+html.on-phone .oz.phone-shell .phone-back .ic { transform: rotate(180deg); width: 24px; height: 24px; }
+html.on-phone .oz.phone-android .phone-back { color: var(--ink); font-weight: 500; }
+html.on-phone .oz.phone-shell .test-copy-banner { margin: 4px 0 0; }
+
+/* Today's answer. */
+html.on-phone .oz.phone-shell .phone-answer { display: flex; flex-direction: column; gap: 10px; padding: 16px; background: var(--surface);
+  border: 1px solid var(--line); border-radius: 16px; }
+html.on-phone .oz.phone-shell .phone-answer-q { display: flex; align-items: center; gap: 8px; font: 600 15px/20px var(--f-ui); color: var(--ink-2); }
+html.on-phone .oz.phone-shell .phone-answer-ring { width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--accent); flex: none; }
+html.on-phone .oz.phone-shell .phone-answer.is-attn .phone-answer-ring { border-color: var(--attn); }
+/* A check out of date or not fully read, with nothing known to decide: marked as Worth a look is, never as calm. */
+html.on-phone .oz.phone-shell .phone-answer.is-look .phone-answer-ring { border: 2px dashed var(--look); }
+html.on-phone .oz.phone-shell .phone-answer-text { font: 500 30px/36px var(--f-answer); letter-spacing: -.01em; color: var(--ink); text-wrap: balance; }
+html.on-phone .oz.phone-android .phone-answer-text { font-size: 28px; line-height: 34px; }
+html.on-phone .oz.phone-shell .phone-chips { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+html.on-phone .oz.phone-shell .phone-chip { font: 600 14px/20px var(--f-ui); padding: 6px 10px; border-radius: 8px; }
+html.on-phone .oz.phone-shell .phone-chip.is-attn, html.on-phone .oz.phone-shell .phone-badge.is-attn, html.on-phone .oz.phone-shell .phone-tag.is-attn {
+  background: var(--attn-tint); color: var(--attn); }
+html.on-phone .oz.phone-shell .phone-chip.is-look, html.on-phone .oz.phone-shell .phone-badge.is-look, html.on-phone .oz.phone-shell .phone-tag.is-look {
+  background: var(--look-tint); color: var(--look); }
+html.on-phone .oz.phone-shell .phone-answer-src { font-size: 14px; line-height: 20px; color: var(--ink-3); }
+/* What Keeping watch reported about this Sunday, in the answer card under where it came from (the Mac's Sunday card's). */
+html.on-phone .oz.phone-shell .phone-report { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin-top: 4px; padding-top: 12px; border-top: 1px solid var(--line); }
+html.on-phone .oz.phone-shell .phone-report .find-body, html.on-phone .oz.phone-shell .phone-report .list { margin: 0; font-size: 15px; line-height: 20px; color: var(--ink-2); }
+html.on-phone .oz.phone-shell .phone-report .today-later { display: flex; flex-wrap: wrap; gap: 4px 8px; }
+/* The promise at the foot of every page: what Ozzie reads or changes, and that the names stay here. */
+html.on-phone .oz.phone-shell .phone-promise { margin: 8px 0 0; padding-top: 12px; border-top: 1px solid var(--line); }
+
+/* Needs you and Worth a look: an iPhone's inset grouped rows, Android's list rows with a tonal circle. */
+html.on-phone .oz.phone-shell .phone-group { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+html.on-phone .oz.phone-shell .phone-group-h { display: flex; align-items: center; gap: 8px; font: 600 20px/25px var(--f-ui); color: var(--ink); }
+html.on-phone .oz.phone-android .phone-group-h { font: 400 22px/28px var(--f-ui); }
+html.on-phone .oz.phone-shell .phone-badge { min-width: 24px; height: 24px; padding: 0 7px; border-radius: 999px; display: inline-grid; place-items: center; font: 700 13px/1 var(--f-ui); }
+html.on-phone .oz.phone-ios .phone-group-h .phone-badge { margin-left: auto; }
+html.on-phone .oz.phone-shell .phone-rows { list-style: none; margin: 0; padding: 0; }
+html.on-phone .oz.phone-ios .phone-rows { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }
+html.on-phone .oz.phone-ios .phone-rows li + li { box-shadow: inset 38px 1px 0 -37px var(--line); }
+/* A row is its words and, over the whole of it, its one button (phone-today.tsx: no name in a button's words). */
+html.on-phone .oz.phone-shell .phone-row { position: relative; display: flex; align-items: center; gap: 14px; min-height: 60px; padding: 12px 14px; color: var(--ink); }
+html.on-phone .oz.phone-android .phone-row { padding: 10px 0; min-height: 72px; gap: 16px; }
+html.on-phone .oz.phone-shell .phone-row-open { flex: none; width: 24px; height: 24px; padding: 0; border: 0; background: transparent; color: var(--ink-3); cursor: pointer; display: grid; place-items: center; }
+html.on-phone .oz.phone-shell .phone-row-open::after { content: ""; position: absolute; inset: 0; }
+html.on-phone .oz.phone-shell .phone-row:has(.phone-row-open:active) { background: var(--stone-tint); }
+html.on-phone .oz.phone-shell .phone-row-open:focus-visible { outline: none; }
+html.on-phone .oz.phone-shell .phone-row-open:focus-visible::after { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: inherit; }
+html.on-phone .oz.phone-shell .phone-row-mark { width: 10px; height: 10px; border-radius: 50%; flex: none; background: var(--attn); }
+html.on-phone .oz.phone-shell .phone-row.is-look .phone-row-mark { background: transparent; border: 2px dashed var(--look); width: 12px; height: 12px; }
+html.on-phone .oz.phone-android .phone-row-mark { width: 40px; height: 40px; display: grid; place-items: center; background: var(--attn-tint); }
+html.on-phone .oz.phone-android .phone-row-mark::after { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--attn); }
+html.on-phone .oz.phone-android .phone-row.is-look .phone-row-mark { width: 40px; height: 40px; border: 0; background: var(--look-tint); }
+html.on-phone .oz.phone-android .phone-row.is-look .phone-row-mark::after { background: transparent; border: 2px dashed var(--look); }
+html.on-phone .oz.phone-shell .phone-row-text { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+html.on-phone .oz.phone-shell .phone-row-title { font: 600 17px/22px var(--f-ui); }
+html.on-phone .oz.phone-android .phone-row-title { font: 500 16px/24px var(--f-ui); }
+/* All of it, never cut off: with the phone's text at 200%, two lines held less than half of it (issue 132). */
+html.on-phone .oz.phone-shell .phone-row-meta { font-size: 15px; line-height: 20px; color: var(--ink-3); overflow-wrap: anywhere; }
+html.on-phone .oz.phone-android .phone-row-meta { font-size: 14px; }
+html.on-phone .oz.phone-android .phone-row-open .ic { display: none; }
+html.on-phone .oz.phone-shell .phone-asked { padding: 4px 0; }
+/* The Skipped line ("Skip it", owner decision 2026-12-09): quiet, in neither list's colour; its count and its titles in
+   view, each with Undo before the row's own button; above 3, "See all N skipped" under the first 3. */
+html.on-phone .oz.phone-shell .phone-chip.is-skipped, html.on-phone .oz.phone-shell .phone-badge.is-skipped { background: var(--stone-tint); color: var(--ink-2); }
+html.on-phone .oz.phone-shell .phone-skipped-more { align-self: flex-start; min-height: 48px; }
+html.on-phone .oz.phone-shell .phone-row.is-skipped .phone-row-mark { background: transparent; border: 2px solid var(--ink-3); width: 12px; height: 12px; }
+html.on-phone .oz.phone-android .phone-row.is-skipped .phone-row-mark { width: 40px; height: 40px; border: 0; background: var(--stone-tint); }
+html.on-phone .oz.phone-android .phone-row.is-skipped .phone-row-mark::after { background: var(--ink-3); }
+html.on-phone .oz.phone-shell .phone-row.is-skipped .phone-row-title { color: var(--ink-2); }
+html.on-phone .oz.phone-shell .phone-row-undo { position: relative; z-index: 1; flex: none; min-height: 48px; }
+
+/* The tabs: an iPhone's float over the page; Android's are Material's navigation bar. */
+html.on-phone .oz.phone-shell .phone-tabs { position: fixed; z-index: 30; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+html.on-phone .oz.phone-ios .phone-tabs { left: calc(12px + env(safe-area-inset-left)); right: calc(12px + env(safe-area-inset-right));
+  bottom: max(10px, calc(env(safe-area-inset-bottom) - 12px)); height: 64px; padding: 6px; border-radius: 32px; background: var(--phone-glass);
+  border: 1px solid color-mix(in srgb, var(--line) 70%, transparent); box-shadow: var(--shadow); -webkit-backdrop-filter: blur(20px) saturate(1.6); backdrop-filter: blur(20px) saturate(1.6); }
+html.on-phone .oz.phone-android .phone-tabs { left: 0; right: 0; bottom: 0; padding: 12px env(safe-area-inset-right) calc(16px + env(safe-area-inset-bottom)) env(safe-area-inset-left);
+  background: var(--sunken); }
+html.on-phone .oz.phone-shell .phone-tab { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-height: 52px; min-width: 48px;
+  border-radius: 26px; color: var(--ink-2); text-decoration: none; transition: background .2s ease-out, color .2s ease-out; }
+html.on-phone .oz.phone-shell .phone-tab-label { font: 600 11px/13px var(--f-ui); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+html.on-phone .oz.phone-ios .phone-tab[aria-current="page"] { background: var(--stone-tint); color: var(--accent); }
+html.on-phone .oz.phone-shell .phone-tab-pill { position: relative; display: grid; place-items: center; }
+html.on-phone .oz.phone-shell .phone-tab-pill .ic { width: 24px; height: 24px; }
+/* An Android phone on its side with the keyboard up has some 100px left of its page: the tabs would be all of it, so
+   they are away while something is being typed in. In a window this short with nothing to type in, they stay. */
+@media (max-height: 280px) {
+  html.on-phone .oz.phone-android:has(:is(textarea, input:not([type]), input[type="text"], input[type="search"], input[type="tel"], input[type="url"], input[type="email"], input[type="password"], input[type="number"]):read-write:focus) { --phone-tabs: 0px; }
+  html.on-phone .oz.phone-android:has(:is(textarea, input:not([type]), input[type="text"], input[type="search"], input[type="tel"], input[type="url"], input[type="email"], input[type="password"], input[type="number"]):read-write:focus) .phone-tabs { display: none; }
+}
+/* Icons in a row along the top, as Android's own bar has them, when one tab's label wraps and the others' don't. */
+html.on-phone .oz.phone-android .phone-tab { gap: 4px; justify-content: flex-start; }
+html.on-phone .oz.phone-android .phone-tab-pill { width: 64px; height: 32px; border-radius: 16px; transition: background .25s ease-out; }
+html.on-phone .oz.phone-android .phone-tab[aria-current="page"] .phone-tab-pill { background: var(--accent-tint); color: var(--accent-ink); }
+/* At a large text size a label wraps (a word breaks only if it can't fit alone) rather than being cut short, and keeps
+   2px clear on each side, so two labels never touch; inside the tab, so at 100% no tab moves. */
+html.on-phone .oz.phone-android .phone-tab-label { font: 500 12px/16px var(--f-ui); white-space: normal; overflow: visible; text-overflow: clip;
+  overflow-wrap: break-word; text-align: center; padding: 0 2px; }
+/* "Services", the longest word, takes more than its quarter at a large text size, or it breaks ("Service / s" at 200% on a
+   360-wide phone). The bar's width less the safe-area sides is --bar; --tab-line is Ozzie's own 24px line at a
+   large text size (worked back from --phone-tabs-more: 48px at 200%; less than the line up to 100%, where nothing needs
+   it). Services needs 2.2 lines and each of the others 1.7, in Roboto (measured on the Android 16 emulator), so it takes what it needs only where the others keep theirs: elsewhere (320 wide at 200%) all
+   four stay equal and the word breaks. The four always add up to the bar, whatever the phone's font, so More never goes
+   off the side; at 100% they are the four quarters they were. */
+html.on-phone .oz.phone-android .phone-tabs { --bar: calc(100vw - env(safe-area-inset-left) - env(safe-area-inset-right));
+  --tab-line: calc((var(--phone-tabs-more) + 16px) * .75);
+  --services: max(var(--bar) / 4, min(var(--tab-line) * 2.2, var(--bar) - var(--tab-line) * 5.1));
+  grid-template-columns: minmax(0, 1fr) minmax(0, var(--services)) repeat(2, minmax(0, 1fr)); }
+html.on-phone .oz.phone-android .phone-tab[aria-current="page"] { color: var(--ink); }
+html.on-phone .oz.phone-android .phone-tab[aria-current="page"] .phone-tab-label { font-weight: 700; }
+html.on-phone .oz.phone-shell .phone-tab-badge { position: absolute; top: -6px; left: calc(50% + 4px); min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px;
+  background: var(--attn); color: var(--on-attn); font: 700 11px/18px var(--f-ui); text-align: center; border: 2px solid var(--surface); box-sizing: content-box; }
+/* On Android it grows with its number at a large text size instead of clipping it: as tall as its own 18px line (lh), at
+   least as wide (its 5px sides and 2px border kept), and 32 by 22 at 100%, as it was; a circle of 40 at 200%, so it fits
+   beside its tab's icon. It paints over a neighbouring tab's pill, and a
+   tap on it goes to the tab under it. (Not on an iPhone: iOS before 16.4 doesn't know lh,
+   and an iPhone's page doesn't grow its text.) */
+html.on-phone .oz.phone-android .phone-tab-badge { top: -2px; left: calc(50% + 6px); border-color: var(--sunken); z-index: 1; pointer-events: none;
+  min-width: max(18px, calc(1lh - 10px)); height: 1lh; border-radius: calc(1lh / 2); }
+/* More's, the last tab's, could still grow off a narrow screen: it moves left by what it would pass its tab's edge less 2px
+   (the tab is a third of what Services leaves of the bar; the pill, 64px, centred in it; the badge starts 38px into the
+   pill; translate's % is its own width). With one or two digits it doesn't move
+   at 100% on a screen 320 wide or more, nor on the owner's Pixel at 200%. */
+html.on-phone .oz.phone-android .phone-tab:last-child .phone-tab-badge {
+  translate: min(0px, calc((var(--bar) - var(--services)) / 6 - 8px - 100%)); }
+/* A tab's icon moves left as its badge grows, so the icon (Today's calendar, More's dots) stays clear of it: a sixth of
+   what is kept clear for the taller bar (0 at 100%, 8px at 200%). */
+html.on-phone .oz.phone-android .phone-tab-pill:has(.phone-tab-badge) .ic { translate: calc(var(--phone-tabs-more) / -6); }
+
+/* More. */
+html.on-phone .oz.phone-shell .phone-list { list-style: none; margin: 8px 0 0; padding: 0; }
+html.on-phone .oz.phone-ios .phone-list { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }
+html.on-phone .oz.phone-ios .phone-list li + li { border-top: 1px solid var(--line); margin-left: 56px; }
+html.on-phone .oz.phone-ios .phone-list li + li .phone-list-row { margin-left: -56px; }
+html.on-phone .oz.phone-shell .phone-list-row { display: flex; align-items: center; gap: 14px; min-height: 52px; padding: 8px 14px; color: var(--ink); text-decoration: none; font: 400 17px/22px var(--f-ui); }
+html.on-phone .oz.phone-android .phone-list-row { min-height: 56px; padding: 8px 0; font-size: 16px; line-height: 24px; gap: 16px; }
+html.on-phone .oz.phone-shell .phone-list-row:active { background: var(--stone-tint); }
+html.on-phone .oz.phone-shell .phone-list-icon { width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; background: var(--stone-tint); color: var(--ink-2); flex: none; }
+html.on-phone .oz.phone-android .phone-list-icon { width: 40px; height: 40px; border-radius: 50%; }
+html.on-phone .oz.phone-shell .phone-list-label { flex: 1; min-width: 0; }
+html.on-phone .oz.phone-shell .phone-list-row > .ic { color: var(--ink-3); }
+html.on-phone .oz.phone-shell .phone-list-row .count { margin-left: 0; }
+html.on-phone .oz.phone-shell .phone-more-foot { display: flex; flex-direction: column; gap: 10px; margin-top: 16px; padding: 0 4px; }
+
+/* A finding, and its note, as a sheet over the dimmed page. */
+html.on-phone .oz.phone-shell .phone-sheet-layer { position: fixed; inset: 0; z-index: 60; display: flex; flex-direction: column; justify-content: flex-end; }
+html.on-phone .oz.phone-shell .phone-sheet-shade { position: absolute; inset: 0; background: rgba(26, 22, 17, .38); animation: phone-fade .25s ease-out; }
+html.on-phone .oz.phone-shell .phone-sheet { position: relative; display: flex; flex-direction: column; gap: 12px;
+  max-height: calc(100vh - env(safe-area-inset-top) - 24px); overflow-y: auto; padding: 8px max(20px, env(safe-area-inset-right)) calc(20px + env(safe-area-inset-bottom) + var(--keyboard, 0px)) max(20px, env(safe-area-inset-left));
+  background: var(--surface); color: var(--ink); border-radius: 24px 24px 0 0; box-shadow: 0 -12px 32px -16px rgba(42, 36, 28, .35); animation: phone-rise .3s cubic-bezier(.2, .8, .2, 1); }
+@supports (height: 100dvh) { html.on-phone .oz.phone-shell .phone-sheet { max-height: calc(100dvh - env(safe-area-inset-top) - 24px); } }
+/* Capped, the sheet scrolls: nothing in it shrinks to fit (a box that hides its overflow would cut its own last lines). */
+html.on-phone .oz.phone-shell .phone-sheet > * { flex-shrink: 0; }
+html.on-phone .oz.phone-shell .phone-grabber { width: 36px; height: 5px; border-radius: 3px; background: var(--line-strong); margin: 0 auto 2px; flex: none; }
+html.on-phone .oz.phone-shell .phone-sheet-head { display: flex; align-items: center; gap: 8px; min-height: 48px; }
+html.on-phone .oz.phone-shell .phone-tag { font: 600 14px/20px var(--f-ui); padding: 4px 10px; border-radius: 8px; }
+html.on-phone .oz.phone-shell .phone-sheet-x { width: 48px; height: 48px; flex: none; border-radius: 50%; border: 0; background: var(--sunken); color: var(--ink-2); display: grid; place-items: center; cursor: pointer; }
+html.on-phone .oz.phone-android .phone-sheet-x { background: transparent; }
+html.on-phone .oz.phone-shell .phone-sheet-back { display: inline-flex; align-items: center; gap: 2px; min-height: 48px; padding: 0 8px 0 0; border: 0; background: transparent;
+  color: var(--accent); font: 400 17px/22px var(--f-ui); cursor: pointer; }
+html.on-phone .oz.phone-shell .phone-sheet-back .ic { transform: rotate(180deg); }
+html.on-phone .oz.phone-shell .phone-sheet-title { font: 700 22px/28px var(--f-ui); color: var(--ink); text-wrap: balance; }
+html.on-phone .oz.phone-android .phone-sheet-title { font: 400 22px/28px var(--f-ui); }
+html.on-phone .oz.phone-shell .phone-sheet-meta { font-size: 15px; line-height: 20px; color: var(--ink-3); margin-top: -6px; }
+html.on-phone .oz.phone-shell .phone-sheet-body { font-size: 17px; line-height: 24px; color: var(--ink); }
+html.on-phone .oz.phone-shell .phone-sheet-h { font: 600 17px/22px var(--f-ui); margin-top: 4px; }
+html.on-phone .oz.phone-shell .phone-why { list-style: none; margin: -4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 16px; line-height: 23px; color: var(--ink-2); }
+html.on-phone .oz.phone-shell .phone-facts { margin: 0; }
+html.on-phone .oz.phone-shell .phone-facts > div { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; padding: 12px 14px; }
+html.on-phone .oz.phone-shell .phone-facts dt { color: var(--ink-2); font-size: 15px; flex: none; }
+html.on-phone .oz.phone-shell .phone-facts dd { margin: 0; color: var(--ink-3); font-size: 15px; text-align: right; }
+html.on-phone .oz.phone-ios .phone-facts { background: var(--paper); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+html.on-phone .oz.phone-ios .phone-facts > div + div { border-top: 1px solid var(--line); }
+html.on-phone .oz.phone-shell .phone-facts .ic { display: none; }
+html.on-phone .oz.phone-android .phone-facts > div { position: relative; flex-direction: column; align-items: flex-start; gap: 0; padding: 8px 0 8px 40px; }
+html.on-phone .oz.phone-android .phone-facts .ic { display: block; position: absolute; left: 0; top: 50%; width: 24px; height: 24px; margin-top: -12px; color: var(--ink-2); }
+html.on-phone .oz.phone-android .phone-facts dt { font-size: 12px; line-height: 16px; color: var(--ink-3); }
+html.on-phone .oz.phone-android .phone-facts dd { font-size: 16px; line-height: 24px; color: var(--ink); text-align: left; }
+/* A finding opened from the Skipped line: said so, with Undo. */
+html.on-phone .oz.phone-shell .phone-sheet-skipped { display: flex; align-items: center; gap: 12px; margin: 0; padding: 10px 12px; border-radius: 12px;
+  background: var(--paper); border: 1px solid var(--line); color: var(--ink-2); font-size: 15px; line-height: 20px; }
+html.on-phone .oz.phone-shell .phone-sheet-skipped > span { flex: 1; }
+html.on-phone .oz.phone-shell .phone-sheet-skipped .btn { flex: none; }
+html.on-phone .oz.phone-shell .phone-sheet-acts { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; }
+html.on-phone .oz.phone-shell .phone-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; }
+html.on-phone .oz.phone-shell .phone-sheet .btn, html.on-phone .oz.phone-shell .phone-sheet .phone-wide { height: auto; min-height: 50px; border-radius: 25px; font-size: 17px; white-space: normal; }
+html.on-phone .oz.phone-shell .phone-sheet .btn-sm { min-height: 48px; border-radius: 24px; font-size: 15px; }
+html.on-phone .oz.phone-ios .phone-sheet .btn-secondary, html.on-phone .oz.phone-ios .phone-sheet .btn-quiet { background: var(--stone-tint); border-color: transparent; color: var(--ink); }
+html.on-phone .oz.phone-android .phone-sheet .btn-secondary, html.on-phone .oz.phone-android .phone-sheet .btn-quiet { background: transparent; border-color: var(--control); color: var(--ink); }
+html.on-phone .oz.phone-shell .phone-to { border: 1px solid var(--line); border-radius: 12px; background: var(--paper); padding: 10px 14px; margin: 0; display: flex; flex-direction: column; gap: 4px; }
+html.on-phone .oz.phone-shell .phone-to-list { list-style: none; margin: 0; padding: 0; }
+html.on-phone .oz.phone-shell .phone-to-list li + li { border-top: 1px solid var(--line); }
+html.on-phone .oz.phone-shell .phone-to-row { position: relative; display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 6px 0; color: var(--ink); }
+html.on-phone .oz.phone-shell .phone-to-pick { position: absolute; inset: 0; width: 100%; padding: 0; border: 0; background: transparent; cursor: pointer; }
+html.on-phone .oz.phone-shell .phone-to-pick:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 8px; }
+html.on-phone .oz.phone-shell .phone-to-check { width: 24px; height: 24px; border-radius: 50%; border: 2px solid var(--control); display: grid; place-items: center; flex: none; color: var(--on-accent); }
+html.on-phone .oz.phone-shell .phone-to-row.is-chosen .phone-to-check { background: var(--accent); border-color: var(--accent); }
+html.on-phone .oz.phone-shell .phone-to-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+html.on-phone .oz.phone-shell .phone-to-name { font-size: 17px; font-weight: 600; }
+/* The note inside the sheet: the sheet's own close stands for the note's; its words in a box, as the design's Note. */
+html.on-phone .oz.phone-shell .phone-sheet .draft { border: 0; padding: 0; background: transparent; display: flex; flex-direction: column; gap: 12px; }
+html.on-phone .oz.phone-shell .phone-sheet .draft-head .ibtn { display: none; }
+html.on-phone .oz.phone-shell .phone-sheet .draft-to { font-size: 17px; color: var(--ink); padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); }
+html.on-phone .oz.phone-shell .phone-sheet .draft-body, html.on-phone .oz.phone-shell .phone-sheet .draft-edit { font-size: 17px; line-height: 24px; padding: 12px 14px;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--paper); }
+html.on-phone .oz.phone-shell .phone-sheet .draft-actions .find-next { flex-direction: column; align-items: stretch; gap: 10px; }
+html.on-phone .oz.phone-shell .phone-sheet .draft-actions .find-next .btn { width: 100%; }
+
+@keyframes phone-rise { from { transform: translateY(100%); } to { transform: translateY(0); } }
+@keyframes phone-fade { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  html.on-phone .oz.phone-shell .phone-sheet, html.on-phone .oz.phone-shell .phone-sheet-shade { animation: none; }
+  html.on-phone .oz.phone-shell .phone-tab, html.on-phone .oz.phone-android .phone-tab-pill { transition: none; }
+}
+html.on-phone .oz.phone-shell.dark .phone-sheet-shade { background: rgba(0, 0, 0, .55); }

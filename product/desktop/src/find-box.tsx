@@ -14,7 +14,10 @@ import { MAX_QUESTION_CHARS } from "../../../core/src/ask.js";
 import { useAnnounce } from "./announce.js";
 import { findGroups, findItems, namesUnaskable, PEOPLE_ORDER, prepareItems, startingPoints, unaskableWords, type FindInput, type FindItem, type FindTarget } from "./find-items.js";
 import { Icon } from "./icons.js";
+import { onPhone } from "./phone.js";
 import { inertOutside, questionOpen } from "./modal.js";
+import { useBackCloses } from "./back-button.js";
+import { onThisDevice } from "./phone-words.js";
 import "./find-box.css";
 
 /** Every word Find shows. */
@@ -35,6 +38,8 @@ export const FIND = {
   more: (count: number, heading: string) => `Show all ${count} in ${heading}`,
   askHere: "Answered on this Mac from what Genesis shares. Nothing is sent to an AI.",
   askNeedsAi: "Ask needs AI for this. Choose how Ozzie uses AI.",
+  /** On a phone, where AI can't be set up yet (issue 76): words Ask answers or takes on without it. */
+  askPhone: "Ask can do this without AI. Ozzie sends nothing you type here to an AI.",
 } as const;
 
 /** How long typing pauses before the count is said. */
@@ -77,11 +82,13 @@ export function useFindOpener(allowed: boolean, listen: Listen = nativeListen) {
 /** The sidebar's row: near its top, named Find, with ⌘K beside it. */
 export function FindRow({ onOpen }: { onOpen: () => void }) {
   return <button type="button" className="nav-i side-find" aria-haspopup="dialog" aria-keyshortcuts="Meta+K" onClick={onOpen}>
-    <Icon name="search" /><span className="nav-label">{FIND.label}</span><kbd className="side-find-key" aria-hidden="true">⌘K</kbd></button>;
+    <Icon name="search" /><span className="nav-label">{FIND.label}</span>{!onPhone() && <kbd className="side-find-key" aria-hidden="true">⌘K</kbd>}</button>;
 }
 
 /** What the Ask row does: hand the words to Ask, say Ask needs AI first, or (Genesis) answer on this Mac. Null: no Ask now. */
 export type AskRow = "ai" | "here" | "needs-ai" | null;
+/** The Ask row as shown: on a phone, words that need no AI there ("phone"). */
+type ShownAsk = AskRow | "phone";
 
 /** At most this many rows of one group are drawn until the person asks for the rest ("Show all …"). */
 export const GROUP_ROWS = 20;
@@ -89,7 +96,7 @@ type Row = { kind: "item"; item: FindItem } | { kind: "more"; group: string; hea
 
 /** One row of the list: drawn again only when it, or whether it is the chosen one, changes. */
 const Option = memo(function Option({ row, at, on, ask, words, onPick, onHover, keep }: {
-  row: Row; at: number; on: boolean; ask: AskRow; words: string;
+  row: Row; at: number; on: boolean; ask: ShownAsk; words: string;
   onPick: (at: number) => void; onHover: (at: number) => void; keep: (at: number, el: HTMLElement | null) => void;
 }) {
   const props = {
@@ -101,7 +108,7 @@ const Option = memo(function Option({ row, at, on, ask, words, onPick, onHover, 
   };
   if (row.kind === "ask") return <div {...props}>
     <span className="find-opt-title"><Icon name="question" small />{FIND.ask(words)}</span>
-    <span className="find-opt-detail"><span className="sr-only">, </span>{ask === "needs-ai" ? FIND.askNeedsAi : ask === "here" ? FIND.askHere : FIND.askAi}</span>
+    <span className="find-opt-detail"><span className="sr-only">, </span>{ask === "needs-ai" ? FIND.askNeedsAi : ask === "phone" ? FIND.askPhone : ask === "here" ? FIND.askHere : FIND.askAi}</span>
   </div>;
   if (row.kind === "more") return <div {...props}><span className="find-opt-title">{FIND.more(row.count, row.heading)}</span></div>;
   return <div {...props}>
@@ -114,9 +121,11 @@ const Option = memo(function Option({ row, at, on, ask, words, onPick, onHover, 
  * The box itself, drawn only while open: what can be found is read once as it opens (`input`), with its words folded
  * then, so the list stays still under the arrow keys; it is gone with everything typed when it closes.
  */
-export function FindBox({ input, ask, asked = 0, onChoose, onAsk, onClose }: {
+export function FindBox({ input, ask, asked = 0, onChoose, onAsk, onClose, withoutAi }: {
   input: () => FindInput;
   ask: AskRow;
+  /** On a phone: whether Ask answers or takes on these words without AI (ask-panel.tsx `routeQuestion`). */
+  withoutAi?: ((typed: string) => boolean) | undefined;
   /** Changes each time Find is asked to open again while open: the keyboard goes back to the box. */
   asked?: number;
   onChoose: (target: FindTarget) => void;
@@ -149,13 +158,17 @@ export function FindBox({ input, ask, asked = 0, onChoose, onAsk, onClose }: {
     return () => { restore(); if (giveBack.current) before?.focus?.(); };
   }, []);
   const announce = useAnnounce();
+  useBackCloses(true, onClose);
   const words = typed.trim();
   const groups: readonly { id: string; heading: string; items: FindItem[] }[] = useMemo(() => words ? findGroups(built.prepared, typed)
     : [{ id: "start", heading: FIND.starting, items: startingPoints(built.items) }], [built, typed, words]);
   const found = groups.reduce((n, g) => n + g.items.length, 0);
   // Words that name someone from the church's own lists whom Ask can't put a label in place of: the Ask row isn't offered.
   const unaskable = useMemo(() => Boolean(words) && namesUnaskable(typed, built.unaskable), [typed, words, built]);
-  const askHere = words && ask && !unaskable ? ask : null;
+  // On a phone AI can't be set up yet (issue 76): the row is offered only for words Ask answers or takes on without it
+  // (`withoutAi`: what it can do, something to take on, kids teams and background checks), never to choose AI.
+  const phoneAsk = ask === "needs-ai" && onPhone();
+  const askHere: ShownAsk = words && ask && !unaskable && (!phoneAsk || withoutAi?.(typed)) ? phoneAsk ? "phone" : ask : null;
   const shown = useMemo(() => groups.map(g => ({ ...g, rows: (whole.has(g.id) ? g.items : g.items.slice(0, GROUP_ROWS)).map(item => ({ kind: "item" as const, item }) as Row)
     .concat(!whole.has(g.id) && g.items.length > GROUP_ROWS ? [{ kind: "more", group: g.id, heading: g.heading, count: g.items.length }] : []) })), [groups, whole]);
   const rows: Row[] = useMemo(() => [...shown.flatMap(g => g.rows), ...(askHere ? [{ kind: "ask" as const }] : [])], [shown, askHere]);
@@ -182,7 +195,7 @@ export function FindBox({ input, ask, asked = 0, onChoose, onAsk, onClose }: {
     const t = row.kind === "item" ? row.item.target : null;
     giveBack.current = t?.to === "do" && (t.action === "bigger" || t.action === "smaller");
     if (t) { onChoose(t); return; }
-    if (ask === "needs-ai") onChoose({ to: "do", action: "ai" });
+    if (askHere === "needs-ai") onChoose({ to: "do", action: "ai" });
     else onAsk(typed);
   };
   const chooseRef = useRef(choose);
@@ -211,7 +224,7 @@ export function FindBox({ input, ask, asked = 0, onChoose, onAsk, onClose }: {
   };
   let at = 0;
   const option = (row: Row) => { const i = at++; return <Option key={row.kind === "item" ? row.item.id : row.kind === "more" ? `more:${row.group}` : "ask"} row={row} at={i}
-    on={i === active} ask={ask} words={words} onPick={onPick} onHover={onHover} keep={keep} />; };
+    on={i === active} ask={askHere} words={words} onPick={onPick} onHover={onHover} keep={keep} />; };
   return <div className="find-scrim" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
     <div className="find-dialog" role="dialog" aria-modal="true" aria-labelledby="find-title" ref={dialog} onKeyDown={dialogKey}>
       <div className="find-head">
@@ -225,7 +238,7 @@ export function FindBox({ input, ask, asked = 0, onChoose, onAsk, onClose }: {
           placeholder={FIND.placeholder} value={typed} maxLength={MAX_QUESTION_CHARS} autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false}
           onChange={e => setTyped(e.target.value)} onKeyDown={key} />
       </div>
-      <p id="find-kept" className="small find-kept"><Icon name="lock" small />{FIND.kept}</p>
+      <p id="find-kept" className="small find-kept"><Icon name="lock" small />{onThisDevice(FIND.kept)}</p>
       <div className="find-scroll">
         {!words && <p className="small find-note">{FIND.empty}</p>}
         {words && found === 0 && <p className="small find-note">{FIND.none(words)}</p>}
@@ -252,7 +265,7 @@ export function FindBox({ input, ask, asked = 0, onChoose, onAsk, onClose }: {
 export type FoundFocus = { title: true } | { id: string } | { source: string };
 type El = { nodeType: number; tagName?: string; childNodes: ArrayLike<unknown>; getAttribute(n: string): string | null; hasAttribute(n: string): boolean };
 /** The first element under `root` that `want` names, never inside something hidden (Visitor cards kept behind other pages). */
-function located(root: El | null, want: FoundFocus): HTMLElement | null {
+export function located(root: El | null, want: FoundFocus): HTMLElement | null {
   const walk = (n: El): El | null => {
     if (n.nodeType !== 1 || n.hasAttribute("hidden")) return null;
     const tag = (n.tagName ?? "").toUpperCase();
@@ -273,6 +286,79 @@ function firstHeading(el: HTMLElement): HTMLElement | null {
   };
   for (const c of Array.from((el as unknown as El).childNodes)) { const hit = walk(c as El); if (hit) return hit as unknown as HTMLElement; }
   return null;
+}
+
+/** The first element under `root` with the class `c`, if any. */
+function classed(root: El, c: string): HTMLElement | null {
+  if (root.nodeType !== 1) return null;
+  if ((root.getAttribute("class") ?? "").split(/\s+/u).includes(c)) return root as unknown as HTMLElement;
+  for (const n of Array.from(root.childNodes)) { const hit = classed(n as El, c); if (hit) return hit; }
+  return null;
+}
+/**
+ * How far, in px, a page moves up (less than 0: down) so all of its title is between the phone's bar at the top and its
+ * tabs: 0 when it is already, and never so far that its first line goes under the bar (a title taller than the room).
+ */
+export function titleMove(title: { top: number; bottom: number }, bar: number, tabs: number): number {
+  const least = title.top - 8 - bar;
+  return title.top < bar ? least : Math.max(0, Math.min(title.bottom + 8 - tabs, least));
+}
+/**
+ * A page's title, or More's row, in sight: with large text on the example church its notice fills a small screen, and TalkBack read a
+ * title whose own outline was under the tabs (seen at 200%, issue 132). Only as far as that takes, so the notice isn't
+ * passed over, and nothing moves when it can be seen.
+ */
+function intoSight(title: HTMLElement, pane: HTMLElement) {
+  const bar = classed(pane as unknown as El, "phone-top"), tabs = pane.parentNode && classed(pane.parentNode as unknown as El, "phone-tabs");
+  const move = titleMove(title.getBoundingClientRect(), bar?.getBoundingClientRect().bottom ?? 0, tabs?.getBoundingClientRect().top ?? window.innerHeight);
+  if (!move) return;
+  let box: HTMLElement | null = pane;
+  while (box && !(box.scrollHeight > box.clientHeight && /auto|scroll/u.test(getComputedStyle(box).overflowY))) box = box.parentElement;
+  (box ?? document.scrollingElement)?.scrollBy({ top: move, behavior: "auto" });
+}
+
+/** Whether `el` is in something closed (Ask, drawn still but shut): it loses the keyboard once that has been drawn. */
+function putAway(el: Element): boolean {
+  for (let n: Element | null = el; n; n = n.parentNode as Element | null) if (n.nodeType === 1 && (n.hasAttribute("inert") || n.hasAttribute("hidden"))) return true;
+  return false;
+}
+
+/**
+ * On a phone, where the keyboard and the screen reader go when the page shown changes (TalkBack pass, issue 132): what
+ * was pressed often goes with the page it was on (a row of More, "Look around an example church"), and the reader then
+ * began again at the very top, over the example's notice, with nothing said of the page. They go to the page's title, or
+ * back on More to the row the page was opened from (`backTo`, its id, asked before the page changes). Nothing moves when
+ * something still has the keyboard: a tab just pressed (`stay`: an iPhone gives a tapped tab no keyboard), what a page or
+ * Find put it on itself. Call it after App's other effects.
+ */
+export function usePageLanding(pane: RefObject<HTMLElement | null>, shown: string, on: boolean, covered = false): { stay: () => void; backTo: (id: string) => void } {
+  const want = useRef<"stay" | { id: string } | null>(null);
+  const was = useRef(shown);
+  // After every draw, so what was asked is for the change it came with, or for none: a tab pressed on its own page.
+  useEffect(() => {
+    if (covered) return; // The page changed under Ask or Find: it is gone to once they have closed over it.
+    const to = want.current;
+    want.current = null;
+    if (was.current === shown) return;
+    was.current = shown;
+    if (!on || to === "stay") return;
+    const has = document.activeElement;
+    const root = pane.current as unknown as El | null;
+    if (has && has.tagName !== "BODY" && !putAway(has)) {
+      // The title already, with the example's notice come in over it since: in sight again.
+      if (pane.current && has === located(root, { title: true })) intoSight(has as HTMLElement, pane.current);
+      return;
+    }
+    const row = to && located(root, to);
+    if (row) { row.focus({ preventScroll: true }); if (pane.current) intoSight(row, pane.current); return; }
+    // Check my setup has no page title of its own: its first heading.
+    const title = located(root, { title: true }) ?? (pane.current && firstHeading(pane.current));
+    if (!title) return;
+    if (!title.hasAttribute("tabindex")) title.setAttribute("tabindex", "-1");
+    title.focus({ preventScroll: true });
+    if (pane.current) intoSight(title, pane.current);
+  });
+  return useMemo(() => ({ stay: () => { want.current = "stay"; }, backTo: (id: string) => { want.current = { id }; } }), []);
 }
 
 /**

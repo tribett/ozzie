@@ -37,6 +37,9 @@ impl Lifetime {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
+    pub fn stamp(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
     pub fn cancel(&self) {
         self.generation.fetch_add(1, Ordering::SeqCst);
     }

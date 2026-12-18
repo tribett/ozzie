@@ -15,6 +15,8 @@ import { labelsOf } from "../../../core/src/church-systems/placeholders.js";
 import { onChurchClock } from "../../../core/src/service-day.js";
 import { eventWhen, type SystemWords } from "./church-system.js";
 import { fold, matchesOf, prepare, typedWords, type Prepared } from "./find-match.js";
+import { onPhone } from "./phone.js";
+import { thisDevice } from "./phone-words.js";
 import { PROCEDURES_TITLE } from "./rules-page.js";
 
 export type FindGroup = "pages" | "settings" | "rules" | "decide" | "people" | "lists" | "genesis" | "cards" | "actions";
@@ -306,10 +308,14 @@ export function findItems(input: FindInput): FindItem[] {
   if (input.can.check) action("check", w.checkNow, null, ["check", "refresh", "reload", "update", "read again", "check now", "sync"]);
   if (input.can.ask) action("ask", "Ask Ozzie", null, ["ask", "question", "chat"]);
   // A church on Genesis alone: nothing uses AI, so nothing to choose (owner, 2026-12-01).
-  if (w.system !== "genesis") action("ai", "Choose how Ozzie uses AI", null, ["ai", "key", "api key", "model", "claude", "openai", "ollama", "settings"]);
-  action("bigger", "Make text bigger", "⌘+", ["text size", "bigger text", "larger", "zoom", "font", "read"]);
-  action("smaller", "Make text smaller", "⌘−", ["text size", "smaller text", "zoom", "font"]);
-  if (input.can.ask) action("how", "See how Ozzie works", "What Ozzie can do, answered on this Mac", ["help", "what can you do", "how", "explain", "see how this works"]);
+  // Not on a phone either, where AI can't be set up yet (issue 76).
+  if (w.system !== "genesis" && !onPhone()) action("ai", "Choose how Ozzie uses AI", null, ["ai", "key", "api key", "model", "claude", "openai", "ollama", "settings"]);
+  // A phone sets its own text size and has no ⌘ key (issue 76; text_size_step is the Mac's View menu).
+  if (!onPhone()) {
+    action("bigger", "Make text bigger", "⌘+", ["text size", "bigger text", "larger", "zoom", "font", "read"]);
+    action("smaller", "Make text smaller", "⌘−", ["text size", "smaller text", "zoom", "font"]);
+  }
+  if (input.can.ask) action("how", "See how Ozzie works", `What Ozzie can do, answered on ${thisDevice()}`, ["help", "what can you do", "how", "explain", "see how this works"]);
   if (input.can.checkSetup) action("check-setup", "Check my setup", null, ["setup", "troubleshoot", "problem", "not working"]);
   return items;
 }

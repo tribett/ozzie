@@ -4,6 +4,7 @@
 // chooses; the app's one polite status line says how many were found; typing keeps and sends nothing; and the last row,
 // "Ask Ozzie: …", hands over exactly what was typed only when the person picks it, never on its own when nothing is found.
 // Fixed fictional data only.
+import { readFileSync } from "node:fs";
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const events = vi.hoisted(() => ({ handlers: new Map<string, () => void>() }));
@@ -12,7 +13,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async (name: string, han
 import { installFakeDom } from "./fake-dom.js";
 import { invoke } from "@tauri-apps/api/core";
 import { Announcer } from "../src/announce.js";
-import { ANNOUNCE_AFTER_MS, FIND, FIND_EVENT, FindBox, FindRow, GROUP_ROWS, isFindKey, useFindOpener, useFoundFocus, type AskRow, type FoundFocus } from "../src/find-box.js";
+import { ANNOUNCE_AFTER_MS, FIND, FIND_EVENT, FindBox, FindRow, GROUP_ROWS, isFindKey, useFindOpener, useFoundFocus, usePageLanding, titleMove, type AskRow, type FoundFocus } from "../src/find-box.js";
 import { useModal } from "../src/modal.js";
 import { PEOPLE_ORDER, rulesHeadings, type FindInput, type FindTarget } from "../src/find-items.js";
 import { systemWords } from "../src/church-system.js";
@@ -310,6 +311,111 @@ describe("after Find went to a page", () => {
     const kids = await at({ id: "kids-rules-title" });
     expect(kids.textContent).toBe("Kids teams");
     await act(async () => { root.unmount(); });
+  });
+});
+
+describe("a phone's page changing under a screen reader (issue 132)", () => {
+  let landing: ReturnType<typeof usePageLanding>;
+  function Phone({ page, on = true, tick = 0, example = false }: { page: string; on?: boolean; tick?: number; example?: boolean }) {
+    const pane = React.useRef<HTMLElement>(null);
+    landing = usePageLanding(pane, `${page}${example ? " example" : ""}`, on);
+    return React.createElement("div", { "data-tick": tick },
+      React.createElement("main", { ref: pane },
+        React.createElement("div", { hidden: true }, React.createElement("h1", null, "Kept, hidden")),
+        React.createElement("h1", null, page),
+        page === "More" && React.createElement("a", { id: "more-row-rules" }, "Church rules")),
+      React.createElement("a", { id: "tab" }, "Tab"));
+  }
+  it("goes to the page's title, or back on More to the row it left by; never when something has the keyboard, a tab was pressed, or on a Mac", async () => {
+    const { act } = await import("react");
+    const { createRoot } = await import("react-dom/client");
+    const root = createRoot(dom.root as unknown as Element);
+    const doc = document as unknown as { activeElement: unknown };
+    // What was pressed went with its page: the keyboard is on nothing.
+    const nothing = () => { doc.activeElement = { tagName: "BODY" }; };
+    const at = async (props: { page: string; on?: boolean; tick?: number; example?: boolean }) => { await act(async () => { root.render(React.createElement(Phone, props)); }); };
+    const has = () => (doc.activeElement as { tagName: string; textContent?: string }).textContent ?? "nothing";
+    nothing();
+    await at({ page: "More" });
+    expect(has(), "as Ozzie opens, nothing moves").toBe("nothing");
+    await at({ page: "How your church wants its services checked" });
+    expect(has()).toBe("How your church wants its services checked");
+    expect((dom.focused() as unknown as El).getAttribute("tabindex")).toBe("-1");
+    nothing();
+    landing.backTo("more-row-rules");
+    await at({ page: "More" });
+    expect(has()).toBe("Church rules");
+    // The row keeps its place in the tab order.
+    expect((dom.focused() as unknown as El).getAttribute("tabindex")).toBeNull();
+    // Under the tabs, it is brought into sight, as a title is (review round 7, M1).
+    await at({ page: "Settings" });
+    const proto = Object.getPrototypeOf(dom.focused()) as { getBoundingClientRect: () => unknown }, flat = proto.getBoundingClientRect;
+    const moved: number[] = [];
+    Object.assign(globalThis.window, { innerHeight: 372 });
+    Object.assign(document, { scrollingElement: { scrollBy: ({ top }: { top: number }) => { moved.push(top); } } });
+    proto.getBoundingClientRect = () => ({ top: 390, bottom: 458, left: 0, right: 0, width: 0, height: 68, x: 0, y: 390 });
+    nothing();
+    landing.backTo("more-row-rules");
+    await at({ page: "More" });
+    proto.getBoundingClientRect = flat;
+    Object.assign(document, { scrollingElement: undefined });
+    expect(has()).toBe("Church rules");
+    expect(moved).toEqual([94]);
+    // A row no longer there: the title.
+    nothing();
+    await at({ page: "Today" });
+    nothing();
+    landing.backTo("more-row-gone");
+    await at({ page: "More" });
+    expect(has()).toBe("More");
+    // A tab keeps its place, on an iPhone too, where a tapped tab has no keyboard.
+    nothing();
+    landing.stay();
+    await at({ page: "Today" });
+    expect(has()).toBe("nothing");
+    await at({ page: "Today", tick: 1 });
+    await at({ page: "Services", tick: 1 });
+    expect(has()).toBe("Services");
+    // The title has it already, and something came in over it: it is brought into sight again (review round 10, M1).
+    await at({ page: "Settings" });
+    nothing();
+    await at({ page: "Services" });
+    expect(has()).toBe("Services");
+    Object.assign(document, { scrollingElement: { scrollBy: ({ top }: { top: number }) => { moved.push(top); } } });
+    proto.getBoundingClientRect = () => ({ top: 440, bottom: 512, left: 0, right: 0, width: 0, height: 72, x: 0, y: 440 });
+    await at({ page: "Services", example: true });
+    proto.getBoundingClientRect = flat;
+    Object.assign(document, { scrollingElement: undefined });
+    expect(moved).toEqual([94, 148]);
+    expect(has()).toBe("Services");
+    await at({ page: "Services" });
+    // Something has the keyboard: it keeps it.
+    (els().find(n => n.getAttribute?.("id") === "tab") as unknown as { focus(): void }).focus();
+    await at({ page: "Today" });
+    expect(has()).toBe("Tab");
+    // A Mac, or setup on screen: never.
+    nothing();
+    await at({ page: "More", on: false });
+    expect(has()).toBe("nothing");
+    await act(async () => { root.unmount(); });
+  });
+  it("moves a page only as far as its whole title needs, between the bar and the tabs", () => {
+    // In sight already: nothing moves. At 200% on the example church (320 by 719, as measured): all of it, just.
+    expect(titleMove({ top: 150, bottom: 190 }, 99, 591)).toBe(0);
+    expect(titleMove({ top: 715, bottom: 931 }, 99, 591)).toBe(348);
+    // Scrolled past, above the bar: down to it.
+    expect(titleMove({ top: -268, bottom: -228 }, 56, 591)).toBe(-332);
+    // On its side, 924 by 412: the title is as tall as the room, and its first line stays under the bar's edge.
+    expect(titleMove({ top: 333, bottom: 640 }, 56, 316)).toBe(269);
+  });
+  it("is App's: every tab stays, and ‹ More and Back go to the row", () => {
+    const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
+    // Only a tab that changes the page: one pressed on its own page changes nothing, and React may draw nothing after it.
+    expect(app).toContain("const onTab = (tab: PhoneTab) => { if (tab !== page || over) landing.stay(); ");
+    expect(app).toContain('const backToMore = () => { landing.backTo(moreRowId(shownPage.current)); popTo("more"); };');
+    expect(app).toContain("{ label: MORE, onPress: backToMore }");
+    expect(app).toContain('=== "more") { backToMore(); return; }');
+    expect(app).toContain("phone && !showSetup, askCovers || findShown);");
   });
 });
 

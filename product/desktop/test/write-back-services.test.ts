@@ -59,19 +59,24 @@ const buttonIn = (cls: string, label: string) => {
   const box = part(cls);
   return box ? all(box).find(n => n.tagName === "BUTTON" && n.textContent === label) ?? null : null;
 };
+function buttonName(cls: string, label: string) {
+  const ids = buttonIn(cls, label)!.getAttribute("aria-labelledby");
+  return ids?.split(" ").map(id => all(part(cls)!).find(n => n.getAttribute?.("id") === id)!.textContent).join(" ") ?? label;
+}
 const flush = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
 
 /** The control the two parts last drew with. */
 const shown: { c: ReturnType<typeof useChanges> | null } = { c: null };
 /** Two services' parts of the Services page, as App draws them: each with its own plan, name and day. */
-function TwoServices({ afterWrite, checked }: { afterWrite: (plan: string) => Promise<boolean>; checked: Record<string, string> }) {
+function TwoServices({ afterWrite, checked, names = [FIRST.service, SECOND.service] }: { names?: (string | null)[]; afterWrite: (plan: string) => Promise<boolean>; checked: Record<string, string> }) {
   const c = useChanges({ organization: "1001", connected: true, kidsTeamIds: [], afterWrite, checked });
   shown.c = c;
-  const slot = (plan: string, service: string, main: boolean) => c.on ? sundayChanges({ control: c, zone: "America/New_York", openPc: async () => true, people: true,
-    plan, service, resultsHere: p => p === plan || (main && ![FIRST.plan, SECOND.plan].includes(p)) }) : null;
+  const watched = [{ id: "1500", name: names[0]! }, { id: "1700001", name: names[1]! }];
+  const slot = (plan: string, { id, name }: typeof watched[number]) => c.on ? sundayChanges({ control: c, zone: "America/New_York", openPc: async () => true, people: true,
+    plan, serviceTypeId: id, service: name, watched, resultsHere: p => p === plan }) : null;
   return React.createElement(React.Fragment, null,
-    React.createElement("div", { className: "part-first" }, React.createElement(SundayPage, { ...pageProps, brief, changes: slot(FIRST.plan, FIRST.service, true) })),
-    React.createElement("div", { className: "part-second" }, React.createElement(SundayPage, { ...pageProps, brief: secondBrief, changes: slot(SECOND.plan, SECOND.service, false) })));
+    React.createElement("div", { className: "part-first" }, React.createElement(SundayPage, { ...pageProps, brief, changes: slot(FIRST.plan, watched[0]!) })),
+    React.createElement("div", { className: "part-second" }, React.createElement(SundayPage, { ...pageProps, brief: secondBrief, changes: slot(SECOND.plan, watched[1]!) })));
 }
 
 describe("several services watched: the change works on any watched Planning Center service, on its own plan", () => {
@@ -95,6 +100,9 @@ describe("several services watched: the change works on any watched Planning Cen
     const add = addButton("Riley", "Greeter");
     expect(buttonIn("part-first", add)).not.toBeNull();
     expect(buttonIn("part-second", add)).not.toBeNull();
+
+    expect.soft(buttonName("part-first", add)).toBe(`${add} Thornbury, Sunday Morning`);
+    expect.soft(buttonName("part-second", add)).toBe(`${add} Thornbury, Youth Night`);
 
     // The second service: its own plan goes to native code, and the confirmation names it and its Wednesday.
     await act(async () => { dom.press(buttonIn("part-second", add) as never); });
@@ -136,7 +144,8 @@ describe("several services watched: the change works on any watched Planning Cen
     dom.root.removeChild(box);
   });
 
-  it("each service waits for its own new check: a change on one never ends another's wait or its 'didn't come' (review L4)", async () => {
+  it.each([[FIRST.service, FIRST.service], [null, null], [null, SECOND.service], [FIRST.service, SECOND.service]])(
+    "services %s and %s keep their own results and wait for their own checks", async (...names) => {
     native.answer = (command, args) => Promise.resolve().then(() => command === "changes_status" ? { organization: "1001", on: true }
       : command === "change_prepare" ? proposalFor(args!.plan as string)
         : command === "change_confirm" ? { result: "made", record: recordFor(args!.change === "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" ? SECOND.plan : FIRST.plan) }
@@ -148,26 +157,43 @@ describe("several services watched: the change works on any watched Planning Cen
     const box = dom.root.appendChild((document as unknown as { createElement(t: string): typeof dom.root }).createElement("div"));
     const root = createRoot(box as unknown as Element);
     const checked = { [FIRST.plan]: "check-1", [SECOND.plan]: "check-1" };
-    await act(async () => { root.render(React.createElement(TwoServices, { afterWrite, checked })); });
+    await act(async () => { root.render(React.createElement(TwoServices, { names, afterWrite, checked })); });
     await act(flush);
+    const ambiguous = !names[0] || names[0] === names[1];
     const add = addButton("Riley", "Greeter");
+    if (names[0] === names[1]) {
+      const labels = ["part-first", "part-second"].map(part => buttonName(part, add));
+      expect.soft(new Set(labels).size).toBe(2);
+      expect.soft(labels.join(" ")).not.toContain("Planning Center service");
+    }
     await act(async () => { dom.press(buttonIn("part-first", add) as never); });
     await act(flush);
+    if (ambiguous) expect(part("part-first")?.textContent).toContain("Planning Center service 1500");
     await act(async () => { dom.press(buttonIn("part-first", yesAdd("Riley", false)) as never); });
     await act(flush);
     expect(dom.seen(part("part-first") as never)).toContain(RECHECK_FAILED);
+    expect(buttonIn("part-first", takeOff("Riley"))).not.toBeNull();
     // A change on the second service: its own wait starts; the first service's "didn't come" stays, with no Add.
     await act(async () => { dom.press(buttonIn("part-second", add) as never); });
     await act(flush);
+    if (names[0] === names[1]) expect(part("part-second")?.textContent).toContain("Planning Center service 1700001");
     await act(async () => { dom.press(buttonIn("part-second", yesAdd("Riley", false)) as never); });
     await act(flush);
+    for (const [where, id] of [["part-first", "1500"], ["part-second", "1700001"]] as const) {
+      const suffix = ambiguous ? ` (Planning Center service ${id})` : "";
+      expect(buttonIn(where, takeOff("Riley") + suffix)).not.toBeNull();
+      const service = where === "part-first" ? FIRST.service : SECOND.service;
+      expect.soft(buttonName(where, takeOff("Riley") + suffix)).toBe(takeOff("Riley") + (suffix || " " + service));
+      if (!ambiguous) expect.soft(buttonName(where, "Open the plan in Planning Center")).toContain(service);
+      expect(part(where)?.textContent).toContain("Greeter" + suffix);
+    }
     expect(Object.keys(shown.c!.rechecks).sort()).toEqual([FIRST.plan, SECOND.plan].sort());
     expect(shown.c!.rechecks[FIRST.plan]!.failed).toBe(true);
     expect(dom.seen(part("part-first") as never)).toContain(RECHECK_FAILED);
     expect(buttonIn("part-first", add)).toBeNull();
     expect(dom.seen(part("part-second") as never)).toContain("Checking Planning Center again…");
     // The first service's new check comes: only its wait ends.
-    await act(async () => { root.render(React.createElement(TwoServices, { afterWrite, checked: { ...checked, [FIRST.plan]: "check-2" } })); });
+    await act(async () => { root.render(React.createElement(TwoServices, { names, afterWrite, checked: { ...checked, [FIRST.plan]: "check-2" } })); });
     await act(flush);
     expect(Object.keys(shown.c!.rechecks)).toEqual([SECOND.plan]);
     expect(buttonIn("part-first", add)).not.toBeNull();
@@ -203,7 +229,7 @@ describe("several services watched: the change works on any watched Planning Cen
     await act(async () => { root.unmount(); });
     dom.root.removeChild(box);
     const app = source("product/desktop/src/App.tsx");
-    expect(app).toContain("changes={!offPc && (changesOn || (changes.history?.length ?? 0) > 0)");
+    expect(app).toContain("changes={showChanges && (changesOn || (changes.history?.length ?? 0) > 0)");
   });
 
   it("Church rules see every watched service's teams, so a kids team of any service can be marked (review M1); a result whose plan has no live part shows above the parts (review L5) (App.tsx)", () => {
@@ -216,8 +242,8 @@ describe("several services watched: the change works on any watched Planning Cen
 
   it("App gives each watched service's part its own slot: its plan, its name, its zone, and its own wait after a change (App.tsx)", () => {
     const app = source("product/desktop/src/App.tsx");
-    expect(app).toContain("? changeSlot(liveBrief.plan.id, liveBrief.time_zone, mainName) : null;");
-    expect(app).toContain("changes={p && alsoLive(p) ? changeSlot(p.capture.plan_id, p.brief.time_zone, s.name) : null} />");
+    expect(app).toContain("? changeSlot(liveBrief, liveBrief.plan.id, settings.serviceTypeId, mainName) : null;");
+    expect(app).toContain("changes={p && alsoLive(p) ? changeSlot(p.brief, p.capture.plan_id, s.serviceTypeId, s.name) : null} />");
     expect(app).toContain("const alsoLive = (p: (typeof alsoParts)[number] | undefined) => Boolean(p && p.capture.kind === \"live\" && p.brief.mode === \"live\");");
     // After a write the fresh round is checked for that plan's own new check (another service's arrives during the round).
     expect(app).toContain("if (!alsoNow.current.also.some(x => x.planId === plan)) return check();");
@@ -233,7 +259,7 @@ describe("B1 Church, Breeze and Genesis: no switch, no button, no change line, a
       history: [], loadHistory: () => undefined, writes: 0 };
     return text(renderToStaticMarkup(React.createElement(SystemWordsContext.Provider, { value: systemWords(system) }, React.createElement(SundayPage, {
       ...pageProps, brief: built.brief, names, openInPlanningCenter: null,
-      changes: withSlot ? sundayChanges({ control: c, zone: "America/Chicago", openPc: null, people: true, plan: "PLA0000nov22", service: null }) : null,
+      changes: withSlot ? sundayChanges({ control: c, zone: "America/Chicago", openPc: null, people: true, plan: "PLA0000nov22", serviceTypeId: "", service: null }) : null,
     }))));
   };
 
@@ -252,7 +278,8 @@ describe("B1 Church, Breeze and Genesis: no switch, no button, no change line, a
   it("App hands nothing about changes to a church off Planning Center: no church for the hook, no switch, no page slot (App.tsx)", () => {
     const app = source("product/desktop/src/App.tsx");
     expect(app).toContain("const changes = useChanges({ organization: offPc ? \"\" : org, connected: connected && !offPc,");
-    expect(app).toContain("const changesOn = !offPc && changes.on;");
+    expect(app).toContain("const showChanges = !offPc && !fictional;");
+    expect(app).toContain("const changesOn = showChanges && changes.on;");
     expect(app).toContain("const mainLive = Boolean(liveBrief && capture?.kind === \"live\" && capture.organization === org && !offPc);");
     expect(app).toContain("changes={connected && !offPc ? { section: <ChangesSwitch");
     // The page's own guard: never for another system's brief, whatever App passes (sunday-page.tsx).

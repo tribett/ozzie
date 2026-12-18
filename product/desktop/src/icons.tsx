@@ -24,6 +24,11 @@ const paths: ReadonlyMap<string, string> = new Map(Object.entries({
   lock: "M6 11h12v10H6zM8 11V7a4 4 0 0 1 8 0v4",
   spinner: "M12 3a9 9 0 1 0 9 9",
   chev: "m9 6 6 6-6 6",
+  // Three dots, for a phone's More tab (phone-shell.tsx).
+  more: "M5.5 12h.01M12 12h.01M18.5 12h.01",
+  // A phone's Today and Visitor cards tabs (phone-shell.tsx), as the phone-native design draws them.
+  today: "M5 6h14v14H5zM5 10.5h14M9 3.5v4M15 3.5v4M9 14.5h.01",
+  cards: "M8 8.5h12v11H8zM5 5.5h11.5M5 5.5V16M11 12.5h6M11 15.5h4",
 }));
 export function Icon({ name, small, spin }: { name: string; small?: boolean; spin?: boolean }) {
   return <svg className={`ic${small ? " ic-sm" : ""}${spin ? " spin" : ""}`} viewBox="0 0 24 24" aria-hidden="true"><path d={paths.get(name) ?? paths.get("dot")} /></svg>;

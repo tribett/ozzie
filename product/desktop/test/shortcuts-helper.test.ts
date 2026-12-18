@@ -15,6 +15,7 @@ import { HarnessTools } from "../../../core/src/harness/tools.js";
 import { MAX_SHARED_BYTES, sharedCheckText, sharedEnvelopes } from "../../../core/mcp/snapshot.js";
 import { NO_CHECK, OFF, SHORTCUTS_FILE, SHORTCUTS_ON_FILE, shortcutsAnswer, shortcutsEnvelopes, UNKNOWN_QUESTION } from "../../../core/mcp/shortcuts.js";
 import { FRESH, harnessData } from "../../../core/test/harness/fixtures.js";
+import { checkedToday } from "./checked-today.js";
 
 /** What the helper is built from (build.rs): the answering it shares with Ozzie's Siri actions, and its own entry point. */
 const SOURCES = ["shortcuts-answer.swift", "shortcuts.swift"].map(f => new URL(`../src-tauri/helpers/${f}`, import.meta.url));
@@ -60,7 +61,7 @@ function run(h: string, args: string[] = ["sunday"]): string {
   expect(out.endsWith("\n")).toBe(true);
   return out.slice(0, -1);
 }
-/** The fictional Sunday's overview as native writes it, or (`current`) checked five minutes ago for a Sunday a week away, as the helper meets it on the real clock. */
+/** The fictional Sunday's overview as native writes it, or (`current`) checked five minutes ago (never before today, issue 79) for a Sunday a week away, as the helper meets it on the real clock. */
 async function liveCopy(current = true): Promise<string> {
   const data = harnessData({ mode: "live", now: FRESH });
   const envelopes = shortcutsEnvelopes(await sharedEnvelopes(new HarnessTools(data, new HarnessSession(), { now: () => FRESH })));
@@ -68,7 +69,7 @@ async function liveCopy(current = true): Promise<string> {
     const week = new Date(Date.now() + 7 * 86_400_000);
     const day = (n: number) => String(n).padStart(2, "0");
     for (const e of envelopes) {
-      e.check_time = new Date(Date.now() - 5 * 60_000).toISOString().replace(/\.\d{3}Z$/u, "Z");
+      e.check_time = checkedToday().toISOString().replace(/\.\d{3}Z$/u, "Z");
       (e.payload as Record<string, unknown>)["sunday"] = `${week.getFullYear()}-${day(week.getMonth() + 1)}-${day(week.getDate())}`;
     }
   }

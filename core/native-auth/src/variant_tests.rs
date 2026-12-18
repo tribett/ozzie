@@ -92,3 +92,49 @@ fn every_keychain_service_in_this_crate_goes_through_the_macro() {
     }
     assert!(bare.is_empty(), "bare Keychain names: {bare:#?}");
 }
+
+#[test]
+fn every_keychain_service_of_ozzies_is_on_the_list_a_new_iphone_install_removes() {
+    // The list is all that a new install on an iPhone removes (device_store.rs), so a service missing from it would
+    // outlive deleting the app, and a name not Ozzie's must never be on it.
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut named = std::collections::BTreeSet::new();
+    for dir in [manifest.join("src"), manifest.join("../church-systems/src")] {
+        let mut stack = vec![dir];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                // Code only: a test file spells the macro in its own checks.
+                let name = path.file_name().unwrap().to_string_lossy();
+                if !name.ends_with(".rs") || name.ends_with("_tests.rs") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                for (at, _) in text.match_indices("keychain_service!(\"") {
+                    let rest = &text[at + "keychain_service!(\"".len()..];
+                    named.insert(rest[..rest.find('"').unwrap()].to_owned());
+                }
+            }
+        }
+    }
+    // The Android Keystore key's alias goes through the macro too, but it is no Keychain service.
+    named.remove("church.ozzie.secure-store.v1");
+    let as_built = |real: &str| {
+        if IS_TEST_COPY {
+            format!("{TEST_COPY_KEYCHAIN_PREFIX}{real}")
+        } else {
+            real.to_owned()
+        }
+    };
+    let listed: std::collections::BTreeSet<String> = KEYCHAIN_SERVICES.iter().map(|s| (*s).to_owned()).collect();
+    assert_eq!(listed.len(), KEYCHAIN_SERVICES.len(), "a service listed twice");
+    let expected: std::collections::BTreeSet<String> = named.iter().map(|real| as_built(real)).collect();
+    assert_eq!(listed, expected);
+    assert!(KEYCHAIN_SERVICES
+        .iter()
+        .all(|s| s.trim_start_matches(TEST_COPY_KEYCHAIN_PREFIX).starts_with("church.ozzie.")));
+}

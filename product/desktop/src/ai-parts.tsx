@@ -10,6 +10,7 @@ import { buildRewordRequest, templateDraft } from "../../../core/src/draft-reque
 import { buildSundayBrief } from "../../../core/src/sunday-brief.js";
 import { exampleSundayOnly } from "../../../core/src/example.js";
 import { exampleNow } from "./example-now.js";
+import { useBackCloses } from "./back-button.js";
 import "./ai-screens.css";
 
 /** What every AI screen needs from where it is shown. `focus`: move focus to each screen's title (not on a page load). */
@@ -46,6 +47,7 @@ export function Sheet({ title, onClose, children }: { title: string; onClose: ()
   const heading = useRef<HTMLHeadingElement>(null);
   const sheet = useRef<HTMLDivElement>(null);
   useModal(sheet, heading);
+  useBackCloses(true, onClose);
   return <div className="ai-sheet-back">
     <div className="ai-sheet" role="dialog" aria-modal="true" aria-labelledby={id} ref={sheet}
       onKeyDown={e => { if (e.key === "Escape") { e.stopPropagation(); onClose(); } }}>

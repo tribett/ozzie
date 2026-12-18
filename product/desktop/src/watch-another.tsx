@@ -65,7 +65,7 @@ export function WatchedServices({ mainName, mainTypeId, also, connected, zone, p
     <ul className="list">
       <li><Icon name="check" small /><span>{named(mainName)}{" "}<span className="small">(the first one Ozzie watches)</span></span></li>
       {also.map(s => <li key={s.serviceTypeId}><Icon name="check" small />
-        <span>{named(s.name)}{planDay(s, s.zone ?? zone) ? <span className="small"> · next: {planDay(s, s.zone ?? zone)}</span> : null}</span>
+        <span>{named(s.name)}{planDay(s, s.zone ?? zone) ? <span className="small">{` · next: ${planDay(s, s.zone ?? zone)}`}</span> : null}</span>
         {confirm !== s.serviceTypeId && <button type="button" className="btn btn-quiet btn-sm" onClick={() => { setConfirm(s.serviceTypeId); setProblem(null); }}>{STOP_WATCHING}</button>}
         {confirm === s.serviceTypeId && <span className="decide" role="group" aria-label={`${STOP_WATCHING} ${named(s.name)}`}>
           <span className="find-body">{stopQuestion(named(s.name))}</span>
@@ -83,7 +83,7 @@ export function WatchedServices({ mainName, mainTypeId, also, connected, zone, p
       {!choices && !problem && <p className="small" role="status"><Icon name="spinner" small spin />Looking for your church's services…</p>}
       {choices && choices.length === 0 && <p className="small" role="status">Every other service in Planning Center is already watched, or Planning Center lists no other service.</p>}
       {choices && choices.length > 0 && <ul className="list">{choices.map(c => <li key={c.serviceTypeId}><Icon name="dot" small />
-        <span>{named(c.name)}{c.plan ? <span className="small"> · next: {planDay(c.plan, zone)}</span> : <span className="small"> · no upcoming plan yet</span>}</span>
+        <span>{named(c.name)}{c.plan ? <span className="small">{` · next: ${planDay(c.plan, zone)}`}</span> : <span className="small"> · no upcoming plan yet</span>}</span>
         <button type="button" className="btn btn-secondary btn-sm" disabled={!c.plan} onClick={() => { onAdd(c); setChoosing(false); }}>Watch {named(c.name)}</button>
       </li>)}</ul>}
       <div className="find-next"><button type="button" className="btn btn-quiet btn-sm" onClick={() => setChoosing(false)}>Not now</button></div>

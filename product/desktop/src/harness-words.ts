@@ -4,7 +4,7 @@
 // (AGENTS.md): no "skill", "agent", "session", "log", "connector" or "harness" on any user surface.
 import type { FailureCode, Skill, TaskEvent, ToolEnvelope, ToolName } from "../../../core/src/harness/contract.js";
 import { NATIVE_TOOL_ALLOWLIST } from "../../../core/src/harness/contract.js";
-import { TEMPLATE_IDS, TEMPLATES, type RunTrigger, type TemplateId } from "../../../core/src/harness/responsibilities.js";
+import { TEMPLATES, type RunTrigger, type TemplateId } from "../../../core/src/harness/responsibilities.js";
 import type { SundayBrief } from "../../../core/src/sunday-brief.js";
 import { SYSTEMS } from "../../../core/src/church-systems/types.js";
 import { dayPage, REFUSALS } from "../../../core/src/ask.js";
@@ -15,6 +15,9 @@ import { dayName, pageRef } from "./day-phrases.js";
 import { watchesSeveral } from "./services-merge.js";
 import { templateTitle } from "./responsibility-words.js";
 import { dailyLimitEnds, monthLimitText } from "./model.js";
+import { onThisDevice, staysOnPhone } from "./phone-words.js";
+import { type CheckFound, type TaskEnd, type TaskStart } from "./ledger-words.js";
+export { CHECK_FOUND, isTaskStart, TASK_ENDS, type CheckFound, type CheckTrigger, type TaskEnd, type TaskStart } from "./ledger-words.js";
 
 // The watched service may meet on any day (onboarding spec §5, decision 18), and more than one may be watched (owner
 // decision 2026-11-19). Fixed sentences here that are shared by several screens, or that describe work recorded earlier
@@ -148,7 +151,8 @@ export const systemCheckReasons = (name: string): Readonly<Partial<Record<Failur
 /** `source`: the system a check read, when it isn't Planning Center. */
 const reasonFor = (kind: TaskRow["kind"], code: string | null | undefined, source?: string) => {
   const own = kind === "check" && source ? systemCheckReasons(source) : CHECK_FAILURE_REASONS;
-  return kind === "check" && code && Object.hasOwn(own, code) ? own[code as FailureCode]! : reason(code);
+  // On a phone its credential storage is the phone's ("this phone's credential storage was locked").
+  return kind === "check" && code && Object.hasOwn(own, code) ? onThisDevice(own[code as FailureCode]!) : reason(code);
 };
 
 /** When Ozzie can't tell, what it can do instead (owner decision "Useful help when work cannot be completed"). */
@@ -308,7 +312,7 @@ const stepStatus = (e: Pick<ToolEnvelope, "completeness"> & Partial<Pick<ToolEnv
 /** The steps of an answer written on this Mac: each read-only tool it read, and the background checks it kept here. */
 export function localSteps(evidence: readonly ToolEnvelope[], keptHere: boolean): string[] {
   return [...evidence.map(e => `${TOOL_PHRASES[e.tool as ToolName] ?? "Looked at the last check"} — ${stepStatus(e, e.completeness) ?? "didn't finish"}`),
-    ...(keptHere ? [KEPT_STEP] : [])];
+    ...(keptHere ? [staysOnPhone(onThisDevice(KEPT_STEP), "them")] : [])];
 }
 
 /**
@@ -493,32 +497,6 @@ export function evidenceGaps(evidence: readonly (Pick<ToolEnvelope, "source" | "
 
 // ---- What happened ------------------------------------------------------------------------------------
 
-/** How a check of the service started, or that a question was answered on this Mac without the AI, kept on this Mac by task id. */
-export type CheckTrigger = "automatic" | "manual" | "on-this-mac";
-/**
- * How any task started, kept on this Mac by task id beside the ledger (which has no field for it): a Sunday check's
- * trigger, a question answered on this Mac, a job's run (`job:<template>:<trigger>`), or "Ask Ozzie to look at who could
- * help" from a Sunday card. Closed, name-free words only.
- */
-export type TaskStart = CheckTrigger | `job:${TemplateId}:${RunTrigger}` | "who-could-help";
-/** How a verified answer ended, kept the same way: which closed answer form it took. Never its facts or words. */
-export type TaskEnd = "facts" | "not-covered" | "nothing-needs-a-decision" | "draft";
-export const TASK_ENDS: readonly TaskEnd[] = ["facts", "not-covered", "nothing-needs-a-decision", "draft"];
-/**
- * What a finished check of the service found, kept on this Mac by task id (proactive.ts `afterCapture`). "nothing-new":
- * every read completed, the check right before it was of the same service, nothing changed (not even what the person's
- * Church rules keep out of notices) and it showed exactly what that one did; "changes": something changed. Absent means
- * not known (a first look at a service, a saved copy, a check kept before this was), and then nothing is folded.
- */
-export type CheckFound = "changes" | "nothing-new";
-export const CHECK_FOUND: readonly CheckFound[] = ["changes", "nothing-new"];
-const RUN_TRIGGERS: readonly RunTrigger[] = ["start", "scheduled", "catch-up", "retry", "change", "manual"];
-/** Whether text is a TaskStart (what the local store accepts back). */
-export function isTaskStart(value: unknown): value is TaskStart {
-  if (value === "automatic" || value === "manual" || value === "on-this-mac" || value === "who-could-help") return true;
-  const m = typeof value === "string" ? /^job:([a-z-]+):([a-z-]+)$/u.exec(value) : null;
-  return Boolean(m && (TEMPLATE_IDS as readonly string[]).includes(m[1]!) && (RUN_TRIGGERS as readonly string[]).includes(m[2]!));
-}
 const clockText = (iso: string, now: Date) => {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "an unknown time";
@@ -544,14 +522,16 @@ export function taskLine(row: TaskRow, options: { procedures?: ReadonlyMap<strin
   if (row.kind === "check") {
     // Said without the day: an older check may have been of another week's service.
     const of = options.source ?? "Planning Center";
-    title = options.trigger === "manual" ? `${of} check you started` : options.trigger === "automatic" ? `${of} check, on its own` : `${of} check`;
+    // "while-closed": wording proposed by the session (slice 3), for the owner's yes with slice 6's words.
+    title = options.trigger === "manual" ? `${of} check you started` : options.trigger === "automatic" ? `${of} check, on its own`
+      : options.trigger === "while-closed" ? `${of} check while Ozzie was closed` : `${of} check`;
     outcome = row.state === "verified" ? (tools.some(e => !e.detail.endsWith(" complete") && e.detail !== "complete") ? "part of it couldn't be read" : null) : null;
   } else {
     // A job's run is named by the job; anything else by its procedure.
     const template = options.trigger?.startsWith("job:") ? options.trigger.split(":")[1] as TemplateId : undefined;
     const job = template && Object.hasOwn(TEMPLATES, template) ? templateTitle(template) : undefined;
     const procedure = row.kind === "skill" ? job ?? procedureTitle(options.procedures?.get(row.skill_id)?.title, d) ?? "A check Ozzie ran" : null;
-    title = row.kind === "ask" ? row.state === "verified" ? options.trigger === "on-this-mac" ? "Answered on this Mac" : "Answered a question" : "A question" : procedure!;
+    title = row.kind === "ask" ? row.state === "verified" ? options.trigger === "on-this-mac" ? onThisDevice("Answered on this Mac") : "Answered a question" : "A question" : procedure!;
     outcome = row.state === "verified" ? `checked · ${things(tools.length)}` : null;
   }
   if (row.state === "failed") outcome = `Couldn't finish: ${tooManyFacts(row) ? TOO_MANY_FACTS : notAccepted(row) ? NOT_ACCEPTED : reasonFor(row.kind, row.failure, options.source)}`;
@@ -576,7 +556,7 @@ export const jobStarted = (template: TemplateId, trigger: RunTrigger, at: string
 /** "Ozzie asked the AI twice." with what the AI does, or that no AI was used and why. */
 export function aiText(kind: TaskRow["kind"], start: TaskStart | undefined, asked: number, verified: boolean, unanswered = false, source = "Planning Center"): string {
   if (kind === "check") return `No AI was used: this was Ozzie's own check of ${source}.`;
-  if (start === "on-this-mac") return "No AI was used: Ozzie answered this on this Mac from its last check.";
+  if (start === "on-this-mac") return onThisDevice("No AI was used: Ozzie answered this on this Mac from its last check.");
   // A step reserved but never finished was sent for, with no answer back (review G).
   if (!asked) return unanswered ? "Ozzie got no answer from the AI." : "Ozzie didn't reach the AI.";
   return `Ozzie asked the AI ${timesText(asked)}.${verified ? " The AI answered with a list of facts, which Ozzie checked against what it had read before writing anything." : ""}`;
@@ -593,7 +573,9 @@ export function taskAccount(row: TaskRow, options: { start?: TaskStart | undefin
   let started: string;
   if (row.kind === "check") {
     const of = options.source ?? "Planning Center";
-    started = start === "manual" ? `You asked Ozzie to check ${of} at ${at}.` : start === "automatic" ? `Ozzie checked ${of} on its own at ${at}.` : `Ozzie checked ${of} at ${at}.`;
+    // "while-closed": wording proposed by the session (slice 3), for the owner's yes with slice 6's words.
+    started = start === "manual" ? `You asked Ozzie to check ${of} at ${at}.` : start === "automatic" ? `Ozzie checked ${of} on its own at ${at}.`
+      : start === "while-closed" ? `Ozzie checked ${of} while it was closed, at ${at}.` : `Ozzie checked ${of} at ${at}.`;
   } else if (row.kind === "ask") started = `You asked a question at ${at}.`;
   else if (job) started = jobStarted(job[1], job[2], at);
   else if (start === "who-could-help") started = `You asked Ozzie to look at who could help with a role, at ${at}.`;

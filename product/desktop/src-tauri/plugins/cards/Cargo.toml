@@ -1,0 +1,23 @@
+[package]
+# Ozzie's own phone plugin for Visitor cards (issue 76; docs/planning/mobile-cards.md, slices 1 to 5). Phones only: the
+# app depends on it only when built for Android or an iPhone (../../Cargo.toml), so the Mac is built without it. Its
+# Kotlin side is android/, its Swift side ios/; this crate only hands the app a way to call them.
+name = "tauri-plugin-ozzie-cards"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+rust-version = "1.99.1"
+# Tauri's plugin build requires `links` to be the package name; tauri-build then adds android/ to the app's Gradle
+# project (gen/android/tauri.settings.gradle, written at every build). For an iPhone it builds ios/ with SwiftPM and
+# links the product named as this package.
+links = "tauri-plugin-ozzie-cards"
+
+[dependencies]
+# Both already locked through the app; nothing new is downloaded.
+tauri = { version = "=2.12.4", default-features = false }
+serde = "1.0"
+
+[build-dependencies]
+# Already locked as tauri-plugin-opener's build dependency.
+tauri-plugin = { version = "=2.7.2", features = ["build"] }

@@ -327,3 +327,25 @@ export function createCalendars(deps: CalendarDeps = {}) {
 
 /** The calendars' state, for a page. */
 export const useCalendarState = (calendars: Calendars): CalendarState => useSyncExternalStore(calendars.subscribe, calendars.state, calendars.state);
+
+/**
+ * A calendar sentence as `phone` says it (issue 76, phone pass): "this Mac" is this phone, and on an iPhone or iPad
+ * ("iPhone" or "iPad", phone.ts `phoneKind`) this iPhone or this iPad, as phone-words.ts `onThisPhone` says it (review of
+ * 2026-12-04, M2; owner decision 2026-12-09, item 2). The calendar code stays
+ * apart from the rest of the app (core/test/calendar/stays-on-this-mac.test.ts), so App and Today say what device it is
+ * and the words are chosen here, as phone-words.ts `onThisDevice` chooses them elsewhere. A phone's own sentence (one
+ * with no Mac words) comes through here too, for its iPhone and iPad words.
+ */
+export const onThisCalendarDevice = (mac: string, phone: boolean | "iPhone" | "iPad"): string => !phone ? mac
+  : onThisCalendarPhone(CALENDAR_PROBLEMS_PHONE.get(mac) ?? mac.replace(/\bthis Mac\b/gu, "this phone").replace(/\bThis Mac\b/gu, "This phone"), phone);
+/** A phone sentence on an iPhone or iPad: "this iPhone", "your iPad" (phone-words.ts `onThisPhone`, spelled out here). */
+const onThisCalendarPhone = (text: string, phone: boolean | "iPhone" | "iPad"): string =>
+  typeof phone === "string" ? text.replace(/\b([Tt]his|[Yy]our|[Tt]he) phone\b/gu, `$1 ${phone}`) : text;
+/**
+ * The two problems that name the Mac's Keychain, as a phone says them: its own secure storage, with phone-words.ts
+ * PHONE_STORE_AGAIN's next step (spelled out here because the calendar code's imports stay closed). Each may close a longer line ("Couldn't read it at 9:00 AM. …").
+ */
+const CALENDAR_PROBLEMS_PHONE: ReadonlyMap<string, string> = new Map([
+  [LINK_PROBLEMS.locked, "This phone's secure storage couldn't be opened just now. Try again in a moment. If it keeps happening, restart your phone, then try again."],
+  [LINK_PROBLEMS.denied, "This phone's secure storage didn't let Ozzie use it just now. Try again in a moment. If it keeps happening, restart your phone, then try again."],
+]);

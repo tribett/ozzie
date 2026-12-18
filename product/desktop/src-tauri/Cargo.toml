@@ -1,10 +1,16 @@
 [package]
 name = "ozzie-desktop"
-version = "0.17.2"
+version = "0.18.0"
 edition = "2024"
 publish = false
 license = "Apache-2.0"
 rust-version = "1.99.1"
+
+# Ozzie on iPhone and Android (spike, issue 76; docs/planning/mobile-spike.md): Tauri's phone projects load the app as
+# this library (src/lib.rs). On the Mac it is empty, and Ozzie is the program src/main.rs as before.
+[lib]
+name = "ozzie_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "=2.7.4", features = [] }
@@ -23,12 +29,41 @@ ozzie-church-systems = { path = "../../../core/church-systems" }
 # Already locked through ozzie-native-auth: a church system's key text is wiped from memory once it is used.
 zeroize = "1.8"
 tauri-plugin-notification = "=2.8.0"
+# Already locked through tauri; the updater compares versions with it.
+semver = "1.0"
+
+# Not on iPhone or Android (spike, issue 76): both plugins are empty there, and a phone gets new versions from its store.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 # "Open Ozzie when I log in": off unless the person turns it on (a Launch Agent in ~/Library/LaunchAgents).
 tauri-plugin-autostart = "=2.7.0"
 # Signature-checked updates from the public GitHub release (updater.rs). rustls only; no system proxy.
 tauri-plugin-updater = { version = "=2.14.1", default-features = false, features = ["rustls-tls"] }
-# Already locked through tauri; the updater compares versions with it.
-semver = "1.0"
+
+# iPhone and Android (spike, issue 76): the same O_NOFOLLOW / O_NONBLOCK opens as on the Mac (below).
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+libc = "=0.2.191"
+# The sign-in page opens in the phone's browser (issue 76; phone.rs). Tauri's own plugin; phones only, so the Mac app is
+# built from exactly what it was. The way back (the verified ozzie.church link) is taken natively, not with Tauri's
+# deep-link plugin, which sends every link to the page.
+tauri-plugin-opener = "=2.7.3"
+# Already locked through ozzie-native-auth: an Android page sends a card photo as base64 text, and the photo goes to the
+# phone's plugin as base64 too (plugin calls carry JSON). phone_cards.rs.
+base64 = "0.22"
+# Visitor cards on a phone (issue 76; docs/planning/mobile-cards.md; phone_cards.rs): Ozzie's own plugin. On Android its
+# Kotlin side reads a card with ML Kit in an isolated process with no network; on an iPhone its Swift side reads it with
+# Apple Vision, as the Mac does. Phones only, so the Mac is built without it.
+tauri-plugin-ozzie-cards = { path = "plugins/cards" }
+
+# iPhone: Ozzie's folders left out of its backups (phone_backups.rs). Already locked (native-auth, tauri).
+[target.'cfg(target_os = "ios")'.dependencies]
+core-foundation-sys = "=0.8.7"
+
+# Android: MainActivity hands the sign-in return to Rust (phone.rs). Already locked through Tauri (tao, wry).
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "=0.21.1"
+# Android: Keeping watch's calls to Ozzie's Kotlin for checks while Ozzie is closed (closed_android.rs), from the
+# application Context Tauri's runtime hands it. Already locked through Tauri and ozzie-native-auth; no new download.
+ndk-context = "=0.1.1"
 
 [dev-dependencies]
 # The mock runtime, so the updater tests run the plugin's own checks without a window.
@@ -36,6 +71,8 @@ tauri = { version = "=2.12.4", features = ["tray-icon", "test"] }
 # Already locked through tauri's macros: church_sources_tests.rs reads church_sources.rs's imports and paths as Rust
 # reads them (review U, finding 4). Tests only; no new download.
 syn = { version = "=2.0.119", features = ["full", "visit"] }
+# Already locked: phone_cards.rs is compiled in tests too (it decodes the photo an Android page sends as base64 text).
+base64 = "0.22"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Already locked through tauri; used to keep App Nap from pausing scheduled checks, for the

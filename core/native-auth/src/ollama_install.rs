@@ -1227,6 +1227,20 @@ impl MacVerifier {
         min_version: MIN_VERSION,
     };
 }
+/// Off the Mac (a phone build, spike issue 76) there is no Ollama to install and nothing to check it with: every app
+/// is refused, so nothing is ever installed or shown.
+#[cfg(not(target_os = "macos"))]
+pub struct MacVerifier;
+#[cfg(not(target_os = "macos"))]
+impl MacVerifier {
+    pub const OLLAMA: Self = Self;
+}
+#[cfg(not(target_os = "macos"))]
+impl Verifier for MacVerifier {
+    fn verify(&self, _: &Path) -> Result<(), Rejected> {
+        Err(Rejected::NotSigned)
+    }
+}
 #[cfg(target_os = "macos")]
 impl Verifier for MacVerifier {
     fn verify(&self, app: &Path) -> Result<(), Rejected> {
@@ -1385,6 +1399,7 @@ pub enum Moved {
     Failed,
 }
 /// Moves `from` to `to` in one step, never replacing anything there (`renamex_np` with `RENAME_EXCL`).
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub fn move_new(from: &Path, to: &Path) -> Moved {
     use std::os::unix::ffi::OsStrExt;
     let (Ok(from), Ok(to)) = (
@@ -1403,6 +1418,11 @@ pub fn move_new(from: &Path, to: &Path) -> Moved {
         Some(libc::EACCES | libc::EPERM | libc::EROFS | libc::EXDEV) => Moved::NotAllowed,
         _ => Moved::Failed,
     }
+}
+/// Without `renamex_np` (Android; Ollama is never installed on a phone, spike issue 76): nothing is moved.
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+pub fn move_new(_from: &Path, _to: &Path) -> Moved {
+    Moved::Failed
 }
 /// The same folder: device and inode.
 fn identity(path: &Path) -> Option<(u64, u64)> {
@@ -1448,7 +1468,9 @@ fn remember(data: &Path, done: Done, replace_last: bool) {
 }
 /// When Ozzie last installed Ollama, while an Ollama is still in Applications; None otherwise.
 pub fn installed_by_ozzie(data: &Path, destination: &Path) -> Option<u64> {
-    if identity(&destination.join(APP_NAME)).is_none() {
+    // An iPhone or iPad has no Applications folder, and there Ozzie looks at no file outside its own container (its
+    // privacy manifest, gen/apple/ozzie-desktop_iOS/PrivacyInfo.xcprivacy).
+    if cfg!(target_os = "ios") || identity(&destination.join(APP_NAME)).is_none() {
         return None;
     }
     history(data).iter().rev().find(|d| d.end.installed()).map(|d| d.at_ms)

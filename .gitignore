@@ -3,6 +3,7 @@ node_modules/
 dist/
 /core/mcp/dist-share/
 /core/mcp/dist-shortcuts/
+/product/desktop/engine/dist-engine/
 target/
 .env
 .env.*
@@ -10,3 +11,7 @@ target/
 *.local
 # A Vercel token file, if ever pulled here by mistake.
 vercel-oidc-token.env
+# Android signing keys and properties must never be committed.
+*.jks
+*.keystore
+keystore.properties

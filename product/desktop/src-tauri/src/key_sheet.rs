@@ -22,6 +22,7 @@ pub fn own_key_providers() -> Vec<ProviderView> {
 
 /// Opens one of the fixed pages (a company's sign-in, billing, keys or settings page, or Ollama's download page)
 /// in the browser. `page` is a closed word (`own_key::help_page`); nothing from the page becomes an address.
+#[cfg(desktop)]
 #[tauri::command]
 pub async fn open_help_page(page: String) -> Result<(), &'static str> {
     let url = own_key::help_page(&page).ok_or("unknown-page")?;
@@ -32,6 +33,22 @@ pub async fn open_help_page(page: String) -> Result<(), &'static str> {
             .stderr(std::process::Stdio::null())
             .status();
         if opened.is_ok_and(|status| status.success()) {
+            Ok(())
+        } else {
+            Err("browser-unavailable")
+        }
+    })
+    .await
+    .map_err(|_| "browser-unavailable")?
+}
+/// On a phone (issue 76), which has no `/usr/bin/open`: the same fixed page for the same closed word, opened in the
+/// phone's browser by Tauri's opener plugin (phone.rs `open_in_browser`; its commands are granted to no page).
+#[cfg(mobile)]
+#[tauri::command]
+pub async fn open_help_page(app: tauri::AppHandle, page: String) -> Result<(), &'static str> {
+    let url = own_key::help_page(&page).ok_or("unknown-page")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        if crate::phone::open_in_browser(&app, url) {
             Ok(())
         } else {
             Err("browser-unavailable")
@@ -463,4 +480,30 @@ pub async fn remove_own_key(app: tauri::AppHandle) -> Result<own_key::KeyRemoval
     })
     .await
     .map_err(|_| ModelError::NotConfigured)?
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn on_a_phone_the_same_fixed_page_opens_in_the_phones_browser_and_the_mac_is_as_it_was() {
+        let source = include_str!("key_sheet.rs");
+        let source = &source[..source.find("#[cfg(test)]").unwrap()];
+        let mac = source
+            .find("#[cfg(desktop)]\n#[tauri::command]\npub async fn open_help_page(page: String)");
+        let phone = source.find("#[cfg(mobile)]\n#[tauri::command]\npub async fn open_help_page(app: tauri::AppHandle, page: String)");
+        assert!(mac.is_some() && phone.is_some());
+        let twin = &source[phone.unwrap()..];
+        let twin = &twin[..twin.find("\n}\n").unwrap()];
+        // Only an address from the closed list, and only through the phone's browser.
+        let checked = twin.find("own_key::help_page(&page)").unwrap();
+        let opened = twin
+            .find("crate::phone::open_in_browser(&app, url)")
+            .unwrap();
+        assert!(checked < opened);
+        // No process, no event, no address built from text. (Printing is refused in this whole file by core's
+        // own_key_tests, which is why those words aren't spelled here.)
+        for banned in ["Command::new", "emit(", "format!"] {
+            assert!(!twin.contains(banned), "{banned}");
+        }
+    }
 }

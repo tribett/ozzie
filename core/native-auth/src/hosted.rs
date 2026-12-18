@@ -211,6 +211,17 @@ impl TokenStore for model::KeychainKeys {
         }
     }
 }
+/// Off the Mac: the phone's own store (device_store.rs; issue 76); anywhere else `Unavailable`, and the device token is
+/// never kept.
+#[cfg(not(target_os = "macos"))]
+impl TokenStore for model::KeychainKeys {
+    fn put_token(&self, token: &str) -> Result<(), StoreError> {
+        crate::device_store::put(model::KEYCHAIN_SERVICE, MANAGED_TOKEN_ACCOUNT, token.as_bytes())
+    }
+    fn delete_token(&self) -> Result<(), StoreError> {
+        crate::device_store::delete(model::KEYCHAIN_SERVICE, MANAGED_TOKEN_ACCOUNT)
+    }
+}
 
 /// A hosted reply's refusal, from its status and the fixed `{"error":"<code>"}` vocabulary only:
 /// each code ozzie.church answers that the Mac can explain gets its own error, anything else is

@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { DecisionForm, DraftBox, LeaderNote, OperationsSection, SundayPage } from "../src/sunday-page.js";
 import { DayProvider, SUNDAY_WORDS } from "../src/day-words.js";
+import { markPhone } from "../src/phone.js";
 import { SystemWordsContext, systemWords } from "../src/church-system.js";
 import { wednesdayCapture, wednesdayWords, WEDNESDAY_TITLE } from "../../../core/test/fixtures/service-days/wednesday.js";
 import { twoTimes } from "../../../core/test/fixtures/service-days/two-times.js";
@@ -11,7 +12,7 @@ import { RulesPage } from "../src/rules-page.js";
 import { sundayReadyLine } from "../src/sunday-ready.js";
 import { buildSundayBrief, teamLeaders, type SundayBrief } from "../../../core/src/sunday-brief.js";
 import type { SundayCapture, SundayRules } from "../../../core/src/sunday-capture.js";
-import { FICTIONAL_ZONE, nov22Capture, nov22LaterCapture, PEOPLE, TEAMS } from "../../../core/src/fictional-sunday.js";
+import { FICTIONAL_ZONE, nov22Capture, nov22LaterCapture, PEOPLE, TEAMS, withFictionalBackgroundChecks } from "../../../core/src/fictional-sunday.js";
 import { inZone, onZone } from "./zone.js";
 import { fictionalOperations, withFictionalOperations } from "../../../core/src/fictional-operations.js";
 import { sundayOperations, type SundayOperations } from "../../../core/src/operations-capture.js";
@@ -254,6 +255,67 @@ describe("Sunday page", () => {
     const t = text(page(brief(), [], fictionalOperations()));
     expect(t).not.toContain("Room bookings and follow-ups weren't part of this check.");
     expect(t).toContain("Group events weren't part of this check.");
+  });
+});
+
+// Round 3 of the review, L: with a check read in part for what isn't a failure, a phone's Today said "Part of this Sunday
+// couldn't be checked" and its Services page didn't. A phone's lede now says what its Today says; the Mac's is as it was.
+// A repeating blockout stands from check to check, so a phone names it in place of the general words (owner decision
+// 2026-12-09; the general words for a gap that may clear: phone-gaps.test.ts).
+describe("a check read in part with nothing failed: a phone's lede says what its Today says; a Mac's is as it was", () => {
+  const NAMED = "Ozzie couldn't check 1 person's repeating blockouts.";
+  /** The person pending on Lyrics blocks out every week: their blockouts can't be checked for Sunday's time. */
+  const repeating = (c: SundayCapture): SundayCapture => ({ ...c, reads: c.reads.map(r => r.collection === "person_blockouts" && r.person_id === PEOPLE.lyricsPending
+    ? { ...r, body: { data: [{ type: "Blockout", id: "899", attributes: { starts_at: "2026-10-04T13:00:00Z", ends_at: "2026-10-04T17:00:00Z", repeat_frequency: "every_1_week" } }], meta: { count: 1, total_count: 1 } } }
+    : r) });
+  /** Every role filled: Planning Center reports no open positions. */
+  const filled = (c: SundayCapture): SundayCapture => ({ ...c, reads: c.reads.map(r => r.collection === "needed_positions" ? { ...r, body: { data: [], meta: { count: 0, total_count: 0 } } } : r) });
+  const unmarked = (b: SundayBrief): SundayBrief => { const c = { ...b }; delete c.partial; delete c.standing_gaps; return c; };
+  const lede = (html: string) => text(/<p class="lede">([\s\S]*?)<\/p>/u.exec(html)![1]!).trim();
+  const asPhone = <T,>(run: () => T): T => {
+    markPhone({ classList: { add: () => undefined } }, { userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X)", maxTouchPoints: 5 });
+    try { return run(); } finally { markPhone({ classList: { add: () => undefined } }, { userAgent: "Mozilla/5.0 (Macintosh)", maxTouchPoints: 0 }); }
+  };
+  const partOf = [brief(repeating(nov22Capture())), brief(repeating(filled(nov22Capture())))];
+
+  it("on a Mac, byte for byte the page it was: the same as for the check not marked read in part", () => {
+    for (const b of partOf) {
+      expect(b.partial).toBe(true);
+      expect(b.sources.failed).toEqual([]);
+      expect(b.findings.some(f => f.kind === "worth-a-look")).toBe(false);
+      expect(page(b)).toBe(page(unmarked(b)));
+      expect(lede(page(b))).not.toContain("couldn't be checked");
+    }
+    expect(lede(page(partOf[1]!))).toMatch(/^Nothing needs a decision and \d+ (?:is|are) worth a look\.$/u);
+  });
+  it("on a phone, first the answer, then what Ozzie couldn't check, and never that nothing needs a decision", () => {
+    const [decide, none] = asPhone(() => partOf.map(b => lede(page(b))));
+    const gap = NAMED.replace(/[.]/gu, "\\.");
+    expect(decide).toMatch(new RegExp(`^\\d+ things need a decision and \\d+ (?:is|are) worth a look\\. ${gap}$`, "u"));
+    expect(none).toMatch(new RegExp(`^Nothing in what was read needs a decision, and \\d+ (?:thing is|things are) worth a look\\. ${gap}$`, "u"));
+    const oneLook = { ...partOf[1]!, findings: partOf[1]!.findings.filter(f => f.tone === "look").slice(0, 1) };
+    expect(asPhone(() => lede(page(oneLook)))).toBe(`Nothing in what was read needs a decision, and 1 thing is worth a look. ${NAMED}`);
+    const noLook = { ...partOf[1]!, findings: [] };
+    expect(asPhone(() => lede(page(noLook)))).toBe(`Nothing in what was read needs a decision. ${NAMED}`);
+    // The same check read whole, on a phone: as on a Mac.
+    expect(asPhone(() => lede(page(unmarked(partOf[1]!))))).toBe(lede(page(unmarked(partOf[1]!))));
+  });
+});
+
+// Rounds 4 and 5 of the review, L: a brief marks a background-check read that didn't finish (`background_checks_unfinished`)
+// for a phone's skips alone (phone-skips.ts settle). No page says anything of it.
+describe("a check with a background-check read that didn't finish: the mark changes no page", () => {
+  it("on a Mac and on a phone, byte for byte the page without it", () => {
+    const kidsRules: SundayRules = { ...rules, kidsTeams: [{ team_id: TEAMS.nursery, min_confirmed: 2 }, { team_id: TEAMS.lyrics, min_confirmed: 1 }] };
+    const c = withFictionalBackgroundChecks(nov22Capture());
+    const cam = c.reads.find(r => r.collection === "people_background_checks" && r.people_person_id === PEOPLE.lyricsPending)!;
+    cam.outcome = "timeout"; delete cam.body;
+    const b = brief(c, kidsRules);
+    expect(b.background_checks_unfinished).toBe(true);
+    const unmarked = { ...b }; delete unmarked.background_checks_unfinished;
+    expect(page(b)).toBe(page(unmarked));
+    markPhone({ classList: { add: () => undefined } }, { userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X)", maxTouchPoints: 5 });
+    try { expect(page(b)).toBe(page(unmarked)); } finally { markPhone({ classList: { add: () => undefined } }, { userAgent: "Mozilla/5.0 (Macintosh)", maxTouchPoints: 0 }); }
   });
 });
 

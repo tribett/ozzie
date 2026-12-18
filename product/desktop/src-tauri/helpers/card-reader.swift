@@ -3,7 +3,7 @@
 //
 // Reads one PNG, JPEG or HEIC photo from stdin (of a HEIC with several pictures, its primary one only) and writes one JSON line per piece of recognized text to
 // stdout: {"t": text, "c": confidence, "x", "y", "w", "h": its box, 0 to 1 from the top left of the
-// upright photo}. Ozzie (src/local_tools.rs) puts the pieces back into lines. The photo and its
+// upright photo, "s": the line's slope, photo heights down per photo width across (none for a line with no width)}. Ozzie (src/local_tools.rs) puts the pieces back into lines. The photo and its
 // text live only in memory for this one run: this program writes nothing to disk, logs nothing
 // and sends nothing anywhere. Failures are exit codes only, never card content.
 //
@@ -100,6 +100,7 @@ struct Piece: Encodable {
     let t: String
     let c: Float
     let x: Double, y: Double, w: Double, h: Double
+    let s: Double?
 }
 var pieces: [Piece] = []
 var textBytes = 0
@@ -115,10 +116,16 @@ for observation in request.results ?? [] {
     if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
     textBytes += text.utf8.count
     guard text.utf8.count <= maxPieceBytes, textBytes <= maxTextBytes, pieces.count < maxPieces else { fail(.tooMuch) }
-    let box = observation.boundingBox
+    // A line cut off at the photo's edge comes back with its box reaching past it; the box is cut at the edge, as
+    // Android's reader does (Pieces.kt), and one with nothing inside the photo fails the reading: nothing is guessed.
+    let box = observation.boundingBox.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+    guard !box.isNull, box.width > 0, box.height > 0 else { fail(.failed) }
+    // The line's slope from its top corners, so a card photographed tilted is read straightened (issue 82).
+    let run = observation.topRight.x - observation.topLeft.x
+    let slope = run > 0 ? Double(observation.topLeft.y - observation.topRight.y) / Double(run) : nil
     // Vision measures from the bottom left; Ozzie reads top to bottom.
     pieces.append(Piece(t: text, c: best.confidence, x: Double(box.minX), y: Double(1 - box.maxY),
-                        w: Double(box.width), h: Double(box.height)))
+                        w: Double(box.width), h: Double(box.height), s: slope))
 }
 
 let encoder = JSONEncoder()

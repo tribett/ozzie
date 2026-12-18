@@ -47,6 +47,7 @@ class FakeNode {
     set.add(listener);
     this.#listeners.set(type, set);
   }
+  dispatchEvent(event: Event) { for (const listener of this.#listeners.get(event.type) ?? []) listener(event); }
   removeEventListener(type: string, listener: Listener) { this.#listeners.get(type)?.delete(listener); }
 }
 
@@ -55,6 +56,7 @@ class FakeElement extends FakeNode {
   readonly style: Record<string, unknown> = { setProperty() {}, removeProperty() {} };
   constructor(readonly tagName: string, readonly namespaceURI: string, doc: FakeDocument) { super(1, tagName, doc); }
   get localName() { return this.tagName.toLowerCase(); }
+  get children(): FakeNode[] { return this.childNodes.filter(n => n.nodeType === 1); }
   /** A select's options, in order, as React reads them to mark the chosen one (Keeping watch's "Every" choice). */
   get options(): FakeNode[] | undefined {
     if (this.tagName !== "SELECT") return undefined;
@@ -124,7 +126,8 @@ export function installFakeDom({ focus = false }: { focus?: boolean } = {}): Fak
   };
   window.window = window;
   document.defaultView = window;
-  Object.assign(globalThis, { window, document, IS_REACT_ACT_ENVIRONMENT: true });
+  // No layout, so no style is worked out: an element's computed style says nothing.
+  Object.assign(globalThis, { window, document, getComputedStyle: () => ({}), IS_REACT_ACT_ENVIRONMENT: true });
   const root = document.body.appendChild(document.createElement("div"));
   const all = (node: FakeNode): FakeNode[] => [node, ...node.childNodes.flatMap(all)];
   return {

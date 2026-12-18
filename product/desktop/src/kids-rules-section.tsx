@@ -3,12 +3,17 @@ import type { DayWords } from "./day-words.js";
 import { SERVICES } from "./day-phrases.js";
 import { teamLabel } from "./team-labels.js";
 import { backgroundChecksOn, KIDS_DEFAULT_MIN, KIDS_MAX_MIN, KIDS_MAX_TEAMS, kidsTeams, withKidsBackgroundChecks, withKidsTeam } from "../../../core/src/kids-rules.js";
+import { onPhone } from "./phone.js";
+import { staysOnPhone } from "./phone-words.js";
 
 /**
  * Church rules for kids teams. No team is assumed: the church marks each one, up to KIDS_MAX_TEAMS. Changing a
  * count re-checks what was already read; the background-check rule needs the next check to read People. Teams
  * marked earlier that aren't on the Sunday checked last are still listed, so they can be removed.
  */
+/** What Ozzie does with what it finds, on a phone (privacy review of the phone apps, M3); the Mac's words are unchanged. */
+export const KIDS_KEPT_PHONE = "What it finds stays in Ozzie on this phone, and Ozzie never sends it to an AI.";
+
 export function KidsTeamsRules({ rules, onChange, teams, services }: {
   rules: SundayRules; onChange: (r: SundayRules) => void;
   /** The watched service's day words (Church rules passes `useDay()`); the Sunday words otherwise. */
@@ -60,7 +65,7 @@ export function KidsTeamsRules({ rules, onChange, teams, services }: {
           onChange={e => onChange(withKidsBackgroundChecks(rules, e.target.checked))} />
         <span>Ask for a current background check before anyone serves on these teams</span>
       </label>
-      <p className="small">For each check of your services, Ozzie reads only whether each person scheduled on these teams has a current background check in Planning Center People, never its details. If you turn on adding people in Settings, adding someone to one of these teams also reads that person's background check status and end date first, even with this off. It needs People in your Planning Center connection, and it's read on the next check. What it finds stays in Ozzie on this Mac: it's never sent to an AI.</p>
+      <p className="small">For each check of your services, Ozzie reads only whether each person scheduled on these teams has a current background check in Planning Center People, never its details. If you turn on adding people in Settings, adding someone to one of these teams also reads that person's background check status and end date first, even with this off. It needs People in your Planning Center connection, and it's read on the next check. {onPhone() ? staysOnPhone(KIDS_KEPT_PHONE, "it") : "What it finds stays in Ozzie on this Mac: it's never sent to an AI."}</p>
     </div>}
   </section>;
 }

@@ -4,6 +4,8 @@
 // the write-back action (this one), where a person confirms each change. The first screen shows before any church
 // exists, so the form follows the build, not a church's switch. A church on B1 Church, Breeze or Genesis, and anything
 // that only reads whatever the switch says (a job, a scheduled check), says form A: Ozzie changes nothing there.
+import { onPhone } from "./phone.js";
+import { onThisDevice, staysOnPhone } from "./phone-words.js";
 
 /**
  * Whether this build contains the write-back action (owner decision 2026-11-21: brought into 0.5.x). True: adding one person
@@ -75,10 +77,22 @@ const BOTH = {
 } as const;
 export type PromiseName = keyof typeof BOTH;
 
-/** One promise in the build's form (or the form asked for, in tests). */
-export const promise = (name: PromiseName, form: PromiseForm = BUILD_FORM): string => BOTH[name][form];
+/**
+ * The names promise on a phone (issue 76): a phone can't set up AI yet, so "The AI sees stand-ins instead" would speak
+ * of an AI that isn't there. It says what Ozzie does, not what no AI sees: the phone's own assistant can see the screen
+ * when the person asks it to (privacy review of the phone apps, M3). It stays true when phones get AI, which gets
+ * stand-ins (NM4).
+ */
+export const PHONE_NAMES = "The names Ozzie reads from Planning Center stay on this phone, and Ozzie never sends them to an AI.";
+/**
+ * One promise in the build's form (or the form asked for, in tests). On a phone (issue 76) where names and background
+ * checks stay is "this phone", and the names promise is PHONE_NAMES; nothing else in a promise differs, but that an
+ * iPhone says it asks to leave them out of backups (phone-words.ts `staysOnPhone`).
+ */
+export const promise = (name: PromiseName, form: PromiseForm = BUILD_FORM): string =>
+  staysOnPhone(name === "names" && onPhone() ? PHONE_NAMES : onThisDevice(BOTH[name][form]), "them");
 /** Every promise sentence in both forms, for the test that each lives only here. */
-export const ALL_PROMISES: readonly string[] = Object.values(BOTH).flatMap(p => [p.A, p.B]);
+export const ALL_PROMISES: readonly string[] = [...Object.values(BOTH).flatMap(p => [p.A, p.B]), PHONE_NAMES];
 
 /**
  * The same promises for a church on another system (B1 Church, Breeze, Genesis), named for it. Only form A: Ozzie has no
@@ -88,7 +102,7 @@ export const systemPromise = (name: "reads" | "names" | "connectReads" | "introR
   name === "reads" ? `It only reads. It never changes anything in ${system}.`
     // First run's second screen for B1 Church or Breeze (owner decision 2026-12-01, issue 64).
     : name === "introReads" ? `It only reads. It never changes ${system}.`
-    : name === "names" ? `The names Ozzie reads from ${system} stay on this Mac. The AI sees stand-ins instead.`
+    : name === "names" ? staysOnPhone(onThisDevice(`The names Ozzie reads from ${system} stay on this Mac. The AI sees stand-ins instead.`), "them")
       : `Ozzie only reads. It can't change anything in ${system}.`;
 
 /**
@@ -102,9 +116,9 @@ export const introPromises = (form: PromiseForm = BUILD_FORM, system?: string) =
 /** S1b, "What Ozzie does, and what it never does": the four promises, then the rest. */
 export const allPromises = (form: PromiseForm = BUILD_FORM) => [
   promise("reads", form), promise("sends", form), promise("names", form), promise("people", form),
-  form === "B"
+  staysOnPhone(onThisDevice(form === "B"
     ? "Background checks stay on this Mac. If you turn on the kids-team rule, Ozzie reads only whether a scheduled person has a current check, never its details. If you turn on adding people, adding someone to a kids team also reads that person's check status and end date. Ozzie never sends either to an AI."
-    : "Background checks stay on this Mac. If you turn on the kids-team rule, Ozzie reads only whether a scheduled person has a current check, never its details, and never sends it to an AI.",
+    : "Background checks stay on this Mac. If you turn on the kids-team rule, Ozzie reads only whether a scheduled person has a current check, never its details, and never sends it to an AI."), "them"),
   "You can disconnect any time in Settings.",
   "Ozzie is open source: anyone can read exactly what it does.",
 ];

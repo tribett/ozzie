@@ -151,7 +151,9 @@ describe("the banner", () => {
     const app = read(SRC, "App.tsx");
     expect(app).toContain(`<div className="brand"><img className="logo" src="/ozzie.svg" alt="Ozzie by FlockConnect" />`);
     expect(app).toContain(`{buildVariant.testCopy && <p className="test-copy-banner" role="note" title={TEST_COPY_NOTE} aria-label={TEST_COPY_NOTE}>{TEST_COPY_BANNER}</p>}</div>`);
-    expect(app.match(/test-copy-banner/gu)).toHaveLength(1);
+    // And on a phone, which has no sidebar, at the top of every page (owner decision 2026-12-09, phone-native design).
+    expect(app).toContain(`{phone && buildVariant.testCopy && <p className="test-copy-banner" role="note" title={TEST_COPY_NOTE} aria-label={TEST_COPY_NOTE}>{TEST_COPY_BANNER}</p>}`);
+    expect(app.match(/test-copy-banner/gu)).toHaveLength(2);
     expect(TEST_COPY_BANNER).toBe("TEST COPY");
     expect(read(SRC, "styles.css")).toMatch(/\.oz \.test-copy-banner \{[^}]*background: #C62828; color: #FFFFFF;/u);
   });

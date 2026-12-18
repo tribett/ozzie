@@ -1,0 +1,121 @@
+/* Getting started on a phone (phone-start.tsx; owner decisions 2026-12-09, issue 76). Every rule is under html.on-phone,
+   which the Mac never gets, so the Mac's first run lays out exactly as before. Hearth's tokens only, so light and dark
+   follow the rest of Ozzie; every button is 48 points at least, the two under the pages 50. */
+
+html.on-phone .oz.phone-shell .phone-start { max-width: none; padding: 8px 0 0; gap: 16px; }
+
+/* The example church's card: Today's answer card, labelled, with a finger's target over the whole of it. */
+html.on-phone .oz.phone-shell .phone-start-card { position: relative; }
+html.on-phone .oz.phone-shell .phone-start-label { font: 600 13px/18px var(--f-ui); color: var(--ink-3); }
+html.on-phone .oz.phone-shell .phone-start-card-open { position: absolute; inset: 0; width: 100%; padding: 0; border: 0; border-radius: 16px;
+  background: transparent; cursor: pointer; }
+
+/* The three pages, side by side to swipe; one in view at a time. */
+/* `position`: the words only a screen reader hears are placed absolutely, so without it they stuck out past the pages and
+   the whole welcome could be slid sideways (issue 132). */
+html.on-phone .oz.phone-shell .phone-start-pages { position: relative; list-style: none; margin: 0; padding: 0; display: flex; overflow-x: auto; overscroll-behavior-x: contain;
+  scroll-snap-type: x mandatory; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+/* Android: moved by Ozzie under the finger, not scrolled by the phone, which made TalkBack go round and round in them
+   (phone-start.tsx `useDrag`). Up and down, and a pinch, are still the phone's. */
+html.on-phone .oz.phone-android .phone-start-pages { overflow: hidden; touch-action: pan-y pinch-zoom; }
+html.on-phone .oz.phone-android .phone-start-pages.is-dragged { scroll-snap-type: none; scroll-behavior: auto; }
+html.on-phone .oz.phone-shell .phone-start-pages::-webkit-scrollbar { display: none; }
+html.on-phone .oz.phone-shell .phone-start-page { flex: 0 0 100%; min-width: 0; scroll-snap-align: start; scroll-snap-stop: always;
+  display: flex; flex-direction: column; align-items: flex-start; gap: 12px; padding: 0 2px; box-sizing: border-box; }
+html.on-phone .oz.phone-shell .phone-start-title { font: 700 22px/28px var(--f-ui); color: var(--ink); text-wrap: balance; }
+html.on-phone .oz.phone-android .phone-start-title { font: 400 24px/32px var(--f-ui); }
+html.on-phone .oz.phone-shell .phone-start-title:focus { outline: none; }
+html.on-phone .oz.phone-shell .phone-start-title:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+html.on-phone .oz.phone-shell .phone-start-body { font-size: 17px; line-height: 24px; color: var(--ink-2); }
+html.on-phone .oz.phone-shell .phone-start .fr-checks, html.on-phone .oz.phone-shell .phone-start .fr-steps { font-size: 17px; }
+/* Android's large text grows a step's number but not em, so its room is in ch too: the number stays inside its own page
+   (at 200% the next page's showed at the edge of this one). At 100% it is the 1.4em it was. */
+html.on-phone .oz.phone-android .phone-start .fr-steps { padding-left: max(1.4em, 2.4ch); }
+
+/* The dots: drawn only; the titles say where you are. They sit at the top of the pinned buttons, so they show wherever
+   those stay pinned: under the pages they slid under the buttons, out of sight on Android (review of bfa50888, S2). */
+html.on-phone .oz.phone-shell .phone-start-dots { display: flex; justify-content: center; align-items: center; gap: 8px; margin: 0; }
+html.on-phone .oz.phone-shell .phone-start-dots > span { flex: 0 0 8px; width: 8px; height: 8px; border-radius: 50%; background: var(--line-strong); transition: background .2s ease-out; }
+html.on-phone .oz.phone-shell .phone-start-dots > span.is-at { background: var(--accent); }
+
+/* The arrows either side of the dots: a finger's 48 points each, drawn in a row 28 high, so the pages keep their room. The
+   extra reaches up over the fade and down to the gap over the first button, never over it. */
+html.on-phone .oz.phone-shell .phone-start-place { display: flex; justify-content: center; align-items: center; gap: 12px; height: 28px; margin: 0; }
+html.on-phone .oz.phone-shell .phone-start-turn { flex: none; width: 48px; height: 48px; margin: -20px 0 0; padding: 20px 0 0; display: grid; place-items: center;
+  border: 0; border-radius: 12px; background: transparent; color: var(--ink-2); cursor: pointer; }
+html.on-phone .oz.phone-shell .phone-start-turn.is-before .ic { transform: rotate(180deg); }
+/* At the first or last page its arrow goes, and the dots stay where they are. */
+html.on-phone .oz.phone-shell .phone-start-turn:disabled { visibility: hidden; }
+html.on-phone .oz.phone-shell .phone-start-turn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+html.on-phone .oz.phone-shell .phone-start-others { align-self: center; max-width: 100%; margin: -6px 0 0; font-size: 15px; line-height: 20px; white-space: normal; text-align: center; text-wrap: balance; }
+
+/* A phone never set up: its welcome, the sheet and the wait for Planning Center have no tabs under them (App.tsx
+   `welcomeUp`), so nothing is kept clear for them (review S3). */
+html.on-phone .oz.app.phone-shell.phone-bare { --phone-tabs: 0px; }
+
+/* "Connect Planning Center" and the example, pinned over the tabs under every page, in the thumb's reach. */
+html.on-phone .oz.phone-shell .phone-start-acts { position: sticky; bottom: calc(var(--phone-tabs) + env(safe-area-inset-bottom) + 8px); z-index: 5;
+  display: flex; flex-direction: column; gap: 10px; padding: 16px 0 4px; background: linear-gradient(to bottom, transparent, var(--paper) 16px); }
+html.on-phone .oz.phone-shell .phone-start-first { display: contents; }
+/* Where every button pinned would cover too much of the screen (phone-start.tsx `whatToPin`: large text, or a phone on
+   its side), the arrows and "Connect Planning Center" stay pinned and the others follow the page's words; on the
+   shortest, nothing is pinned. */
+html.on-phone .oz.phone-shell .phone-start.pins-first .phone-start-acts { display: contents; }
+html.on-phone .oz.phone-shell .phone-start.pins-first .phone-start-first { position: sticky; bottom: calc(var(--phone-tabs) + env(safe-area-inset-bottom) + 8px); z-index: 5;
+  display: flex; flex-direction: column; gap: 10px; padding: 16px 0 4px; background: linear-gradient(to bottom, transparent, var(--paper) 16px); }
+html.on-phone .oz.phone-shell .phone-start.pins-none .phone-start-acts { position: static; }
+/* What follows the pages then comes straight after the one in view, not after the room the longest of them needs. */
+html.on-phone .oz.phone-shell .phone-start:is(.pins-first, .pins-none) .phone-start-pages { align-items: flex-start; overflow-y: hidden; }
+html.on-phone .oz.phone-shell .phone-start:is(.pins-first, .pins-none) .phone-start-page:not(.is-at) { height: 0; }
+/* With no tabs under them, paper goes on to the foot of the screen, so no sliver of the page's words shows there: where
+   they stick (8px and the phone's own bar) and .main's own padding, which a sticky box stays inside (32px and the bar). It takes a tap itself,
+   so nothing hidden behind it is pressed. */
+html.on-phone .oz.phone-shell.phone-bare .phone-start:not(.pins-first):not(.pins-none) .phone-start-acts::after,
+html.on-phone .oz.phone-shell.phone-bare .phone-start.pins-first .phone-start-first::after { content: ""; position: absolute; top: 100%; left: 0; right: 0;
+  height: calc(env(safe-area-inset-bottom) * 2 + 40px); background: var(--paper); }
+/* What comes after them is drawn over that paper, which reaches it once the page is read to its end. */
+html.on-phone .oz.phone-shell .phone-start.pins-first .phone-start-acts > :not(.phone-start-first),
+html.on-phone .oz.phone-shell.phone-bare .phone-promise { position: relative; z-index: 6; }
+html.on-phone .oz.phone-shell .phone-start-acts .btn, html.on-phone .oz.phone-shell .phone-connect .btn {
+  width: 100%; height: auto; min-height: 50px; border-radius: 25px; font-size: 17px; white-space: normal; }
+html.on-phone .oz.phone-ios .phone-start-acts .btn-quiet, html.on-phone .oz.phone-ios .phone-connect .btn-quiet { background: var(--stone-tint); border-color: transparent; color: var(--ink); }
+html.on-phone .oz.phone-android .phone-start-acts .btn-quiet, html.on-phone .oz.phone-android .phone-connect .btn-quiet { background: transparent; border-color: var(--control); color: var(--ink); }
+html.on-phone .oz.phone-shell .phone-start .fr-link, html.on-phone .oz.phone-shell .phone-sheet .fr-link { min-height: 48px; }
+
+/* "Ozzie reads your Planning Center", for a phone set up before: the sheet's words as a page. */
+html.on-phone .oz.phone-shell .phone-connect { max-width: none; padding: 16px 0 0; gap: 16px; }
+
+/* Today while the first answer fills in, and the church named over it with "Not your church?". */
+html.on-phone .oz.phone-shell .phone-first .fr-progress li { font-size: 16px; line-height: 22px; }
+html.on-phone .oz.phone-shell .phone-first .fr-failure { margin: 0; }
+html.on-phone .oz.phone-shell .phone-not-yours { align-self: flex-start; min-height: 48px; padding: 0 12px; margin-left: -12px; }
+
+@media (prefers-reduced-motion: reduce) {
+  html.on-phone .oz.phone-shell .phone-start-pages { scroll-behavior: auto; }
+  html.on-phone .oz.phone-shell .phone-start-dots > span { transition: none; }
+}
+
+/* The next choice below Today's first answer: paper like the answer, without its serif or its emphasis. */
+html.on-phone .oz.phone-shell .phone-card { display: flex; flex-direction: column; gap: 10px; padding: 16px; border: 1px solid var(--line);
+  border-radius: 16px; background: var(--surface); color: var(--ink-2); font: 400 16px/23px var(--f-ui); }
+html.on-phone .oz.phone-shell .phone-card h2 { color: var(--ink); font: 600 20px/25px var(--f-ui); }
+html.on-phone .oz.phone-android .phone-card h2 { font: 400 22px/28px var(--f-ui); }
+html.on-phone .oz.phone-shell .phone-card :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+html.on-phone .oz.phone-shell .phone-card .btn, html.on-phone .oz.phone-shell .phone-card-status .btn,
+html.on-phone .oz.phone-shell .phone-more .share-failed .btn { min-height: 48px; height: auto; white-space: normal; width: 100%; }
+html.on-phone .oz.phone-shell .phone-card .small { font-size: 14px; line-height: 20px; color: var(--ink-3); }
+html.on-phone .oz.phone-shell .phone-card-choices { list-style: none; padding: 0; margin: 0; }
+html.on-phone .oz.phone-shell .phone-card-choice { display: flex; position: relative; align-items: center; min-height: 48px; gap: 12px; }
+html.on-phone .oz.phone-shell .phone-card-choice + li { border-top: 1px solid var(--line); }
+html.on-phone .oz.phone-shell .phone-card-choice input { flex: none; width: 22px; height: 22px; margin: 0; accent-color: var(--ink-2); }
+html.on-phone .oz.phone-shell .phone-card-choice label { flex: 1; min-width: 0; min-height: 48px; display: flex; align-items: center;
+  padding: 8px 0; overflow-wrap: anywhere; cursor: pointer; }
+html.on-phone .oz.phone-shell .phone-card-choice label::before { content: ""; position: absolute; inset: 0; }
+html.on-phone .oz.phone-shell .phone-card-status { color: var(--ink-2); padding: 0 4px; font: 400 14px/20px var(--f-ui); }
+html.on-phone .oz.phone-shell .phone-card-share-text { overflow-wrap: anywhere; user-select: text; }
+
+/* More's two actions use the same row treatment as its pages, without a link or chevron. */
+html.on-phone .oz.phone-shell .phone-share-rows .phone-list-row { border: 0; background: transparent; width: 100%; text-align: left; cursor: pointer; }
+html.on-phone .oz.phone-ios .phone-share-rows li + li .phone-list-row { width: calc(100% + 56px); }
+html.on-phone .oz.phone-shell .phone-share-rows .phone-list-row:active { background: var(--stone-tint); }
+html.on-phone .oz.phone-shell .phone-share-rows .phone-list-row:disabled { opacity: .6; cursor: default; }

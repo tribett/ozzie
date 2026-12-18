@@ -38,7 +38,7 @@ export function moreStatus(status: Pick<ConnectionStatus, "scopes"> | null): { f
 }
 
 export function MoreFromPlanningCenter({ status, control }: { status: ConnectionStatus | null; control: ConnectionControl }) {
-  const { canSignIn, working, pending, run } = control;
+  const { canSignIn, working, opening, pending, run } = control;
   const g = granted(status);
   const lines = moreStatus(status);
   // Signing in again asks for everything already allowed, with this one choice changed.
@@ -50,7 +50,7 @@ export function MoreFromPlanningCenter({ status, control }: { status: Connection
       <p className="find-body">{copy.body}</p>
       <p className="checkline granted">{lines[key]}</p>
       <div className="row form-actions">
-        <button type="button" className="btn btn-secondary btn-sm" disabled={!canSignIn || working || pending} onClick={() => ask({ [key]: !on })}>{on ? copy.off : copy.on}</button>
+        <button type="button" className="btn btn-secondary btn-sm" disabled={!canSignIn || working || opening || pending} onClick={() => ask({ [key]: !on })}>{on ? copy.off : copy.on}</button>
       </div>
     </div>;
   };

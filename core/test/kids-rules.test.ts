@@ -701,6 +701,8 @@ describe("background checks for someone whose answer Ozzie couldn't read", () =>
     const only = nov22Capture();
     rowsOf(only, "team_members").find(r => r.id === "402")!.attributes.status = "X";
     expect(background(brief(only, nursery(1)))).toEqual({ findings: [], lines: [ONE_NOT_PART] });
+    // Someone with no background-check read is never a gap a phone names (review of ce3a5226, L2): its general words.
+    for (const c of [capture, only]) expect(Object.hasOwn(brief(c, nursery(1)), "standing_gaps")).toBe(false);
   });
 
   it("confirmed and pending people are handled exactly as before, whoever else couldn't be read", () => {
@@ -974,5 +976,88 @@ describe("Church rules: kids teams on a Wednesday service", () => {
     expect(f).toMatchObject({ check: "expires-before-sunday", tone: "decision" });
     expect(f!.why.join(" ")).toContain("expires before this Wednesday.");
     expect([...b.findings.flatMap(x => x.why), ...b.not_checked].join(" ")).not.toMatch(/sunday/iu);
+  });
+});
+
+// Round 5 of the review of issue 76, L: a phone keeps a skipped background check that a check shows changed while a
+// background-check read didn't finish (sunday-brief.ts `background_checks_unfinished`), for what it would show is unknown.
+// A gap that stands from check to check isn't that: someone past the people a check reads, a date that can't be compared,
+// a check whose fields can't be read, a read not made. Counted as one, such a plan would keep a changed one skipped for good.
+// Issue 96 (owner decision 2026-12-09): a read that comes back the same way on every check stands too: denied, a page
+// that can't be read as one (invalid-response) or is too big (oversized), not found, an answer with nothing in it. Only
+// those are the standing gaps a phone names (sunday-brief.ts `standing_gaps`); the Mac's lines are as they were. Neither
+// is someone with no background-check read (review of ce3a5226, L2): in a live check, a kids team marked after it, which
+// the next check reads, so the phone's general words; and no read made at all ("none made").
+describe("background-check reads that didn't finish, told apart from gaps that stand from check to check", () => {
+  const rules: SundayRules = { ...base, kidsTeams: [{ team_id: TEAMS.nursery, min_confirmed: 2 }, { team_id: TEAMS.lyrics, min_confirmed: 1 }] };
+  /** The fictional Sunday with both kids people's background checks read, Blake's (502) as `edit` leaves it, or not made. */
+  const blake = (edit: (r: SundayRead) => SundayRead | null): SundayCapture => {
+    const c = withFictionalBackgroundChecks(nov22Capture());
+    return { ...c, reads: c.reads.flatMap(r => r.collection === BACKGROUND_CHECKS && r.people_person_id === PEOPLE.nurseryConfirmed ? [edit(r)].filter(x => x !== null) : [r]) };
+  };
+  const ended = (outcome: string) => (r: SundayRead): SundayRead => { const t = { ...r, outcome }; delete t.body; return t; };
+  const noDate = (): SundayCapture => {
+    const c = withFictionalBackgroundChecks(nov22Capture());
+    (c.reads.find(r => r.collection === "plan")!.body!.data as { attributes: Record<string, unknown> }).attributes.sort_date = "not a date";
+    return c;
+  };
+  const fieldless = (r: SundayRead): SundayRead => ({ ...r, body: { data: [{ type: "BackgroundCheck", id: "952", attributes: { status: "complete_clear", expires_on: "2027-01-01" },
+    relationships: { person: rel("Person", PEOPLE.nurseryConfirmed) } }], meta: { count: 1, total_count: 1 } } });
+  const COULD_NOT = "Background checks for 1 person: couldn't be read.";
+  // "unfinished": may clear next time (the general warning; a phone holds a background check's skip). "stands": the same on
+  // every check (named on a phone). "not read": no read for that person (the general warning; a skip goes as before, round
+  // 5). "not made": no read at all, which the next check makes ("Check Planning Center again").
+  const cases: [string, SundayCapture, "unfinished" | "stands" | "not read" | "not made", string][] = [
+    ["took too long", blake(ended("timeout")), "unfinished", "Background checks for 1 person: took too long."],
+    ["an error", blake(ended("error")), "unfinished", COULD_NOT],
+    ["Planning Center failed", blake(ended("provider-failure")), "unfinished", COULD_NOT],
+    ["rate limited", blake(ended("rate-limited")), "unfinished", COULD_NOT],
+    ["the query refused", blake(ended("rejected")), "unfinished", COULD_NOT],
+    ["busy", blake(ended("busy")), "unfinished", COULD_NOT],
+    ["cut short", blake(r => ({ ...r, outcome: "truncated" })), "unfinished", "Background checks for 1 person: only partly read."],
+    ["cut short, nothing kept", blake(ended("truncated")), "unfinished", COULD_NOT],
+    ["denied (issue 96)", blake(ended("denied")), "stands", "Background checks for 1 person: Planning Center didn't allow it. Your Planning Center login might not be able to see background checks."],
+    ["a page that can't be read as one (issue 96)", blake(ended("invalid-response")), "stands", COULD_NOT],
+    ["a page too big (issue 96)", blake(ended("oversized")), "stands", COULD_NOT],
+    // Made up: the native check doesn't record a background check's 404 as not-found today, but as provider-failure, which
+    // may clear next time (issue 98). Should it ever record one, it stands.
+    ["not found (issue 96; not recorded by the native check today, issue 98)", blake(ended("not-found")), "stands", COULD_NOT],
+    ["an answer with nothing in it", blake(r => { const t = { ...r }; delete t.body; return t; }), "stands", COULD_NOT],
+    ["no read for them (a kids team marked after the check)", blake(() => null), "not read", "Background checks for 1 person weren't part of this check."],
+    ["a read not made", blake(ended("not-requested")), "stands", COULD_NOT],
+    ["a check whose fields can't be read", blake(fieldless), "stands", COULD_NOT],
+    ["a date that can't be compared", noDate(), "stands", "Background checks for 1 person: the expiry date couldn't be compared with Sunday's date."],
+    ["none made", nov22Capture(), "not made", "Background checks weren't part of this check. Check Planning Center again to include them."],
+  ];
+  for (const [name, capture, kind, line] of cases) it(`${name}: ${kind === "unfinished" ? "didn't finish" : kind === "stands" ? "a gap that stands" : kind === "not read" ? "not read, never named" : "none made"}`, () => {
+    const b = buildSundayBrief(capture, rules, NOW);
+    expect(b.partial).toBe(true);
+    expect(b.sources.failed).toEqual([]);
+    expect(b.not_checked).toContain(line);
+    expect(b.background_checks_unfinished === true).toBe(kind === "unfinished");
+    // Only a gap that stands is named, by id: Blake's, or, for a date that can't be compared, Cameron's (Blake has no check
+    // on file, which is a finding whatever the date).
+    expect(b.standing_gaps?.background_checks ?? null).toEqual(kind !== "stands" ? null
+      : name.startsWith("a date") ? [PEOPLE.lyricsPending] : [PEOPLE.nurseryConfirmed]);
+  });
+  it("one gap that may clear and one that stands: not named, and the read that didn't finish holds", () => {
+    const c = blake(ended("denied"));
+    const b = buildSundayBrief({ ...c, reads: c.reads.map(r => r.collection === BACKGROUND_CHECKS && r.people_person_id === PEOPLE.lyricsPending ? ended("timeout")(r) : r) }, rules, NOW);
+    expect(b.background_checks_unfinished).toBe(true);
+    expect(Object.hasOwn(b, "standing_gaps")).toBe(false);
+  });
+  it("no read for one person and a gap that stands for another: not named, and nothing held as not finished", () => {
+    const c = blake(() => null);
+    const b = buildSundayBrief({ ...c, reads: c.reads.map(r => r.collection === BACKGROUND_CHECKS && r.people_person_id === PEOPLE.lyricsPending ? ended("denied")(r) : r) }, rules, NOW);
+    expect(b.partial).toBe(true);
+    expect(Object.hasOwn(b, "background_checks_unfinished")).toBe(false);
+    expect(Object.hasOwn(b, "standing_gaps")).toBe(false);
+  });
+  it("every background check read whole, or People not part of the connection: never counted as not finished", () => {
+    expect(Object.hasOwn(buildSundayBrief(withFictionalBackgroundChecks(nov22Capture()), rules, NOW), "background_checks_unfinished")).toBe(false);
+    const c = withFictionalBackgroundChecks(nov22Capture());
+    const off = buildSundayBrief({ ...c, reads: c.reads.map(r => r.collection === BACKGROUND_CHECKS ? ended("not-requested")(r) : r) }, rules, NOW);
+    expect(off.partial).toBe(true);
+    expect(Object.hasOwn(off, "background_checks_unfinished")).toBe(false);
   });
 });

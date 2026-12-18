@@ -11,6 +11,7 @@ import { pageRef, SERVICES } from "./day-phrases.js";
 import { promise, systemPromise } from "./promises.js";
 import { OLLAMA, ollamaDoneSaid } from "./ai-words.js";
 import type { OllamaHistory } from "./onboarding-bridge.js";
+import { onPhone } from "./phone.js";
 
 // What each read was, said without the day: an older check may have been of another week's service.
 const what: Record<string, string> = {
@@ -189,6 +190,11 @@ export function RecentWork({ tasks, procedures = null, trigger = () => undefined
 
 /** Where the example church's reads came from, as the Services page says it. */
 export const FICTIONAL_READS = "Fictional example data";
+/** Between a read's time, its name and how it went, which are columns to the eye: else a screen reader ran them together. */
+const PART = <span className="sr-only">, </span>;
+/** Where a check's reads came from, when it started and how many: one run of words, read out as one (issue 132). */
+const readsLine = (source: string, startedAt: string, reads: number) =>
+  `${source} · started ${new Date(startedAt).toLocaleString("en-US", { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })} · ${reads} reads`;
 /**
  * "What happened": what Ozzie did recently, then every read in the latest check. With changes off for the church, all
  * reads; with them on (Planning Center only), the changes the leader confirmed come first (`changes`, change-card.tsx
@@ -212,7 +218,7 @@ export function ActivityPage({ capture, notGranted = false, tasks, procedures = 
   changes?: { lede: string | null; section: ReactNode } | undefined;
 }) {
   const w = useSystemWords();
-  return <div className="col">
+  return <div className={onPhone() ? "col phone-activity-page" : "col"}>
     <p className="eyebrow">What happened</p>
     <h1 className="h1">What Ozzie did</h1>
     {/* No system chosen yet: every system Ozzie reads, and the one change only in Planning Center (review of issue 70, L9). */}
@@ -234,13 +240,13 @@ export function ActivityPage({ capture, notGranted = false, tasks, procedures = 
       <h2 id="reads-title" className="h3">Every read in the latest check</h2>
       {!system.check && <p className="panel-sunken">No check has run yet. Every read appears here once {SERVICES} are checked.</p>}
       {system.check && <>
-        <p className="checkline">{fictional ? FICTIONAL_READS : system.name} · started {new Date(system.check.started_at).toLocaleString("en-US", { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })} · {system.check.reads.length} reads</p>
+        <p className="checkline">{readsLine(fictional ? FICTIONAL_READS : system.name, system.check.started_at, system.check.reads.length)}</p>
         <ol className="log">{system.check.reads.map((r, i) => {
           // Cut short by design every time (B1's forms, Breeze's newest form entries): read as Ozzie reads it, no problem.
           const designed = !!system.check?.system && shortByDesign(system.check.system, r.read, r.outcome) && !!BY_DESIGN_OUTCOME[r.read];
           return <li key={i} className={r.outcome === "ok" || r.outcome === "not-requested" || designed ? "" : "is-problem"}>
-            <span className="log-t">{new Date(r.checked_at).toLocaleTimeString("en-US")}</span>
-            <span>{READ_LABELS[r.read] ?? "Another read"}</span>
+            <span className="log-t">{new Date(r.checked_at).toLocaleTimeString("en-US")}{PART}</span>
+            <span>{READ_LABELS[r.read] ?? "Another read"}{PART}</span>
             <span className="small">{designed ? BY_DESIGN_OUTCOME[r.read] : r.outcome === "not-requested" && NOT_YET_OUTCOME[r.read] ? NOT_YET_OUTCOME[r.read] : readOutcome(r.outcome, system.name)}</span>
           </li>;
         })}</ol>
@@ -250,10 +256,10 @@ export function ActivityPage({ capture, notGranted = false, tasks, procedures = 
       <h2 id="reads-title" className="h3">Every read in the latest check</h2>
       {!capture && <p className="panel-sunken">No check has run yet. Every read appears here once {SERVICES} are checked, or when you open the fictional example on {pageRef()}.</p>}
       {capture && <>
-        <p className="checkline">{fictional ? FICTIONAL_READS : capture.kind === "recording" ? "Saved copy of a check" : "Planning Center"} · started {new Date(capture.started_at).toLocaleString("en-US", { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })} · {capture.reads.length} reads</p>
+        <p className="checkline">{readsLine(fictional ? FICTIONAL_READS : capture.kind === "recording" ? "Saved copy of a check" : "Planning Center", capture.started_at, capture.reads.length)}</p>
         <ol className="log">{capture.reads.map((r, i) => <li key={i} className={r.outcome === "ok" || r.outcome === "not-requested" ? "" : "is-problem"}>
-          <span className="log-t">{new Date(r.checked_at).toLocaleTimeString("en-US")}</span>
-          <span>{activityLabel(r.collection)}{r.offset ? " (continued)" : ""}</span>
+          <span className="log-t">{new Date(r.checked_at).toLocaleTimeString("en-US")}{PART}</span>
+          <span>{activityLabel(r.collection)}{r.offset ? " (continued)" : ""}{PART}</span>
           <span className="small">{activityOutcome(r.outcome, notGranted)}</span>
         </li>)}</ol>
       </>}

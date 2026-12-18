@@ -12,6 +12,7 @@ import { churchName, needsSignIn, type ConnectionStatus } from "./connection.js"
 import { onboarding, type NoticePermission, type OnboardingBridge, type SetupCheck } from "./onboarding-bridge.js";
 import { autostart as macAutostart, type Autostart } from "./background.js";
 import { buildVariant } from "./build-variant.js";
+import { onPhone } from "./phone.js";
 import { noPlan, type ModelStatus } from "./model.js";
 import { accountOk, statusHoldsAi } from "./ai-ozzie.js";
 import { CHOICE } from "./ai-words.js";
@@ -114,7 +115,8 @@ function aiName(route: AiRoute, company: AiCompany | null): string {
 }
 
 /** The rows, in the spec's order, each with its verdict, its fixed code word (for the report) and its one fix. */
-export function setupRows(facts: CheckFacts, k: SetupKnown, opts: { date?: string | null | undefined; zone?: string | undefined } = {}, testCopy = buildVariant.testCopy): SetupRow[] {
+export function setupRows(facts: CheckFacts, k: SetupKnown, opts: { date?: string | null | undefined; zone?: string | undefined } = {}, testCopy = buildVariant.testCopy,
+  phone = onPhone()): SetupRow[] {
   const c = facts.check;
   const rows: SetupRow[] = [];
   // A church on another system: its row says where Ozzie reads, and what native's check of Planning Center found doesn't apply.
@@ -178,9 +180,15 @@ export function setupRows(facts: CheckFacts, k: SetupKnown, opts: { date?: strin
   // and no plan, isn't (issue 71).
   const plan = Boolean(k.ai && accountOk(k.ai.account) && !noPlan(k.ai.account));
   const held = statusHoldsAi(k.ai);
-  if (k.system?.id === "genesis") rows.push(held ? { id: "ai", label: "AI", code: ai, ok: true, verdict, fix: ai === "reconnect" ? "reconnect-ai" : plan ? "see-plan" : null }
+  // A phone can't set AI up yet (issue 76): the row says so and offers no way to choose.
+  if (phone) rows.push({ id: "ai", label: "AI", code: "none", ok: true, fix: null, verdict: CHOICE.phone });
+  else if (k.system?.id === "genesis") rows.push(held ? { id: "ai", label: "AI", code: ai, ok: true, verdict, fix: ai === "reconnect" ? "reconnect-ai" : plan ? "see-plan" : null }
     : { id: "ai", label: "AI", code: "none", ok: true, fix: null, verdict: CHOICE.genesis });
   else rows.push({ id: "ai", label: "AI", code: ai, ok: ai === "ready" || ai === "none", verdict, fix: aiFix });
+  // A phone has none of the next three rows (issue 76): its own notices are asked for and opened in Keeping watch
+  // (slices 4 and 5), while this row reads the Mac's setting and its fix opens the Mac's System Settings; no login item
+  // (autostart_get answers unavailable there); and no "A notice on your phone", which is the Mac's way to one.
+  if (phone) return rows;
   // Notices
   const notices: NoticesCode = c && known(c.notices) ? c.notices : facts.notices;
   rows.push({

@@ -52,6 +52,7 @@ pub enum OpenError {
 }
 
 /// Opens one Planning Center page in the leader's browser. Read-only: Ozzie neither reads nor changes anything there.
+#[cfg(desktop)]
 #[tauri::command]
 pub async fn open_in_planning_center(page: String, id: String) -> Result<(), OpenError> {
     let url = address(&page, &id).ok_or(OpenError::InvalidInput)?;
@@ -63,6 +64,26 @@ pub async fn open_in_planning_center(page: String, id: String) -> Result<(), Ope
             .stderr(std::process::Stdio::null())
             .status();
         if opened.is_ok_and(|status| status.success()) {
+            Ok(())
+        } else {
+            Err(OpenError::NotOpened)
+        }
+    })
+    .await
+    .map_err(|_| OpenError::Unavailable)?
+}
+/// On a phone (issue 76), which has no `/usr/bin/open`: the same address, built and checked the same way, opened in the
+/// phone's browser by Tauri's opener plugin (phone.rs `open_in_browser`; its commands are granted to no page).
+#[cfg(mobile)]
+#[tauri::command]
+pub async fn open_in_planning_center(
+    app: tauri::AppHandle,
+    page: String,
+    id: String,
+) -> Result<(), OpenError> {
+    let url = address(&page, &id).ok_or(OpenError::InvalidInput)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        if crate::phone::open_in_browser(&app, &url) {
             Ok(())
         } else {
             Err(OpenError::NotOpened)
@@ -152,6 +173,35 @@ mod tests {
             "keychain",
         ] {
             assert!(!command.contains(banned), "{banned}");
+        }
+    }
+
+    #[test]
+    fn on_a_phone_the_same_checked_address_opens_in_the_phones_browser_and_the_mac_is_as_it_was() {
+        let source = include_str!("planning_center_pages.rs");
+        let source = &source[..source.find("#[cfg(test)]").unwrap()];
+        let mac = source.find("#[cfg(desktop)]\n#[tauri::command]\npub async fn open_in_planning_center(page: String, id: String)");
+        let phone =
+            source.find("#[cfg(mobile)]\n#[tauri::command]\npub async fn open_in_planning_center(");
+        assert!(mac.is_some() && phone.is_some());
+        let twin = &source[phone.unwrap()..];
+        let checked = twin.find("address(&page, &id)").unwrap();
+        let opened = twin
+            .find("crate::phone::open_in_browser(&app, &url)")
+            .unwrap();
+        assert!(checked < opened);
+        assert_eq!(twin.matches("open_in_browser(").count(), 1);
+        for banned in [
+            "Command::new",
+            "println!",
+            "eprintln!",
+            "dbg!",
+            "log::",
+            "emit(",
+            "store",
+            "keychain",
+        ] {
+            assert!(!twin.contains(banned), "{banned}");
         }
     }
 }

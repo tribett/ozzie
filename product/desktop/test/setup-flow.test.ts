@@ -13,6 +13,7 @@ import { allPromises, introPromises, promise } from "../src/promises.js";
 import type { ConnectionStatus } from "../src/connection.js";
 import { App, backToName } from "../src/App.js";
 import { dayWords, SUNDAY_WORDS, UNKNOWN_WORDS } from "../src/day-words.js";
+import { markPhone } from "../src/phone.js";
 
 const text = (html: string) => html.replace(/<[^>]+>/gu, " ").replace(/&#x27;/gu, "'").replace(/&amp;/gu, "&").replace(/\s+/gu, " ");
 const none = () => {};
@@ -102,7 +103,8 @@ describe("the three first screens (S1, owner decision 2026-12-01, issue 64)", ()
     const buttons = (html: string) => [...html.matchAll(/<button[^>]*>([^<]*)<\/button>/gu)].map(m => m[1]!.replace(/&#x27;/gu, "'"));
     expect(buttons(intro(0))).toEqual(["Next"]);
     expect(buttons(intro(1))).toEqual(["Next", "Back", "Read all of Ozzie's promises"]);
-    expect(buttons(intro(2))).toEqual(["Get started", "Back", "See an example church first"]);
+    // The example is a full-size button right under Get started (issue 134).
+    expect(buttons(intro(2))).toEqual(["Get started", "See an example church first", "Back"]);
     // Someone who chose Planning Center by mistake can go back to the choice from the first.
     expect(buttons(intro(0, { onChooseAgain: none }))).toEqual(["Next", "Use a different system"]);
   });
@@ -174,6 +176,31 @@ describe("before the browser (S2)", () => {
     const html = renderToStaticMarkup(React.createElement(BrowserStep, { failure: null, resume: null, offline: true, working: false, onOpen: none, onBack: none, onNotNow: none }));
     expect(text(html)).toContain("This Mac isn't connected to the internet. Connect to Wi-Fi, then try again.");
     expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Open Planning Center in my browser/u);
+  });
+
+  it("offline on an Android phone, the sign-in step says so in the phone's words and waits (slice 6 review round 1, M1)", () => {
+    // Since Ozzie's Android app holds ACCESS_NETWORK_STATE (owner decision 2026-12-09), Android's web view follows the
+    // network, so the page reads navigator.onLine false with no network, as on an iPhone. Before, it was always true there.
+    const android = { userAgent: "Mozilla/5.0 (Linux; Android 16; Pixel 10) AppleWebKit/537.36 Chrome/140.0 Mobile Safari/537.36", maxTouchPoints: 5 };
+    const root = { classList: { add: () => {} } };
+    const signIn = (onLine: boolean) => {
+      vi.stubGlobal("navigator", { ...android, onLine });
+      markPhone(root, android);
+      try {
+        return firstRun({ start: "browser" });
+      } finally {
+        vi.unstubAllGlobals();
+        markPhone(root, { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15", maxTouchPoints: 0 });
+      }
+    };
+    const offline = signIn(false);
+    expect(text(offline)).toContain("This phone isn't connected to the internet. Connect to Wi-Fi or mobile data, then try again.");
+    expect(text(offline)).not.toContain("This Mac");
+    expect(offline).toMatch(/<button[^>]*disabled=""[^>]*>Open Planning Center in my browser/u);
+    const online = signIn(true);
+    expect(text(online)).not.toContain("isn't connected to the internet");
+    expect(online).not.toMatch(/<button[^>]*disabled=""[^>]*>Open Planning Center in my browser/u);
+    expect(online).toContain("Open Planning Center in my browser");
   });
 
   it("after a relaunch mid-attempt: one line saying nothing was connected", () => {

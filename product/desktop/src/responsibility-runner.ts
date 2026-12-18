@@ -454,7 +454,11 @@ export type RunResult = {
  * What the regular Sunday check says about changes it hands over: the Sunday they are about, and whether it
  * has a notice of its own to send if the responsibility doesn't decide one.
  */
-export interface HandedChanges { plan_id: string; notice: boolean }
+/**
+ * `told`: a check while Ozzie was closed already decided the notice for these changes (sent it, or held it for quiet
+ * hours; proactive.ts `handWaiting`), so a run brought only by them sends none of its own.
+ */
+export interface HandedChanges { plan_id: string; notice: boolean; told?: boolean }
 
 const KEYS = {
   state: "ozzie.responsibilities.state.v1", noticed: "ozzie.responsibilities.noticed.v1", seen: "ozzie.responsibilities.seen.v1", held: "ozzie.responsibilities.held.v1",
@@ -981,9 +985,10 @@ export function createRunner(deps: RunnerDeps): ChurchRunner {
   /**
    * `fallback`: changes the regular Sunday check handed over with a notice of its own to send if this run
    * doesn't decide one. Then a run that can't finish says so in Ozzie without a notice of its own: the
-   * regular check's notice is the one the person gets.
+   * regular check's notice is the one the person gets. `told`: a check while Ozzie was closed already decided the notice
+   * for those changes (HandedChanges `told`).
    */
-  async function run(r: Responsibility, trigger: RunTrigger, slot: string | null, missed: string[], fallback = false): Promise<RunResult> {
+  async function run(r: Responsibility, trigger: RunTrigger, slot: string | null, missed: string[], fallback = false, told = false): Promise<RunResult> {
     if (!hooks) return { status: "skipped" };
     const started = deps.now();
     // Taken before anything is read: a forget while this run still reads Planning Center drops its write-up too (review K, L3).
@@ -1122,6 +1127,8 @@ export function createRunner(deps: RunnerDeps): ChurchRunner {
       const macOnly = noticeKind === "needs-decision" && thisMacOnly([...routed.notify.map(changeKind), ...(cause ?? []).map(f => f.kind)]);
       // A baseline (the first check for a church after a switch) is shown in Ozzie and tells nothing.
       if (quietFirst) patch(item.id, { notice: trigger === "start" || trigger === "manual" ? "in-app" : "none" });
+      // Told already by a check while Ozzie was closed, and nothing new besides: no second notice for the same changes.
+      else if (told && noticeKind === "needs-decision" && r.report !== "every-check" && fresh.notify.length === 0) patch(item.id, { notice: "none" });
       else if (noticeKind) await notice(noticeKind, item, trigger, r.id, urgent, cause, macOnly);
       else patch(item.id, { notice: briefingOnly ? "briefing" : "none" });
       // The AI's write-up, or why there is none: after the notice is decided and sent or held, so a notice never waits on
@@ -1335,7 +1342,7 @@ export function createRunner(deps: RunnerDeps): ChurchRunner {
         for (const r of listing.items) {
           if (listing?.paused_all) break;
           if (!runsFor(r, changes)) continue;
-          const result = await run(r, "change", null, [], about?.notice === true);
+          const result = await run(r, "change", null, [], about?.notice === true || about?.told === true, about?.told === true);
           if (about && r.template === "keep-sunday-covered" && result.status === "ok" && result.decided_for === about.plan_id) decided = true;
         }
         scheduleNext();

@@ -20,6 +20,8 @@ import {
 import { foundText, keptLines, noticedBadge, noticedChanges, noticedTitle } from "../src/responsibility-words.js";
 import { StepFailure, StepNotes } from "../src/harness-bridge.js";
 import { createProactive } from "../src/proactive.js";
+import { PC_KEYS, WAITING_KEY } from "../src/check-compare.js";
+import { runOf } from "../engine/closed-run.js";
 import { sundayProblem } from "../src/sunday-source.js";
 import { fakeNative as fakeInvoke } from "./harness-fakes.js";
 
@@ -1189,7 +1191,7 @@ describe("the native bridge", () => {
 
 describe("one change, one notice: the regular Sunday check and Keep Sunday covered together", () => {
   /** Both controllers wired as App.tsx wires them, on one clock, each with its own notice. */
-  function together(start: string, over: Partial<RunnerContext> = {}) {
+  function together(start: string, over: Partial<RunnerContext> = {}, sundayStore = memoryStore()) {
     let now = start;
     let change: ((c: SundayCapture) => void) | undefined;
     /** Keep Sunday covered's own check fails (and so it can't share the regular check's). */
@@ -1203,7 +1205,7 @@ describe("one change, one notice: the regular Sunday check and Keep Sunday cover
       quiet: DEFAULT_QUIET_HOURS, urgentWithinHours: 48, modelReady: false, ...over,
     };
     const proactive = createProactive({
-      store: memoryStore(), now: clock, timeZone: () => ET, check: async () => captureAt(now, change), notify: sundayNotice, problem: sundayProblem,
+      store: sundayStore, now: clock, timeZone: () => ET, check: async () => captureAt(now, change), notify: sundayNotice, problem: sundayProblem,
       timers: { setInterval: () => 0, clearInterval: () => {} },
     });
     const runner = createRunner({ native: fake.native, store: memoryStore(), now: clock, notify: runnerNotice });
@@ -1248,6 +1250,71 @@ describe("one change, one notice: the regular Sunday check and Keep Sunday cover
     const item = h.runner.view().noticed.find(i => i.trigger === "change")!;
     expect(item).toMatchObject({ kind: "found", notice: "sent", check: { plan_id: nov22Capture().plan_id } });
     expect(noticedChanges(item, names)).toContain("Avery Brightwater declined Greeter after confirming.");
+  });
+
+  it("changes a check while Ozzie was closed found go to Keep Sunday covered once, at the next check, with no second notice", async () => {
+    const store = memoryStore();
+    const h = together(FRI, {}, store);
+    await settle(h);
+    await h.runner.create(sunday());
+    await h.runner.tick();
+    const handed = vi.spyOn(h.runner, "changes");
+    // A check while Ozzie was closed (engine/closed-run.ts) at 4 PM finds the decline, sends its notice, and leaves the
+    // changes waiting; the page takes up what it wrote (reloadWhenStored).
+    const closed = "2026-11-20T16:00:00.000Z";
+    const values = Object.fromEntries([PC_KEYS.schedule, PC_KEYS.history, PC_KEYS.memory].map(k => [k, store.get(k)]));
+    const run = runOf({ device: "iphone", values: { ...values, "ozzie.settings.v1": JSON.stringify({ clientId: "", organization: "1001", serviceTypeId: "1500", planId: nov22Capture().plan_id }) },
+      now: closed, timeZone: ET, church: "1001", startedAt: closed, delivered: ["sent"],
+      reads: [{ serviceTypeId: "1500", planId: nov22Capture().plan_id, main: true, capture: captureAt(closed, decline) }] });
+    for (const [k, v] of Object.entries(run.writes)) store.set(k, v);
+    expect(JSON.parse(store.get(WAITING_KEY)!).entries).toEqual([expect.objectContaining({ told: true })]);
+    h.proactive.reload();
+    expect(h.proactive.view().history[0]).toMatchObject({ kind: "changes", trigger: "closed", notice: "sent" });
+
+    // An extra check someone asks for hands nothing on.
+    h.set("2026-11-20T16:20:00.000Z");
+    h.changeTo(decline);
+    await h.proactive.checkNow("manual");
+    expect(handed).not.toHaveBeenCalled();
+    // The next check on its own hands them on, once: Keep Sunday covered runs for them and sends no second notice.
+    h.set("2026-11-20T17:30:00.000Z");
+    await h.proactive.tick();
+    await vi.waitFor(() => expect(handed).toHaveBeenCalledTimes(1));
+    expect(handed.mock.calls[0]![1]).toEqual({ plan_id: nov22Capture().plan_id, notice: false, told: true });
+    await h.runner.tick();
+    await vi.waitFor(() => expect(h.runner.view().noticed.find(i => i.trigger === "change")).toBeDefined());
+    expect(h.runner.view().noticed.find(i => i.trigger === "change")).toMatchObject({ notice: "none" });
+    expect(h.notices()).toEqual([]);
+    expect(JSON.parse(store.get(WAITING_KEY)!).entries).toEqual([]);
+    // Opened again later: nothing is handed twice.
+    const again = createProactive({ store, now: () => "2026-11-20T19:00:00.000Z", timeZone: () => ET, check: async () => captureAt("2026-11-20T19:00:00.000Z", decline),
+      notify: vi.fn(async () => {}), problem: sundayProblem, timers: { setInterval: () => 0, clearInterval: () => {} } });
+    const onChanges = vi.fn(async () => false);
+    again.start({ context: () => ({ settings: { clientId: "", organization: "1001", serviceTypeId: "1500", planId: nov22Capture().plan_id }, rules: { sundayLeads: [], checkInAfterSundaysInARow: 3 },
+      status: { state: "connected", organization: "1001", checked_at_ms: null, source: "", problem: null } }), onStatus: () => {}, onCapture: () => {}, onChanges });
+    await again.checkNow("automatic");
+    expect(onChanges).not.toHaveBeenCalled();
+  });
+
+  it("changes a closed check couldn't tell of (no notice shown) are handed on as untold, so the job's own notice goes", async () => {
+    const store = memoryStore();
+    const h = together(FRI, {}, store);
+    await settle(h);
+    await h.runner.create(sunday());
+    await h.runner.tick();
+    const closed = "2026-11-20T16:00:00.000Z";
+    const values = Object.fromEntries([PC_KEYS.schedule, PC_KEYS.history, PC_KEYS.memory].map(k => [k, store.get(k)]));
+    const run = runOf({ device: "iphone", values: { ...values, "ozzie.settings.v1": JSON.stringify({ clientId: "", organization: "1001", serviceTypeId: "1500", planId: nov22Capture().plan_id }) },
+      now: closed, timeZone: ET, church: "1001", startedAt: closed, delivered: ["unavailable"],
+      reads: [{ serviceTypeId: "1500", planId: nov22Capture().plan_id, main: true, capture: captureAt(closed, decline) }] });
+    for (const [k, v] of Object.entries(run.writes)) store.set(k, v);
+    h.proactive.reload();
+    h.set("2026-11-20T17:30:00.000Z");
+    h.changeTo(decline);
+    await h.proactive.tick();
+    await h.runner.tick();
+    await vi.waitFor(() => expect(h.runner.view().noticed.find(i => i.trigger === "change")?.notice).toBe("sent"));
+    expect(h.notices()).toEqual(["needs-decision"]);
   });
 
   it("without a responsibility, the regular check sends its notice as before, straight away", async () => {

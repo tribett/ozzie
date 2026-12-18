@@ -7,7 +7,20 @@ use std::sync::{
 };
 use zeroize::Zeroizing;
 
-pub const REDIRECT_URI: &str = "http://127.0.0.1:42819/oauth/callback";
+/// Where Planning Center returns a sign-in on the Mac: Ozzie's own receiver on this Mac's loopback (callback.rs).
+pub const LOOPBACK_REDIRECT_URI: &str = "http://127.0.0.1:42819/oauth/callback";
+/// Where it returns one on an iPhone or Android phone (issue 76; phone_return.rs): a page of ozzie.church that the phone
+/// opens Ozzie for through a verified link. The website's `PHONE_RETURN_PATH` is this path (a web test holds them
+/// equal); the owner adds this address to Ozzie's Planning Center registration beside the loopback's.
+pub const PHONE_REDIRECT_URI: &str = "https://ozzie.church/auth/callback/planning-center";
+/// This build's return address, sent with the sign-in, checked on the way back and sent again with the code: the
+/// loopback on the Mac, the verified link on a phone.
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub const REDIRECT_URI: &str = LOOPBACK_REDIRECT_URI;
+/// This build's return address, sent with the sign-in, checked on the way back and sent again with the code: the
+/// loopback on the Mac, the verified link on a phone.
+#[cfg(any(target_os = "ios", target_os = "android"))]
+pub const REDIRECT_URI: &str = PHONE_REDIRECT_URI;
 /// An `error=` Planning Center sent back to the loopback: the person's refusal is `denied`; anything else ends
 /// the attempt as `cancelled`. Nothing is saved either way.
 fn browser_error(error: &str) -> AuthError {
@@ -18,6 +31,10 @@ fn browser_error(error: &str) -> AuthError {
     }
 }
 pub const ATTEMPT_LIFETIME_MS: u64 = 300_000;
+/// How long `end_waiting`, and a phone's return (phone_return.rs `return_to`), wait before looking again while another
+/// holds a sign-in that still waits: a return between taking the controller's operation and taking the attempt, which is
+/// a moment's work (review round 2, finding 1).
+pub(crate) const HELD_AGAIN: std::time::Duration = std::time::Duration::from_millis(10);
 /// One regular sign-in callback at a time in this process, from its token exchange to its save or
 /// its sign-out (`discard_unsaved`): a sign-in stopped before its write checks the saved sign-ins
 /// and revokes its credential before another regular sign-in callback can be handed one (issue 57,
@@ -26,6 +43,12 @@ pub const ATTEMPT_LIFETIME_MS: u64 = 300_000;
 /// safe in the app because the one fixed callback address already keeps a second receiver, and so
 /// a second callback, from running while the first one's receiver is alive.
 static SIGN_IN_TURN: Mutex<()> = Mutex::new(());
+/// The last number given out (`ConnectionStatus::began`): each connection as it is made, and each sign-in as it begins,
+/// gets one newer than every one before it in this run of Ozzie.
+static NUMBERS: AtomicU64 = AtomicU64::new(0);
+fn next_number() -> u64 {
+    NUMBERS.fetch_add(1, Ordering::SeqCst) + 1
+}
 /// How long before a saved sign-in's access token runs out (Planning Center's last two hours) a read
 /// renews it first (`AuthController::renew_if_due`): longer than a whole Sunday check and its waits.
 pub const RENEW_BEFORE_MS: u64 = 10 * 60_000;
@@ -426,6 +449,14 @@ pub struct ConnectionStatus {
     /// sign-in or check (`church_name`), when it did. Shown to the person only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub organization_name: Option<String>,
+    /// What this status is about (2026-12-10 review round 3, finding 4): the sign-in this connection began last, or,
+    /// before it began one, the connection itself, as a number newer than every one before it in this run of Ozzie
+    /// (`NUMBERS`), read with the status under the connection's own lock. A sign-in's statuses carry its number from
+    /// Waiting to how it ended (and `last_attempt` keeps it), and the connection a one-click sign-in hands over to
+    /// carries it on (`adopt_found`). A status with an older number was read before that sign-in began; one with a newer
+    /// number is about whatever replaced it (another sign-in, a check). The sign-in command answers with its sign-in's
+    /// number, so the page judges a sign-in only from its own statuses.
+    pub began: u64,
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 struct StoredConnection {
@@ -673,8 +704,10 @@ pub struct AuthController {
     quitting: AtomicBool,
     /// How many sign-out requests to Planning Center are under way (`revoke_quietly`); quitting waits for them only a moment.
     revoking: AtomicU64,
+    /// `state.status.began`, set with it under `state`, for the status `status_or_busy` answers while `state` is held.
+    began: AtomicU64,
 }
-struct Operation<'a>(&'a AtomicBool);
+pub(crate) struct Operation<'a>(&'a AtomicBool);
 impl Drop for Operation<'_> {
     fn drop(&mut self) {
         self.0.store(false, Ordering::SeqCst);
@@ -699,6 +732,7 @@ impl AuthController {
         let saved = read_private(store.as_ref(), &binding.workspace, &binding.organization)
             .map_err(AuthError::Store)?;
         let present = saved.is_some();
+        let began = next_number();
         let status = ConnectionStatus {
             state: if present {
                 ConnectionState::StoredUnchecked
@@ -714,6 +748,7 @@ impl AuthController {
             found: false,
             found_at_ms: None,
             organization_name: saved.as_deref().and_then(|bytes| stored_name(bytes)),
+            began,
         };
         drop(saved);
         Ok(Self {
@@ -738,6 +773,7 @@ impl AuthController {
             renewing: Mutex::new(()),
             quitting: AtomicBool::new(false),
             revoking: AtomicU64::new(0),
+            began: AtomicU64::new(began),
         })
     }
     pub fn new_with_sunday_authority(
@@ -779,6 +815,7 @@ impl AuthController {
         {
             return Err(AuthError::InvalidConfiguration);
         }
+        let began = next_number();
         Ok(Self {
             binding: Binding {
                 workspace: String::new(),
@@ -802,6 +839,7 @@ impl AuthController {
                     found: false,
                     found_at_ms: None,
                     organization_name: None,
+                    began,
                 },
                 unchecked_save: None,
                 nothing_stored: true,
@@ -816,6 +854,7 @@ impl AuthController {
             renewing: Mutex::new(()),
             quitting: AtomicBool::new(false),
             revoking: AtomicU64::new(0),
+            began: AtomicU64::new(began),
         })
     }
     /// Hands a finished one-click sign-in over to an ordinary controller bound to the
@@ -856,6 +895,9 @@ impl AuthController {
         drop(stored);
         {
             let mut state = bound.lock()?;
+            // The sign-in that connected goes on as this connection: its statuses keep that sign-in's number.
+            state.status.began = self.began();
+            bound.began.store(state.status.began, Ordering::SeqCst);
             state.status.state = ConnectionState::Connected;
             state.status.checked_at_ms = status.checked_at_ms;
             state.status.scopes = Some(scopes);
@@ -938,6 +980,11 @@ impl AuthController {
             .map_err(|_| AuthError::Busy)?;
         Ok(Operation(&self.busy))
     }
+    /// Tests only: this controller's operation, held as a return holds it from before it takes the attempt.
+    #[cfg(test)]
+    pub(crate) fn operation_for_test(&self) -> Result<Operation<'_>, AuthError> {
+        self.operation()
+    }
     fn check(&self, generation: u64, expires: Option<u64>) -> Result<(), AuthError> {
         if self.cancelled.load(Ordering::SeqCst)
             || generation != self.generation.load(Ordering::SeqCst)
@@ -983,6 +1030,7 @@ impl AuthController {
                 found: false,
                 found_at_ms: None,
                 organization_name: None,
+                began: self.began.load(Ordering::SeqCst),
             }),
             Err(std::sync::TryLockError::Poisoned(_)) => Err(AuthError::ProviderFailure),
         }
@@ -1013,6 +1061,11 @@ impl AuthController {
     /// Whether this controller was cancelled or interrupted.
     pub fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::SeqCst)
+    }
+    /// The number of the sign-in this connection began last, or of the connection itself before it began one
+    /// (`ConnectionStatus::began`). The app answers a sign-in with it.
+    pub fn began(&self) -> u64 {
+        self.began.load(Ordering::SeqCst)
     }
     /// Starts the default, least-privilege sign-in (`Scopes::Services`).
     pub fn begin(&self) -> Result<String, AuthError> {
@@ -1052,6 +1105,9 @@ impl AuthController {
         let mut inner = self.lock()?;
         self.check(generation, None)?;
         self.check_writer(generation, None, writer.as_ref())?;
+        // This sign-in's number, with its Waiting (`ConnectionStatus::began`).
+        inner.status.began = next_number();
+        self.began.store(inner.status.began, Ordering::SeqCst);
         inner.unchecked_save = None;
         inner.pending = Some(Attempt {
             state,
@@ -1082,6 +1138,83 @@ impl AuthController {
             state.status.organization_diagnostic = None;
             state.status.scopes = None;
         }
+    }
+    /// The sign-in attempt waiting for its return now (`begin_with`'s), by its generation: what a phone's sign-in sheet
+    /// is opened for, so its answer can reach that attempt alone (`end_waiting`). None when nothing waits.
+    pub fn waiting_attempt(&self) -> Option<u64> {
+        let state = self.lock().ok()?;
+        let attempt = state.pending.as_ref()?.generation;
+        self.waits(&state, attempt).then_some(attempt)
+    }
+    /// Whether `attempt` still waits for its return: not taken for checking, not ended, not run out of time, and not
+    /// stopped or replaced (each of which moves this controller's generation on).
+    pub fn is_waiting(&self, attempt: u64) -> bool {
+        self.lock().is_ok_and(|state| self.waits(&state, attempt))
+    }
+    fn waits(&self, state: &State, attempt: u64) -> bool {
+        !self.cancelled.load(Ordering::SeqCst)
+            && self.generation.load(Ordering::SeqCst) == attempt
+            && state
+                .pending
+                .as_ref()
+                .is_some_and(|a| a.generation == attempt && (self.now)() < a.expires)
+    }
+    /// Ends `attempt` where its return can no longer come (a phone's sign-in sheet that closed, failed, or handed back a
+    /// return the attempt refused; Android's page that couldn't open), and only while it still waits (`is_waiting`), all
+    /// under the lock its return takes it for checking under (`callback_at`): one whose return is being checked, that ran
+    /// out of time, or that Cancel, another sign-in or quitting stopped is left as it is. It touches this controller
+    /// alone, never the session's current one or the app's transitions, so it can't stop a sign-in that replaced this one:
+    /// replacing stops this controller first (`Connections::prepare`), and then nothing here waits. `problem` None ends it
+    /// as `cancel` does (cancelled); otherwise as failed, with that problem. True when it ended it.
+    ///
+    /// It first takes this controller's operation, which a return holds from before it takes the attempt until its check
+    /// ends (`callback_holding`). While another holds it and the attempt still waits, it waits for that one, then decides
+    /// (review round 2, finding 1): a return that took the attempt meanwhile is left to its check; one that was refused
+    /// let go of it, and the attempt ends here. Never an end in that moment between, which would take the attempt from
+    /// under a return and leave neither to connect.
+    pub fn end_waiting(&self, attempt: u64, problem: Option<AuthError>) -> bool {
+        self.end_waiting_with(attempt, problem, || {})
+    }
+    #[doc(hidden)]
+    pub fn end_waiting_with(
+        &self,
+        attempt: u64,
+        problem: Option<AuthError>,
+        while_recording: impl FnOnce(),
+    ) -> bool {
+        let _operation = loop {
+            match self.operation() {
+                Ok(operation) => break operation,
+                Err(_) if self.is_waiting(attempt) => std::thread::sleep(HELD_AGAIN),
+                Err(_) => return false,
+            }
+        };
+        {
+            let Ok(mut state) = self.lock() else {
+                return false;
+            };
+            if !self.waits(&state, attempt) {
+                return false;
+            }
+            // As `cancel`: every operation of this attempt fails its next check from now.
+            self.cancelled.store(true, Ordering::SeqCst);
+            self.generation.fetch_add(1, Ordering::SeqCst);
+            state.pending = None;
+            state.status.state = if problem.is_some() {
+                ConnectionState::Failed
+            } else {
+                ConnectionState::Cancelled
+            };
+            state.status.checked_at_ms = None;
+            state.status.problem = problem;
+            state.status.organization_diagnostic = None;
+            state.status.scopes = None;
+            while_recording();
+        }
+        if let Some((authority, controller)) = &self.sunday {
+            let _ = authority.retire_controller(controller, RetireReason::ExplicitCancel);
+        }
+        true
     }
     fn record(
         &self,
@@ -2124,19 +2257,25 @@ impl AuthController {
     /// token runs out within `RENEW_BEFORE_MS` by this controller's clock, or Planning Center already
     /// refused it (`identify`). Never waits for a Keychain write in progress (`status_or_busy`).
     pub fn renewal_due(&self) -> bool {
+        self.renewal_due_within(RENEW_BEFORE_MS)
+    }
+    /// `renewal_due` with its access token running out within `before_ms` rather than `RENEW_BEFORE_MS`: an iPhone
+    /// renews a sign-in that runs out within the next hour and a half while Ozzie is on screen, so checks while it is
+    /// closed find it fresh (owner decision 2026-12-08; src-tauri closed_check.rs `on_screen`).
+    pub fn renewal_due_within(&self, before_ms: u64) -> bool {
         // The clock is read before State is held, as everywhere a clock may reenter.
         let now = (self.now)();
         match self.state.try_lock() {
-            Ok(state) => self.due(&state, now),
+            Ok(state) => self.due(&state, now, before_ms),
             Err(_) => false,
         }
     }
-    fn due(&self, state: &State, now: u64) -> bool {
+    fn due(&self, state: &State, now: u64, before_ms: u64) -> bool {
         !self.is_cancelled()
             && state.status.state == ConnectionState::Connected
             && state
                 .runs_out
-                .is_some_and(|at| now.saturating_add(RENEW_BEFORE_MS) >= at)
+                .is_some_and(|at| now.saturating_add(before_ms) >= at)
     }
     /// Renews this connection's sign-in when it is due (`renewal_due`), once, through `refresh`, the
     /// renewal "Check saved connection" makes, with all of its guards: the church must still match,
@@ -2153,12 +2292,17 @@ impl AuthController {
     /// the renewed tokens and counts as renewed (`keep_renewed`); the read's own identity check
     /// then confirms the church before anything is read.
     pub fn renew_if_due(&self) -> Result<bool, crate::source::SourceError> {
+        self.renew_if_due_within(RENEW_BEFORE_MS)
+    }
+    /// `renew_if_due` for an access token running out within `before_ms` (`renewal_due_within`), the same renewal with
+    /// every one of its guards.
+    pub fn renew_if_due_within(&self, before_ms: u64) -> Result<bool, crate::source::SourceError> {
         let _turn = self.renewing.lock().unwrap_or_else(|e| e.into_inner());
         let now = (self.now)();
         let broken = |error| renewal_error(error, &Reached::default());
         let before = {
             let state = self.lock().map_err(broken)?;
-            if !self.due(&state, now) {
+            if !self.due(&state, now, before_ms) {
                 return Ok(false);
             }
             state.status.clone()
@@ -2318,9 +2462,9 @@ impl AuthController {
         })();
         self.record(generation, result, None, None)
     }
-    fn sunday_callback(&self, callback: &str) -> Result<ConnectionStatus, AuthError> {
+    fn sunday_callback(&self, callback: &str, redirect: &str) -> Result<ConnectionStatus, AuthError> {
         let url = url::Url::parse(callback).map_err(|_| AuthError::InvalidCallback)?;
-        if callback.split('?').next() != Some(REDIRECT_URI)
+        if callback.split('?').next() != Some(redirect)
             || url.fragment().is_some()
             || callback.len() > 8192
         {
@@ -2478,12 +2622,32 @@ impl AuthController {
         }
     }
     pub fn callback(&self, callback: &str) -> Result<ConnectionStatus, AuthError> {
+        self.callback_at(callback, REDIRECT_URI)
+    }
+    /// `callback` for a return that came back at `redirect`: this build's `REDIRECT_URI`, or in the tests the phone's
+    /// (phone_return.rs). Every check is the same whichever way it came.
+    pub(crate) fn callback_at(
+        &self,
+        callback: &str,
+        redirect: &str,
+    ) -> Result<ConnectionStatus, AuthError> {
         if self.sunday.is_some() {
-            return self.sunday_callback(callback);
+            return self.sunday_callback(callback, redirect);
         }
-        let _operation = self.operation()?;
+        let operation = self.operation()?;
+        self.callback_holding(operation, callback, redirect)
+    }
+    /// `callback_at`, by a return that holds this controller's operation already: from here until its check ends, the
+    /// attempt is this return's to take or refuse, and `end_waiting` waits for it (review round 2, finding 1). The tests
+    /// hold the operation themselves to stop a return exactly here.
+    pub(crate) fn callback_holding(
+        &self,
+        _operation: Operation<'_>,
+        callback: &str,
+        redirect: &str,
+    ) -> Result<ConnectionStatus, AuthError> {
         let url = url::Url::parse(callback).map_err(|_| AuthError::InvalidCallback)?;
-        if callback.split('?').next() != Some(REDIRECT_URI)
+        if callback.split('?').next() != Some(redirect)
             || url.fragment().is_some()
             || callback.len() > 8192
         {

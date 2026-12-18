@@ -9,6 +9,7 @@ import type { SundayRules } from "../../../core/src/sunday-capture.js";
 import { IMPORT_GROUPS, parseRulesFile, planImport, rulesFileOf, rulesFileText, rulesInFile, rulesLeftOutOfFile, type ImportGroup, type RulesFile, type RulesHere } from "../../../core/src/rules-file.js";
 import { Icon } from "./icons.js";
 import { useModal } from "./modal.js";
+import { useBackCloses } from "./back-button.js";
 
 /** The approved words (owner decision 2026-12-01, issue 67), said once here and tested. */
 export const SHARE_WORDS = {
@@ -128,6 +129,7 @@ export function AddPreview({ file, rules, here, now, onAdd, onCancel }: {
   const cancel = useRef<HTMLButtonElement>(null);
   // Cancel is where the keyboard starts: the safe answer. Everything under the question is inert while it is open.
   useModal(dialog, cancel);
+  useBackCloses(true, onCancel);
   const plan = planImport(file, rules, here, now());
   return <div className="quit-scrim">
     <div className="quit-question rules-preview" role="dialog" aria-modal="true" aria-labelledby="rules-preview-title" aria-describedby="rules-preview-body" ref={dialog}

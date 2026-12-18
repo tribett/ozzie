@@ -87,12 +87,16 @@ export const withKidsBackgroundChecks = (rules: SundayRules, on: boolean): Sunda
 /**
  * The brief as anything bound for a model sees it (agent tools, Ask, the shared check): background-check findings
  * and every "What I didn't check" line about background checks stay on this Mac (coordinator decision, review
- * M2/M3, 2026-11-14). Kids-team counts stay: they carry no more than placeholders and counts.
+ * M2/M3, 2026-11-14). Kids-team counts stay: they carry no more than placeholders and counts. So do the gaps that
+ * stand from check to check (sunday-brief.ts `standing_gaps`): a phone's words only, and whose background check is one
+ * is a background-check fact; nothing bound for a model reads them, and they are left out besides.
  */
 export function forModels(brief: SundayBrief): SundayBrief {
-  return { ...brief, findings: brief.findings.filter(f => f.kind !== "background-check"),
+  const models: SundayBrief = { ...brief, findings: brief.findings.filter(f => f.kind !== "background-check"),
     not_checked: brief.not_checked.filter(line => !line.startsWith(BACKGROUND_LINE)),
     ...(brief.hidden ? { hidden: brief.hidden.filter(h => h.finding.kind !== "background-check") } : {}) };
+  delete models.standing_gaps;
+  return models;
 }
 /** Rule 2 applies once a kids team is set, unless the church turned it off. */
 export const backgroundChecksOn = (rules: SundayRules) => kidsTeams(rules).length > 0 && rules.kidsBackgroundChecks !== false;
@@ -107,7 +111,8 @@ const relIds = (row: Row, key: string): string[] => {
 };
 const statusOf = (v: unknown) => v === "C" || v === "Confirmed" ? "C" : v === "U" || v === "Unconfirmed" ? "U" : v === "D" || v === "Declined" ? "D" : "?";
 const allOk = (reads: SundayRead[]) => reads.length > 0 && reads.every(r => r.outcome === "ok" && r.body);
-const unique = (ids: string[]) => [...new Set(ids)].sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
+/** Person ids, each once, in English number order ("9" before "10"), whatever the phone's language. */
+export const unique = (ids: Iterable<string>) => [...new Set(ids)].sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 export interface KidsContext {
@@ -120,7 +125,53 @@ export interface KidsContext {
   /** The words for the service's real day (service-day.ts); absent: the Sunday words. Display only. */
   words?: DayWords;
 }
-export interface KidsResult { findings: Finding[]; not_checked: string[] }
+export interface KidsResult {
+  findings: Finding[]; not_checked: string[];
+  /** Background checks for someone scheduled weren't read whole (not made, not answered, cut short): their findings can't show. */
+  unread?: true;
+  /**
+   * Of `unread`, a background-check read that was made didn't finish (took too long, cut short, Planning Center failing or
+   * busy: `passes`), so what it would show is unknown. Not a gap no read could finish: someone with no background-check
+   * read, a read not made, a date that can't be compared, a check whose fields can't be read (round 5 of the review of
+   * issue 76), nor a read that fails the same way on every check (`STANDS`, issue 96).
+   */
+  unfinished?: true;
+  /**
+   * Of `unread`, when every background check not read whole is a gap that stands from check to check: those people's
+   * Planning Center person ids (never a name), sorted. A phone names them in place of its general warning (sunday-brief.ts
+   * `standing_gaps`). Absent when any gap may clear next time: `unfinished`; someone with no background-check read (in a
+   * live check, on a kids team marked in Church rules after it, which the next check reads; review of ce3a5226, L2); or
+   * no read made for anyone confirmed or pending ("Check Planning Center again to include them").
+   */
+  standing?: string[];
+}
+
+/**
+ * How a background-check read that came back without a whole answer ended, when that is the same on every check, so the
+ * gap stands rather than clearing next time (owner decision 2026-12-09, issue 96). As the native check records them
+ * (core/native-auth/src/sunday_check.rs `Check::read`):
+ * - `denied`: Planning Center refused this login People's background checks (401/403). It counts against that endpoint
+ *   alone, and once it trips, the endpoint's later reads are recorded as denied unasked: a fact about what the login can
+ *   see, until someone changes its access.
+ * - `invalid-response`, `oversized`: "malformed pages are content facts, not a failing provider" (never a strike against
+ *   any breaker): the same page comes back the same way next time.
+ * - `not-found`: not recorded by the native check today (issue 98): a background check's 404 is recorded as
+ *   `provider-failure` (`Check::fetch`), so it passes, as a failing provider can't be told from it. One recorded for one
+ *   person would be a fact about that person.
+ * - `not-requested`: People isn't part of the connection.
+ * - `ok` without a body: an answer with nothing in it. The native check keeps every answered page's body, so only a
+ *   check saved some other way has one, and it reads the same again.
+ */
+const STANDS: ReadonlySet<string> = new Set(["denied", "invalid-response", "oversized", "not-found", "not-requested", "ok"]);
+/**
+ * Every other ending may not happen next time, so its gap passes (`unfinished`): `timeout` (took too long, or the check's
+ * time ran out before it started), `truncated` (pages that didn't tile: only partly read), `provider-failure` (transport,
+ * a 5xx, any 404 here), `rate-limited`, `rejected` (Planning Center refused the query, 400/422: not answered, so nothing
+ * about what is on file), `busy`, and anything else. A breaker that tripped records its tripping failure's reason for the
+ * reads it held back, so those are sorted by that reason too. Unknown endings pass: the general warning, and a phone
+ * holding a changed background check's skip, are the safe side.
+ */
+const passes = (read: SundayRead) => !STANDS.has(read.outcome);
 
 export function kidsFindings(capture: SundayCapture, rules: SundayRules, ctx: KidsContext): KidsResult {
   const teams = kidsTeams(rules);
@@ -154,7 +205,7 @@ export function kidsFindings(capture: SundayCapture, rules: SundayRules, ctx: Ki
     const own = members.filter(m => teamOf(m) === team.team_id);
     // Times this team serves: from its open positions and its people, service times only, in time order.
     const ids = new Set([...needs.filter(n => teamOf(n) === team.team_id).flatMap(n => relIds(n, "time")), ...own.flatMap(m => relIds(m, "times"))]);
-    const served = [...ids].filter(id => times.has(id)).sort((a, b) => times.get(a)!.starts_at.localeCompare(times.get(b)!.starts_at));
+    const served = [...ids].filter(id => times.has(id)).sort((a, b) => times.get(a)!.starts_at.localeCompare(times.get(b)!.starts_at, "en"));
     const placed = (m: Row) => relIds(m, "times").some(id => times.has(id));
     const unplacedWith = (status: string) => unique(own.filter(m => statusOf(m.attributes?.status) === status && !placed(m)).flatMap(m => relIds(m, "person")));
     const unplaced = unplacedWith("C"), unplacedUnread = unplacedWith("?");
@@ -222,22 +273,34 @@ export function kidsFindings(capture: SundayCapture, rules: SundayRules, ctx: Ki
   // The native check reads background checks for the same people, confirmed and pending first (sunday_check.rs
   // `background_people`), but its Services read refuses a page with a status it doesn't know, so in practice no read is made
   // for someone whose answer couldn't be read. With no one confirmed or pending here nothing was read, and the others are
-  // named by number, never "check again".
-  if (!reads.length) return { findings, not_checked: [...not_checked, unreadOnly.size === scheduled.size
-    ? `Background checks for ${plural(unreadOnly.size, "person", "people")} weren't part of this check.`
-    : "Background checks weren't part of this check. Check Planning Center again to include them."] };
-  if (reads.every(r => r.outcome === "not-requested")) return { findings, not_checked: [...not_checked,
+  // named by number, never "check again". No read is never a gap a phone names (`standing`): it may clear next time.
+  if (!reads.length) return { findings, unread: true,
+    not_checked: [...not_checked, unreadOnly.size === scheduled.size
+      ? `Background checks for ${plural(unreadOnly.size, "person", "people")} weren't part of this check.`
+      : "Background checks weren't part of this check. Check Planning Center again to include them."] };
+  if (reads.every(r => r.outcome === "not-requested")) return { findings, unread: true, standing: unique([...scheduled.keys()]), not_checked: [...not_checked,
     "Background checks weren't checked: this Planning Center connection doesn't include People. Reconnect with Calendar, People and Groups in Settings to check them."] };
 
   type Outcome = { person: string; state: "on-file" | "none-current" | "expires-before-sunday" | "expires-on-sunday" | "no-date"; checked_at: string; rows: number };
   const gaps = new Map<string, Set<string>>();
   const gap = (text: string, person: string) => gaps.set(text, (gaps.get(text) ?? new Set()).add(person));
   const results: Outcome[] = [];
+  // Every gap is one of three: a read that may finish next time (`unfinished`); a person with no read (`notRead`), which
+  // isn't one (round 5: a background check's skip goes as before) yet may clear next time, so it is never named; or a
+  // person whose gap stands. No read is, in a live check, never someone past the people it reads (that bound cuts the plan's
+  // team_members read short, sunday_check.rs `bound`, so the check failed), but a kids team marked in Church rules after
+  // it, which the next check reads (review of ce3a5226, L2).
+  let unfinished = false, notRead = false;
+  const standing = new Set<string>();
   for (const person of scheduled.keys()) {
     const own = reads.filter(r => r.people_person_id === person);
-    if (!own.length) { gap("weren't part of this check", person); continue; }
+    if (!own.length) { notRead = true; gap("weren't part of this check", person); continue; }
     const failed = own.find(r => (r.outcome !== "ok" && r.outcome !== "truncated") || !r.body);
-    if (failed) { gap(failed.outcome === "denied" ? "denied" : failed.outcome === "timeout" ? "took too long" : "couldn't be read", person); continue; }
+    if (failed) {
+      if (passes(failed)) unfinished = true;
+      else standing.add(person);
+      gap(failed.outcome === "denied" ? "denied" : failed.outcome === "timeout" ? "took too long" : "couldn't be read", person); continue;
+    }
     const checked_at = own.map(r => r.checked_at).sort()[0]!;
     const cleared = own.flatMap(r => rows(r.body!.data)).filter(c => c.type === "BackgroundCheck" && CLEARED.has(c.attributes?.status as string) &&
       relIds(c, "person")[0] === person);
@@ -255,8 +318,8 @@ export function kidsFindings(capture: SundayCapture, rules: SundayRules, ctx: Ki
       else state = latest > ctx.sundayDate ? "on-file" : latest === ctx.sundayDate ? "expires-on-sunday" : "expires-before-sunday";
     }
     // A partly read list proves a current check it shows, never the lack of one.
-    if (partial && state !== "on-file") { gap("only partly read", person); continue; }
-    if (unreadable && state !== "on-file") { gap("couldn't be read", person); continue; }
+    if (partial && state !== "on-file") { unfinished = true; gap("only partly read", person); continue; }
+    if (unreadable && state !== "on-file") { standing.add(person); gap("couldn't be read", person); continue; }
     results.push({ person, state, checked_at, rows: own.reduce((n, r) => n + rows(r.body!.data).length, 0) });
   }
   // No cleared check visible in any read that answered can also mean this login can't see background checks,
@@ -266,7 +329,7 @@ export function kidsFindings(capture: SundayCapture, rules: SundayRules, ctx: Ki
   const nothingVisible = basis.length > 0 && basis.every(r => r.rows === 0);
   for (const r of results) {
     if (r.state === "on-file") continue;
-    if (r.state === "no-date") { gap("no-date", r.person); continue; }
+    if (r.state === "no-date") { standing.add(r.person); gap("no-date", r.person); continue; }
     const m = scheduled.get(r.person)!;
     const team = teamOf(m)!;
     const time = relIds(m, "times").find(id => times.has(id));
@@ -292,5 +355,6 @@ export function kidsFindings(capture: SundayCapture, rules: SundayRules, ctx: Ki
     "no-date": n => `Background checks for ${plural(n, "person", "people")}: the expiry date couldn't be compared with ${dateOf}.`,
   };
   for (const [text, people] of gaps) not_checked.push((GAP_TEXT[text] ?? (n => `Background checks for ${plural(n, "person", "people")}: ${text}.`))(people.size));
-  return { findings, not_checked };
+  return { findings, not_checked, ...(gaps.size ? { unread: true as const } : {}), ...(unfinished ? { unfinished: true as const } : {}),
+    ...(gaps.size && !unfinished && !notRead ? { standing: unique([...standing]) } : {}) };
 }

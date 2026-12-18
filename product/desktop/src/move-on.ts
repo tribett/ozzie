@@ -69,17 +69,30 @@ export type MoveOn =
   | { kind: "waiting"; passed: string; line: string };
 
 /**
- * Decides whether to move on, and to what: asks `nextPlan` (onboarding-bridge.ts `onboarding.nextPlan`) for the same
- * service's first plan after the passed plan's local date only when that date has passed. A failed ask rejects as the
- * bridge does; the caller keeps the plan it has and tries again at the next check.
+ * The passed plan's last local date when its day has passed and Ozzie moves on (`moveOn`), else null: the plan stays.
+ * The next plan is then asked for after that date.
  */
-export async function moveOn(watched: WatchedPlan, zone: string | null, now: string,
-  nextPlan: (serviceTypeId: string, afterDate: string) => Promise<PlanOption | null>): Promise<MoveOn> {
+export function passedDay(watched: WatchedPlan, zone: string | null, now: string): string | null {
   const passed = planLocalDate(watched, zone);
-  if (!passed || !hasPassed(watched, zone, now)) return { kind: "stay" };
-  const next = await nextPlan(watched.serviceTypeId, passed);
+  return passed && hasPassed(watched, zone, now) ? passed : null;
+}
+/** What moving on comes to once the next plan after `passed` is known (`next`: null while none is planned). */
+export function movedTo(watched: WatchedPlan, zone: string | null, passed: string, next: PlanOption | null): Exclude<MoveOn, { kind: "stay" }> {
   // Never "moves" to the same plan, or to one that isn't after the passed day (a fallback list may hold it).
   const nextDate = next ? planLocalDate(next, zone) : null;
   if (!next || next.id === watched.planId || !nextDate || nextDate <= passed) return { kind: "waiting", passed, line: waitingText(watched.serviceName) };
   return { kind: "moved", plan: next, passed, line: movedText(next, watched.serviceName, passed, zone) };
+}
+
+/**
+ * Decides whether to move on, and to what: asks `nextPlan` (onboarding-bridge.ts `onboarding.nextPlan`) for the same
+ * service's first plan after the passed plan's local date only when that date has passed. A failed ask rejects as the
+ * bridge does; the caller keeps the plan it has and tries again at the next check. A check while Ozzie is closed decides
+ * the same way (`passedDay`, then `movedTo`; engine/closed-run.ts), with native code's own `next_plan` read.
+ */
+export async function moveOn(watched: WatchedPlan, zone: string | null, now: string,
+  nextPlan: (serviceTypeId: string, afterDate: string) => Promise<PlanOption | null>): Promise<MoveOn> {
+  const passed = passedDay(watched, zone, now);
+  if (!passed) return { kind: "stay" };
+  return movedTo(watched, zone, passed, await nextPlan(watched.serviceTypeId, passed));
 }

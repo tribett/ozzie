@@ -1,4 +1,4 @@
-use crate::oauth::{AuthController, AuthError, REDIRECT_URI, SundayReceiverDecision};
+use crate::oauth::{AuthController, AuthError, LOOPBACK_REDIRECT_URI, SundayReceiverDecision};
 use std::{
     io::{Read, Write},
     net::{TcpListener, TcpStream},
@@ -149,7 +149,7 @@ fn read_callback(stream: &mut TcpStream) -> Result<String, AuthError> {
         .ok_or(AuthError::InvalidCallback)?;
     Ok(format!(
         "{}{}",
-        &REDIRECT_URI[..REDIRECT_URI.len() - "/oauth/callback".len()],
+        &LOOPBACK_REDIRECT_URI[..LOOPBACK_REDIRECT_URI.len() - "/oauth/callback".len()],
         target.as_str()
     ))
 }

@@ -12,6 +12,7 @@ import { cannotSee, howToConnect, noOneToList } from "../../../core/src/church-s
 import { isKnownZone, SYSTEM_IDS, SYSTEMS, untimed, type SystemId } from "../../../core/src/church-systems/types.js";
 import { isDateOnly } from "../../../core/src/read-result.js";
 import { buildVariant, keychainName, type BuildVariant } from "./build-variant.js";
+import { deviceStorage } from "./device-storage.js";
 
 /** The church's main system: the one its services, roles and volunteers live in. */
 export type MainSystem = "planning-center" | "b1" | "breeze" | "genesis";
@@ -97,7 +98,7 @@ export function readChurchSystem(raw: string | null): ChurchSystemState {
   } catch { return { ...NO_SYSTEM }; }
 }
 type Store = Pick<Storage, "getItem" | "setItem">;
-const browser = (): Store | null => { try { return typeof localStorage === "undefined" ? null : localStorage; } catch { return null; } };
+const browser = (): Store | null => deviceStorage();
 /** This Mac's record of the church's system. Per-device; never synced. */
 export function churchSystemStore(store: Store | null = browser()) {
   const get = (): ChurchSystemState => { try { return readChurchSystem(store?.getItem(KEY) ?? null); } catch { return { ...NO_SYSTEM }; } };

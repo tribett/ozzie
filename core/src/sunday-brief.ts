@@ -4,7 +4,7 @@ import { evaluateCoverage, type CandidateAssessment, type CoverageResult, type P
 import { churchTimeZone, planDate, planStart } from "./church-time.js";
 import { plainIssues, roleFacts } from "./coverage-words.js";
 import { applyFeedback, briefTarget, feedbackOf, type CorrectionEntry, type StopEntry } from "./finding-feedback.js";
-import { kidsFindings } from "./kids-rules.js";
+import { kidsFindings, unique } from "./kids-rules.js";
 import { captureToCoverage, isChurchRead, isKidsRead, isOperationsRead, LIVE_CHECK_VALID_MS, ORGANIZATION_COLLECTION, servingStreaks, type SundayCapture, type SundayRead, type SundayRules } from "./sunday-capture.js";
 import type { DecidedBrief } from "./sunday-decisions.js";
 import type { SundayOperations } from "./operations-capture.js";
@@ -133,6 +133,20 @@ export const rosterNeedsYou = (roster: Roster): RosterRole[] =>
   roster.roles.filter(r => r.waiting.length > 0 || (r.yes.length === 0 && r.unknown.length === 0));
 /** One scheduled position as read, so a filled gap can be told apart from a person's decision. */
 export interface PositionStatus { team_id: string; name: string; remaining: number | null; pending: number; lead: PositionAssessment["lead"] }
+/**
+ * What left a check read in part when each of it stands from check to check, so checking again won't clear it (owner
+ * decisions 2026-12-09, issues 76 and 96), by Planning Center person id only, never a name, each list sorted. A phone
+ * names them in place of its general warning ("Ozzie couldn't check 1 person's repeating blockouts.", desktop
+ * sunday-page.tsx `phoneGap`). The Mac says what it always said: the not_checked lines.
+ */
+export interface StandingGaps {
+  /** People scheduled whose blockouts couldn't be checked against their serving time because one of them repeats (a repeating blockout isn't placed on dates, sunday-capture.ts). */
+  blockouts_repeating: string[];
+  /** People scheduled whose blockouts couldn't be checked for another reason: a blockout whose times can't be read. */
+  blockouts_other: string[];
+  /** People on a kids team whose background check is a gap that stands (kids-rules.ts `standing`). */
+  background_checks: string[];
+}
 export interface SundayBrief {
   mode: SundayCapture["kind"] | "fictional";
   /**
@@ -164,6 +178,31 @@ export interface SundayBrief {
   status: CoverageResult["status"];
   /** A live check older than LIVE_CHECK_VALID_MS: still shown, never treated as current. */
   stale: boolean;
+  /**
+   * Something a finding could come from wasn't read whole: a read that failed, background checks or blockouts that couldn't
+   * be checked, or a church system's check held back while its time zone waits. What it would show is unknown, never gone
+   * (a phone forgets a skipped finding only after a check without this, phone-skips.ts). Absent on a whole check.
+   */
+  partial?: true;
+  /**
+   * Of `partial`, a People background-check read for someone scheduled on a kids team was made and didn't finish: it took
+   * too long, was cut short, or Planning Center failed or was busy (kids-rules.ts `unfinished`). Those reads aren't
+   * Services reads, so they aren't in `sources.failed`, and whether one person's background check is a decision or Worth a
+   * look turns on everyone's: a phone forgets a skipped background check that a check shows changed only after one without
+   * this (phone-skips.ts, round 4 of the review). A gap no read could finish isn't this (someone with no background-check
+   * read, a date that can't be compared, a check whose fields can't be read; round 5; a read that fails the same way on
+   * every check, issue 96), or such a plan would keep a changed one skipped for good. Absent otherwise.
+   */
+  background_checks_unfinished?: true;
+  /**
+   * Of `partial`, when every part not read whole is a gap that stands from check to check (StandingGaps): a scheduled
+   * person's blockouts that couldn't be checked, a background check that stands (kids-rules.ts `standing`). Absent while
+   * anything else left the check read in part (a read that failed, a background-check read that may finish next time or
+   * wasn't made for someone, which the next check may make), and on a whole check. Planning Center only: a church system's
+   * brief (church-systems/brief.ts) never has it, so a phone says its general warning there. Never reaches a model
+   * (kids-rules.ts `forModels`).
+   */
+  standing_gaps?: StandingGaps;
   sources: { reads: number; failed: { collection: string; outcome: string }[] };
   findings: Finding[];
   /** Findings the person's Church rules set aside ("Stop flagging this", "This isn't right"), and which entry did. Absent when none. */
@@ -451,7 +490,11 @@ export function buildSundayBrief(capture: SundayCapture, rules: SundayRules, now
     });
   }
   // Blockouts of people scheduled that couldn't be checked (a repeating one isn't placed on dates): never read as clear.
-  const uncheckedBlockouts = new Set(result.issues.filter(i => i.code === "blockout-unverified").map(i => i.person_id)).size;
+  // Each stands from check to check: a person's blockouts are unknown when one repeats (sunday-capture.ts), and otherwise
+  // a blockout's times can't be read; a read that didn't finish is never this (coverage.ts reports it as a scope).
+  const blockoutGaps = new Set(result.issues.filter(i => i.code === "blockout-unverified").map(i => i.person_id));
+  const uncheckedBlockouts = blockoutGaps.size;
+  const repeats = new Set(mapped.input.positions.flatMap(p => p.scheduled ?? []).filter(s => s.blockouts.value === null).map(s => s.person_id));
   for (const s of servingStreaks(capture, rules.checkInAfterSundaysInARow)) {
     findings.push({
       id: `streak:${s.person_id}`, key: JSON.stringify(["streak", s.person_id]), kind: "streak", tone: "look", person_id: s.person_id, sundays: s.sundays,
@@ -483,10 +526,20 @@ export function buildSundayBrief(capture: SundayCapture, rules: SundayRules, now
   });
   // What the person said on earlier cards, applied to this check. A check that couldn't be completed always shows.
   const kept = applyFeedback(findings, f => briefTarget(f, capture.plan_id, mapped.plan.dates), feedbackOf(rules));
+  const partial = failed.length > 0 || kids.unread === true || uncheckedBlockouts > 0;
+  // Read in part only by gaps that stand: no read failed, and every background check not read whole stands.
+  const standing_gaps: StandingGaps | null = partial && !failed.length && (!kids.unread || kids.standing) ? {
+    blockouts_repeating: unique([...blockoutGaps].filter((id): id is string => id !== null && repeats.has(id))),
+    blockouts_other: unique([...blockoutGaps].filter((id): id is string => id !== null && !repeats.has(id))),
+    background_checks: kids.standing ?? [],
+  } : null;
   return {
     mode: fictional ? "fictional" : capture.kind,
     plan: { id: capture.plan_id, ...mapped.plan, date: planDate(mapped.plan.sort_date), starts_at: planStart(mapped.plan.sort_date, time_zone) },
     time_zone, times, day, checked_at, completed_at: capture.completed_at, status: result.status, stale,
+    ...(partial ? { partial: true as const } : {}),
+    ...(kids.unfinished ? { background_checks_unfinished: true as const } : {}),
+    ...(standing_gaps ? { standing_gaps } : {}),
     sources: { reads: services.length, failed },
     findings: kept.shown,
     ...(kept.hidden.length ? { hidden: kept.hidden.map(h => ({ finding: h.item, entry: h.entry })) } : {}),

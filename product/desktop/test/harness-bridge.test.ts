@@ -333,6 +333,8 @@ describe("Sunday checks in the ledger", () => {
       [{ "sunday-check": "busy" }, "cancelled"], [{ "sign-in-not-renewed": "busy" }, "cancelled"], [{ "sunday-check": "cancelled" }, "cancelled"],
       [{ "sign-in-not-renewed": "cancelled" }, "cancelled"], [{ "sign-in-not-renewed": "locked" }, "cancelled"], [{ "sunday-check": "locked" }, "cancelled"],
       [{ authentication: { store: "locked" } }, "cancelled"],
+      // Given up waiting for a check while Ozzie is closed (review 3, L1): busy too.
+      [{ "sunday-check": "busy-closed" }, "cancelled"],
       // Planning Center out of reach, and anything not known.
       [{ "sign-in-not-renewed": "provider-failure" }, "provider-failure"], [{ "sunday-check": "provider-failure" }, "provider-failure"], [undefined, "provider-failure"],
     ] as const) expect(checkFailure(error), JSON.stringify(error)).toBe(code);

@@ -18,6 +18,8 @@ import { dayName, pageRef, procedurePurpose, SERVICES } from "./day-phrases.js";
 import { procedureTitle } from "./harness-words.js";
 import { ProcedureBody } from "./procedure-text.js";
 import { RulesShare, type RulesFilePanels } from "./rules-share.js";
+import { onPhone } from "./phone.js";
+import { onThisPhone } from "./phone-words.js";
 import { SuggestedRules } from "./suggested-rules.js";
 import type { RulesHere } from "../../../core/src/rules-file.js";
 
@@ -30,6 +32,8 @@ export function withRoomRule(rules: SundayRules, room_id: string, next: { setup_
 }
 
 export const PROCEDURES_TITLE = "What the AI is asked to do";
+/** Under that heading on a phone (issue 76): the steps are shown, but a phone can't set up AI yet, so nothing uses them. */
+export const PROCEDURES_PHONE = "AI can't be set up on this phone yet, so Ozzie doesn't use these steps here.";
 /**
  * What the AI is asked to do: each procedure the AI follows when Ozzie asks it for help, by title and purpose, with its
  * exact text under "See how this works" (the heading says what the text below it says: review H, L6). The title and
@@ -47,6 +51,7 @@ export function HowOzzieChecks({ procedures, focus = null, day }: { procedures: 
   return <section className="find how-checks" aria-labelledby="how-checks-title">
     <h2 id="how-checks-title" className="h3">{PROCEDURES_TITLE}</h2>
     <p className="find-body">These are the steps the AI follows when Ozzie asks it for help: answering a question in Ask, writing up a job Ozzie keeps an eye on, and looking at who could help with a role. Ozzie's own checks of {SERVICES} don't use them. They can't be changed here, and none of them changes anything in Planning Center.</p>
+    {onPhone() && <p className="find-body">{onThisPhone(PROCEDURES_PHONE)}</p>}
     {procedures.map(p => <div key={p.id} id={`procedure-${p.id}`} className="procedure">
       <p className="bold">{procedureTitle(p.title, d) ?? p.title}</p>
       <p className="small">{procedurePurpose(p.purpose, d)}</p>
@@ -210,7 +215,8 @@ export function RulesPage({ rules, onChange, positions, leaders = {}, names = {}
     </section></>}
     {notice}
     <FromYourCards feedback={controls} />
-    {here && <RulesShare rules={rules} onChange={onChange} here={here} {...(panels ? { panels } : {})} />}
+    {/* Sharing rules saves and opens a file through the Mac's own windows (rules_file.rs, macOS only): not on a phone yet. */}
+    {here && !onPhone() && <RulesShare rules={rules} onChange={onChange} here={here} {...(panels ? { panels } : {})} />}
     {/* The AI's procedures read Planning Center's checks only (Ask, jobs, who could help): not shown for another system. */}
     {!other && procedures && procedures.length > 0 && <HowOzzieChecks procedures={procedures} focus={focus} day={procedureDay} />}
   </div>;

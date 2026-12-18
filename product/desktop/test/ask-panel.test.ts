@@ -10,7 +10,7 @@ import { buildSundayBrief } from "../../../core/src/sunday-brief.js";
 import { nov22Capture } from "../../../core/src/fictional-sunday.js";
 import { ChooseAiContext } from "../src/ai-line.js";
 import { NEEDS_AI } from "../src/ai-words.js";
-import { Answer, ASK_ABOUT, ASK_INTRO, ASK_NOTE, AskCard, AskPanel, EARLIER_SHOWN, HowItWorks, isCardsRequest, isHelpRequest, routeQuestion, TurnBody, turnAnnouncement, type Turn } from "../src/ask-panel.js";
+import { Answer, ASK_ABOUT, ASK_INTRO, ASK_NOTE, AskCard, AskPanel, EARLIER_SHOWN, HowItWorks, answersWithoutAi, isCardsRequest, isHelpRequest, routeQuestion, TurnBody, turnAnnouncement, type Turn } from "../src/ask-panel.js";
 import type { Parsed } from "../../../core/src/harness/responsibilities.js";
 import { App } from "../src/App.js";
 import { askOzzie, createAppHarness, type AskTurn, type ShownAnswer } from "../src/harness-bridge.js";
@@ -377,6 +377,25 @@ describe("Ask before anything is connected, and what Ozzie can do (owner decisio
     expect(routeQuestion("Has Blake been screened?", { ...none, brief: fictional, canAsk: true })).toEqual({ kind: "ask" });
     expect(routeQuestion("Is the nursery ready?", { ...none, brief: fictional, modelReady: true })).toEqual({ kind: "loading" });
     expect(routeQuestion("Is the nursery ready?", { ...none, brief: fictional, modelReady: true, canAsk: true })).toEqual({ kind: "ask" });
+  });
+
+  it("says which questions Ask answers itself, with no AI (Find's row on a phone, re-review L2)", () => {
+    const plan = { kind: "plan" } as unknown as Exclude<Parsed, { kind: "none" }>;
+    const parse = (t: string): Parsed => /keep an eye/iu.test(t) ? plan : { kind: "none" } as Parsed;
+    const phone = { brief: fictional, modelReady: false, canAsk: true, parse };
+    const without = (typed: string, s: Parameters<typeof routeQuestion>[1] = phone) => answersWithoutAi(routeQuestion(typed, s), s.modelReady);
+    expect(without("What can you do?")).toBe(true);
+    expect(without("Keep an eye on Sunday")).toBe(true);
+    expect(without("Is the nursery ready?")).toBe(true);
+    // Cards are only pointed to, nothing read yet is only a next step, and the rest waits for AI.
+    expect(without("Read these visitor cards")).toBe(false);
+    expect(without("Is the nursery ready?", { ...phone, brief: null })).toBe(false);
+    expect(without("Who could cover Greeter?")).toBe(false);
+    expect(without("Is the nursery ready?", { ...phone, canAsk: false })).toBe(false);
+    expect(without("Is the nursery ready?", { ...phone, modelReady: true })).toBe(false);
+    expect(answersWithoutAi({ kind: "start" }, false)).toBe(false);
+    expect(answersWithoutAi({ kind: "cards" }, false)).toBe(false);
+    expect(answersWithoutAi({ kind: "loading" }, false)).toBe(false);
   });
 
   it("lists what Ozzie can do here and what it never does, with nothing sent", () => {

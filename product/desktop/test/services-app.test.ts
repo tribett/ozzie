@@ -8,7 +8,7 @@
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installFakeDom } from "./fake-dom.js";
-import { nov22Capture } from "../../../core/src/fictional-sunday.js";
+import { nov22Capture, PEOPLE, TEAMS } from "../../../core/src/fictional-sunday.js";
 import { buildSundayBrief } from "../../../core/src/sunday-brief.js";
 import { wednesdayCapture, wednesdayWithOperations } from "../../../core/test/fixtures/service-days/wednesday.js";
 import { withFictionalOperations } from "../../../core/src/fictional-operations.js";
@@ -22,6 +22,8 @@ const native = vi.hoisted(() => ({
   ownTeams: false,
   /** Changes in Planning Center turned on for the church (native `changes_status`); otherwise that call never answers. */
   changes: false,
+  made: false,
+  answer: null as (() => void) | null,
   /** An AI model set up on this Mac (native `model_status`), answering every step with a scripted look (`agent_step`). */
   model: false,
   /** Every request the scripted model received, exactly as sent. */
@@ -61,6 +63,12 @@ vi.mock("@tauri-apps/api/core", () => ({
       case "list_sunday_recordings": return native.recordings.filter(r => r.organization === args.organization);
       case "pick_service": return native.pick;
       case "changes_status": return native.changes ? { organization: ORG, on: true } : new Promise(() => {});
+      case "load_sunday_recording": return { ...nov22Capture(), kind: "recording" };
+      case "delete_sunday_recordings": native.recordings = []; return null;
+      case "change_confirm": return native.made ? { result: "made", record: {
+        action: "added-unconfirmed", organization: ORG, service_type: SUNDAY_MORNING.id, plan: "92902197", team: TEAMS.greeter,
+        role: "Greeter", person: PEOPLE.riley, sunday: "2026-11-22", row: "88001", sent_at: new Date().toISOString(),
+      } } : new Promise(resolve => { native.answer = () => resolve({ result: "not-made", reason: "already-on-plan" }); });
       // One change got ready, as native answers after reading Planning Center again: for the plan asked about, on its day.
       case "change_prepare": {
         const youth = args.plan === "94000001";
@@ -123,7 +131,7 @@ const CONNECTED = { state: "connected", organization: ORG, checked_at_ms: Date.p
 
 let unmount: (() => Promise<void>) | null = null;
 beforeEach(() => { vi.useFakeTimers({ shouldAdvanceTime: true }); vi.setSystemTime(new Date("2026-11-20T15:00:00Z")); native.status = null; native.pick = null;
-  native.calls = []; native.recordings = []; native.ownTeams = false; native.changes = false; native.model = false; native.steps = []; native.operations = false;
+  native.calls = []; native.recordings = []; native.ownTeams = false; native.changes = false; native.made = false; native.model = false; native.steps = []; native.operations = false;
   native.sameDay = false; native.mainRoomsFail = false; kept.clear(); });
 afterEach(async () => { await unmount?.(); unmount = null; vi.useRealTimers(); });
 
@@ -176,8 +184,8 @@ const checked = () => native.calls.filter(([c]) => c === "check_sunday").map(([,
  * First run as a church with one service: connect, Allow, the service picked by itself and read, then No AI for now.
  * `scopes`: what the sign-in was granted (People too lets the change be offered).
  */
-async function oneService(scopes?: string) {
-  native.pick = pickReply(SUNDAY_MORNING);
+async function oneService(scopes?: string, first = SUNDAY_MORNING) {
+  native.pick = pickReply(first);
   const app = await launch();
   if (dom.seen().includes("What does your church use?")) await press(app, "Planning Center");
   await press(app, "Next"); await press(app, "Next"); await press(app, "Get started");
@@ -419,6 +427,21 @@ describe("the add confirmation names the service it adds to, the first one too (
     return shown;
   }
 
+  it("numbers same-name Add buttons in page order when the additional service is earlier", async () => {
+    native.changes = true;
+    const later = { ...YOUTH_NIGHT, name: SUNDAY_MORNING.name };
+    const app = await oneService("services-and-operations", later);
+    await go(app, "Services");
+    native.pick = pickReply(SUNDAY_MORNING, later);
+    await press(app, "Watch another service");
+    await press(app, "Watch Sunday Morning");
+    await waitFor(app, "For this Sunday only");
+    expect(addRiley().map(b => {
+      const id = b.getAttribute?.("aria-labelledby")?.split(" ")[1];
+      return nodes().find(n => n.getAttribute?.("id") === id)?.textContent;
+    })).toEqual(["Thornbury, Sunday Morning, 1 of 2", "Thornbury, Sunday Morning, 2 of 2"]);
+  }, 120_000);
+
   it("with one service, the title names that service and its day", async () => {
     native.changes = true;
     const app = await oneService("services-and-operations");
@@ -513,6 +536,133 @@ describe("another service's cards: the leader's own mark and the AI look, each a
     for (let i = 0; i < 40 && !shown(); i++) { await act(async () => { await vi.advanceTimersByTimeAsync(500); }); await app.settle(5); }
     greeterCard(partOf("Youth Night"));
   }
+
+  it("keeps a real removal out of the fictional example, and within reach everywhere else", async () => {
+    native.changes = native.made = true;
+    const app = await oneService("services-and-operations");
+    await go(app, "Services");
+    await press(app, "Add Riley to Greeter in Planning Center…");
+    await press(app, "Add Riley — I'll send the request in Planning Center");
+    const undo = "Take Riley off again";
+    await waitFor(app, undo);
+    await press(app, "Show the last saved check");
+    expect(dom.seen()).toContain("Saved copy");
+    expect(dom.button(undo)).not.toBeNull(); // The same church and the same Riley: still theirs to take off.
+    await go(app, "Settings");
+    await press(app, "Delete saved checks");
+    await press(app, "Yes, delete");
+    await go(app, "Services");
+    await press(app, "See a fictional example");
+    expect(dom.seen()).toContain("Example church, not real.");
+    if (dom.button(undo)) await press(app, undo);
+    expect(native.calls.filter(([c]) => c === "change_undo")).toEqual([]);
+    expect(dom.seen()).not.toContain("Ozzie sent Riley nothing");
+    expect(dom.seen()).not.toContain("changes it only when you confirm");
+    await go(app, "What happened");
+    expect(dom.seen()).not.toContain("Changes you confirmed in Planning Center");
+    await go(app, "Settings");
+    expect(dom.seen()).toContain("Adding people in Planning Center"); // The church's own switch: always there to turn off.
+    await go(app, "Services");
+    expect(dom.seen()).not.toContain(undo);
+    await press(app, "Leave the example");
+    await press(app, undo);
+    expect(native.calls.filter(([c]) => c === "change_undo")).toEqual([["change_undo", { row: "88001" }]]);
+  }, 120_000);
+
+  const props = (node: Node) => (node as unknown as Record<string, { onChange(e: unknown): void; onSubmit(e: unknown): void }>)[Object.keys(node).find(k => k.startsWith("__reactProps$"))!]!;
+
+  it("a correction keeps the Add question for a note, but hiding the role and undoing leaves it closed", async () => {
+    native.changes = true;
+    const app = await oneService("services-and-operations");
+    await go(app, "Services");
+    const add = "Add Riley to Greeter in Planning Center…";
+    await press(app, add);
+    await waitFor(app, "Don't add Riley");
+    const card = greeterCard(page());
+    await pressIn(app, card, "More choices");
+    const correct = async (choice: string) => {
+      await pressIn(app, card, "This isn't right");
+      const form = inside(card).find(n => n.tagName === "FORM" && n.textContent.includes("What isn't right?"))!;
+      const label = inside(form).find(n => n.tagName === "LABEL" && n.textContent.startsWith(choice))!;
+      await app.act(async () => { props(inside(label).find(n => n.tagName === "INPUT")!).onChange({}); });
+      await app.act(async () => { props(form).onSubmit({ preventDefault() {} }); });
+    };
+    await correct("A person's details are wrong");
+    expect(dom.button("Don't add Riley")).not.toBeNull();
+    await correct("The role isn't open");
+    expect(dom.seen()).not.toContain("Don't add Riley");
+    await press(app, "Undo");
+    await showPeople(app, page);
+    expect(dom.seen()).not.toContain("Don't add Riley");
+    expect(dom.button(add)).not.toBeNull();
+  }, 60_000);
+
+  it("saving a finding decision and undoing it leaves the Add question closed", async () => {
+    native.changes = true;
+    const app = await oneService("services-and-operations");
+    await go(app, "Services");
+    const add = "Add Riley to Greeter in Planning Center…";
+    await press(app, add);
+    await waitFor(app, "Don't add Riley");
+    const card = greeterCard(page());
+    await pressIn(app, card, "More choices");
+    await pressIn(app, card, "Covered outside Planning Center");
+    const form = inside(card).find(n => n.tagName === "FORM" && n.textContent.includes("Mark it covered"))!;
+    await app.act(async () => { props(inside(form).find(n => n.tagName === "INPUT")!).onChange({ target: { value: "Parent covering" } }); });
+    await app.act(async () => { props(form).onSubmit({ preventDefault() {} }); });
+    await press(app, "Undo — bring it back to the list");
+    await showPeople(app, page);
+    expect(dom.seen()).not.toContain("Don't add Riley");
+    expect(dom.button(add)).not.toBeNull();
+  }, 120_000);
+
+  it("returning to Services after Find opens Check my setup leaves the proposal closed", async () => {
+    native.changes = true;
+    const app = await oneService("services-and-operations");
+    await go(app, "Services");
+    const add = "Add Riley to Greeter in Planning Center…";
+    await waitFor(app, add);
+    await press(app, add);
+    await waitFor(app, "Don't add Riley");
+    await press(app, "Find⌘K");
+    const input = nodes().find(n => n.getAttribute?.("id") === "find-input") as unknown as Record<string, { onChange(e: unknown): void }>;
+    await app.act(async () => { input[Object.keys(input).find(k => k.startsWith("__reactProps$"))!]!.onChange({ target: { value: "Check my setup" } }); });
+    const option = nodes().find(n => n.getAttribute?.("role") === "option" && n.textContent === "Check my setup");
+    await app.act(async () => { dom.press(option as never); });
+    expect(dom.seen()).toContain("Check my setup");
+    expect(dom.seen()).not.toContain("Don't add Riley");
+    await go(app, "Services");
+    expect(dom.seen()).not.toContain("Don't add Riley");
+    expect(dom.button(add)).not.toBeNull();
+  }, 120_000);
+
+  it("Android Back holds a choice only until Hide people, leaving Services or confirming", async () => {
+    const { openCount } = await import("../src/back-button.js");
+    native.changes = true;
+    const app = await oneService("services-and-operations");
+    await go(app, "Services");
+    const add = "Add Riley to Greeter in Planning Center…";
+    await waitFor(app, add);
+    const before = openCount();
+    await press(app, add);
+    await waitFor(app, "Don't add Riley");
+    expect(openCount()).toBe(before + 1);
+    await pressIn(app, greeterCard(page()), "Hide people");
+    expect(openCount()).toBe(before);
+    await pressIn(app, greeterCard(page()), "See who could help");
+    expect(buttonIn(greeterCard(page()), "Don't add Riley")).toBeNull();
+    await press(app, add);
+    await go(app, "Today");
+    await go(app, "Services");
+    expect(openCount()).toBe(before);
+    await press(app, add);
+    await press(app, "Add Riley — I'll send the request in Planning Center");
+    expect(openCount()).toBe(before);
+    await go(app, "Today");
+    await app.act(async () => { native.answer!(); });
+    await go(app, "Services");
+    expect(dom.seen()).toContain("Riley is already on this plan in Planning Center.");
+  }, 120_000);
 
   it("Looks good — I'll send it on Youth Night's card marks Youth Night's role only, Today says each with its service, and one service reads as before", async () => {
     native.ownTeams = true;

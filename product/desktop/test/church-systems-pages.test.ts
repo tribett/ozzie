@@ -300,6 +300,20 @@ describe("the service step for a system", () => {
     expect(t).toContain("Ozzie keeps an eye on your services at least every hour while it's open, and moves on to the next plan by itself after this one. To read it now, press Check B1 Church now on");
     expect(t).not.toContain("Planning Center Services");
     await done.unmount();
+    // On a phone, the same result says when a phone looks (Pixel, 2026-12-03; issue 76).
+    const { markPhone } = await import("../src/phone.js");
+    markPhone({ classList: { add: () => {} } }, { userAgent: "Mozilla/5.0 (Linux; Android 17; Pixel 10) AppleWebKit/537.36", maxTouchPoints: 5 });
+    try {
+      const onPhone = await mount(React.createElement(SystemService, {
+        connection: B1, onConnection: none, nowMs: Date.parse(NOW), aiOffered: true, onNext: none,
+        list: async () => ({ outcome: "ok", choices: [] }), read: async () => "ok", result, day: result.brief.day!,
+      }));
+      expect(dom.seen()).toContain("Ozzie keeps an eye on your services when you open Ozzie and while it is on your screen, about every hour, and moves on to the next plan by itself after this one. To read it now, press Check B1 Church now on");
+      expect(dom.seen()).not.toContain("while it's open");
+      await onPhone.unmount();
+    } finally {
+      markPhone({ classList: { add: () => {} } }, { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15", maxTouchPoints: 0 });
+    }
   });
 
   it("says plainly when nothing is planned, and when the list couldn't be read", async () => {

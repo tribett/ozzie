@@ -1,5 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { keychainName } from "./build-variant.js";
+import { onPhone } from "./phone.js";
+import { onThisDevice, ozzieListedAs, PHONE_STORE_AGAIN, thisDevice } from "./phone-words.js";
+import { deviceStorage } from "./device-storage.js";
 export type UserInfoReason = "transport-failure" | "access-denied" | "provider-failure" | "invalid-json" | "organization-id-missing" | "organization-id-invalid" | "unclassified";
 export type OrganizationDiagnostic = { version: 1 } & (
   { stage: "userinfo"; reason: UserInfoReason } |
@@ -42,7 +45,23 @@ export function onSignInStart(listener: (purpose: SignInPurpose | undefined) => 
   starting.add(listener);
   return () => { starting.delete(listener); };
 }
-const signInStarting = (purpose: SignInPurpose | undefined) => { for (const l of starting) l(purpose); };
+let signInGeneration = 0;
+const signInStarting = (purpose: SignInPurpose | undefined) => {
+  const generation = ++signInGeneration;
+  for (const l of starting) l(purpose);
+  return generation;
+};
+
+const connectWithAsked = (
+  command: "connect_planning_center" | "connect_planning_center_app",
+  args: Record<string, unknown>,
+  operations: boolean,
+  purpose: SignInPurpose | undefined,
+) => {
+  const generation = signInStarting(purpose);
+  return invoke<ConnectionStatus>(command, args)
+    .then(status => { if (generation === signInGeneration) operationsAsked.set(operations); return status; });
+};
 export type ConnectionStatus = {
   state: "disconnected" | "waiting" | "checking" | "connected" | "stored-unchecked" | "cancelled" | "expired" | "failed";
   organization: string; checked_at_ms: number | null; source: string; problem: unknown;
@@ -63,6 +82,15 @@ export type ConnectionStatus = {
   organization_name?: string;
   /** Native order of statuses: one older than what the page already applied is ignored. */
   revision?: number;
+  /**
+   * What this status is about, as native numbers it (core oauth.rs `ConnectionStatus::began`): the sign-in this
+   * connection began last, or the connection itself before it began one, newer than every number before it. A sign-in's
+   * statuses carry its number to its end; an older number was read before it began, a newer one is about whatever
+   * replaced it (review 2026-12-10 round 3, finding 4).
+   */
+  began?: number;
+  /** On the sign-in command's answer only: the number of the sign-in it began (`began` on that sign-in's own statuses). */
+  sign_in?: number;
   /**
    * The church the last check asked for (Settings naming it) that Ozzie doesn't use without a new sign-in: native code
    * checked the church it last used instead (review S3, M1).
@@ -101,8 +129,8 @@ const ASKED = "ozzie.operations-asked";
  * only, so What happened can tell "Planning Center didn't grant it" from "turned off in Settings".
  */
 export const operationsAsked = {
-  get: (): boolean => { try { return typeof localStorage !== "undefined" && localStorage.getItem(ASKED) === "1"; } catch { return false; } },
-  set: (asked: boolean) => { try { if (typeof localStorage !== "undefined") localStorage.setItem(ASKED, asked ? "1" : "0"); } catch { /* per-device convenience only */ } },
+  get: (): boolean => { try { return deviceStorage()?.getItem(ASKED) === "1"; } catch { return false; } },
+  set: (asked: boolean) => { try { deviceStorage()?.setItem(ASKED, asked ? "1" : "0"); } catch { /* per-device convenience only */ } },
 };
 const YOUR_NAME = "ozzie.your-name.v1";
 export const YOUR_NAME_MAX = 60;
@@ -115,37 +143,47 @@ export const cleanYourName = (value: string) => value.normalize("NFKC").replace(
  * the name goes in afterwards on this Mac, the way people's names are restored. Empty keeps [Your name].
  */
 export const yourName = {
-  get: (): string => { try { return typeof localStorage === "undefined" ? "" : cleanYourName(localStorage.getItem(YOUR_NAME) ?? ""); } catch { return ""; } },
+  get: (): string => { try { const store = deviceStorage(); return store ? cleanYourName(store.getItem(YOUR_NAME) ?? "") : ""; } catch { return ""; } },
   set: (name: string) => {
     try {
-      if (typeof localStorage === "undefined") return;
+      const store = deviceStorage();
+      if (!store) return;
       const clean = cleanYourName(name);
-      if (clean) localStorage.setItem(YOUR_NAME, clean); else localStorage.removeItem(YOUR_NAME);
+      if (clean) store.setItem(YOUR_NAME, clean); else store.removeItem(YOUR_NAME);
     } catch { /* per-device convenience only */ }
   },
 };
 /** Local only, after any rewording: [Your name] in a finished note becomes the person's own name, or stays when none is set. */
 export const signNote = (text: string, name: string) => text.split(PLACEHOLDER).join(cleanYourName(name) || PLACEHOLDER);
 
+/** The Mac's return address for a registration typed under Advanced (native `oauth::LOOPBACK_REDIRECT_URI`). */
+export const MAC_RETURN_ADDRESS = "http://127.0.0.1:42819/oauth/callback";
+
 export const connection = {
   status: () => invoke<ConnectionStatus | null>("connection_status"),
+  /**
+   * The return address this build sends to Planning Center (native `oauth::REDIRECT_URI`): the Mac's loopback, or on a
+   * phone the ozzie.church link. Anything but an address from native is the Mac's.
+   */
+  returnAddress: () => connection.nativeReturnAddress().then(address => address ?? MAC_RETURN_ADDRESS),
+  /** The same, or null when native code gave no address: a phone then shows none rather than the Mac's. */
+  nativeReturnAddress: () => invoke<unknown>("planning_center_return_address")
+    .then(address => typeof address === "string" && /^https?:\/\//.test(address) ? address : null)
+    .catch(() => null),
   /** `operations` asks Planning Center for Calendar, People and Groups too; `more` for Check-Ins and Registrations. Ozzie still only reads these products. */
   connect: (client_id: string, organization: string, registered: boolean, operations = false, more: MoreProducts = {}, purpose?: SignInPurpose) => {
-    signInStarting(purpose);
-    return invoke<ConnectionStatus>("connect_planning_center",
-      { clientId: client_id, organization, registered, ...(operations ? { operations: true } : {}), ...moreArgs(more), ...purposeArgs(purpose) })
-      .then(status => { operationsAsked.set(operations); return status; });
+    return connectWithAsked("connect_planning_center",
+      { clientId: client_id, organization, registered, ...(operations ? { operations: true } : {}), ...moreArgs(more), ...purposeArgs(purpose) },
+      operations, purpose);
   },
   /**
    * One click: Ozzie's own registration ("Ozzie for Mac"); Planning Center names the organization after
    * sign-in. Only in builds that have that registration built in (`appAvailable`).
    */
-  connectApp: (operations = false, more: MoreProducts = {}, purpose?: SignInPurpose) => {
-    signInStarting(purpose);
-    return invoke<ConnectionStatus>("connect_planning_center_app",
-      { ...(operations ? { operations: true } : {}), ...moreArgs(more), ...purposeArgs(purpose) })
-      .then(status => { operationsAsked.set(operations); return status; });
-  },
+  connectApp: (operations = false, more: MoreProducts = {}, purpose?: SignInPurpose) =>
+    connectWithAsked("connect_planning_center_app",
+      { ...(operations ? { operations: true } : {}), ...moreArgs(more), ...purposeArgs(purpose) },
+      operations, purpose),
   /**
    * A sign-in again for `church` (its organization number) with Ozzie's own registration: Connect again, Sign in again
    * once Planning Center stopped accepting the saved sign-in, first run's Connect for a church saved on this Mac, and
@@ -194,8 +232,19 @@ export function againFor(status: Pick<ConnectionStatus, "state" | "organization"
 }
 /** A one-click Connect or Connect again: a sign-in again for the church `againFor` names, else a first sign-in. */
 export const connectOneClick = (church: string) => church ? connection.connectAppAgain(church) : connection.connectApp();
-/** Fixed local copy only. Native/provider error text is never rendered. */
-export function connectionProblem(error: unknown): string {
+/** Fixed local copy only. Native/provider error text is never rendered. On a phone, as a phone says it (`onDeviceSaid`). */
+/**
+ * Phone only: a sign-in that didn't finish on Planning Center's sign-in page: an iPhone's sign-in sheet that failed, or
+ * came back with a return its sign-in refused, ends that sign-in so (native `invalid-callback`, `state-mismatch`;
+ * sign_in_sheet.rs, 2026-12-10 review, finding 4). The Mac's words for those stay its own.
+ */
+export const PHONE_SIGN_IN_UNFINISHED = "Planning Center's sign-in didn't finish, so nothing changed. Try again.";
+export const connectionProblem = (error: unknown): string => {
+  const known = JSON.stringify(error) ?? "";
+  if (onPhone() && (known.includes('"invalid-callback"') || known.includes('"state-mismatch"'))) return PHONE_SIGN_IN_UNFINISHED;
+  return onDeviceSaid(connectionProblemMac(error));
+};
+function connectionProblemMac(error: unknown): string {
   const known = JSON.stringify(error) ?? "";
   if (known.includes('"switch-unchecked"') || known.includes('"keep-unchecked"')) {
     // A Keychain cause never reached Planning Center (review S, N3).
@@ -392,7 +441,44 @@ export type SwitchAction = { label: string; decision: SwitchDecision };
  *  - A sign-in Ozzie found saved on this Mac: keep (primary), or sign in to that church instead. Ozzie never switches to
  *    a found sign-in as it is, and the wording doesn't suggest the person made it (review S2, L3).
  */
+/**
+ * A switch or sign-out sentence as a phone says it (issue 76): "this Mac" is this phone, the Mac's credential storage is
+ * the phone's own secure storage (mobile-basics.md section 2), and Planning Center lists Ozzie as Ozzie for phones. The
+ * Mac's words are returned as they are. Keychain Access is the Mac's own app: a phone has no place to delete a sign-in
+ * by hand, so that sentence is left out there.
+ */
+export function onDeviceSaid(text: string, phone = onPhone()): string {
+  if (!phone) return text;
+  return onThisDevice(text
+    .replace(/ You can delete it yourself in Keychain Access: search for .*$/u, "")
+    .replace(/when this Mac is online/gu, "when your phone is online")
+    // The credential-storage problems (connectionProblem, a switch's, a sign-in left behind): the phone is unlocked
+    // while Ozzie is open, so unlocking isn't a step and "locked" isn't what a phone can tell; phone-words.ts
+    // PHONE_STORE_AGAIN says why and what to do (re-reviews L3 and M, 2026-12-03).
+    .replace(/Unlock the Mac[’']s credential storage, then try again\./gu, `This phone's secure storage couldn't be opened just now. ${PHONE_STORE_AGAIN}`)
+    .replace(/The Mac refused access to its credential storage\./gu, "This phone refused access to its secure storage.")
+    .replace(/([Tt])he Mac[’']s credential storage is locked/gu, (_, t: string) => `${t === "T" ? "This" : "this"} phone's secure storage couldn't be opened just now`)
+    .replace(/Unlock it, then try again\./gu, PHONE_STORE_AGAIN)
+    .replace(/The connection could not be saved or checked\.$/gu, `The connection could not be saved or checked. ${PHONE_STORE_AGAIN}`)
+    .replace(/[Tt]he Mac[’']s credential storage/gu, m => m.startsWith("T") ? "This phone's secure storage" : "this phone's secure storage")
+    .replace(/[Tt]he Mac didn't allow/gu, m => m.startsWith("T") ? "This phone didn't allow" : "this phone didn't allow")
+    .replace(/Allow access in macOS, then try again\./gu, PHONE_STORE_AGAIN)
+    .replace(/listed as Ozzie for Mac/gu, `listed as ${ozzieListedAs(true)}`)
+    // A phone's sign-in page opens in a sheet over Ozzie, or in the phone's browser where there is none (the sign-in
+    // sheet, 2026-12-10): it is named for what it is, and the browser only where it is the phone's own.
+    .replace(/^The sign-in browser could not open\. Try again after checking the default browser\.$/gu, "Planning Center's sign-in page could not open. Try again after checking the phone's default browser.")
+    .replace(/ Connect again in your browser\./gu, " Connect again.")
+    .replace(/ opens Planning Center in your browser\./gu, " opens Planning Center's sign-in page."), true);
+}
+
+export const switchCards = (cards: number) =>
+  `You have ${cards === 1 ? "1 visitor card" : `${cards} visitor cards`} open. Switching churches discards ${cards === 1 ? "it" : "them"}.`;
+
 export function switchCopy(question: SwitchQuestion, rules: RulesAtStake = { from: false, to: false }, cards = 0, jobs = 0) {
+  const copy = switchCopyMac(question, rules, cards, jobs);
+  return { ...copy, title: onDeviceSaid(copy.title), lead: onDeviceSaid(copy.lead), effects: copy.effects.map(e => onDeviceSaid(e)) };
+}
+function switchCopyMac(question: SwitchQuestion, rules: RulesAtStake, cards: number, jobs: number) {
   const { to, to_name, from, from_name, others, fresh } = question;
   const toShort = churchShort(to, to_name, from_name), fromShort = churchShort(from, from_name, to_name);
   const keepLine = (what: string) => `Keeping ${fromShort} checks its sign-in with Planning Center first. Then Planning Center stops accepting the ${what} sign-in for ${toShort}, and it's removed from this Mac.`;
@@ -420,7 +506,7 @@ export function switchCopy(question: SwitchQuestion, rules: RulesAtStake = { fro
     lead: `You signed in to Planning Center for ${churchLabel(to, to_name)}. Ozzie works with one church at a time, and it's still using ${churchLabel(from, from_name)}.`,
     effects: [
       // Visitor cards are kept per church (cards-page.tsx `workspace`), so a switch discards them (review P, L4).
-      ...(cards > 0 ? [`You have ${cards === 1 ? "1 visitor card" : `${cards} visitor cards`} open. Switching churches discards ${cards === 1 ? "it" : "them"}.`] : []),
+      ...(cards > 0 ? [switchCards(cards)] : []),
       `Switching checks ${toShort}'s sign-in with Planning Center first. Then Planning Center stops accepting Ozzie's ${several ? "sign-ins" : "sign-in"} for ${leaving}, and ${several ? "they're" : "it's"} removed from this Mac. Your church's information in Planning Center doesn't change.`,
       `Saved copies of ${fromShort}'s checks stay on this Mac. Ozzie shows them only while it uses ${fromShort}.`,
       ...(rulesLine ? [rulesLine] : []),
@@ -439,6 +525,9 @@ export function switchCopy(question: SwitchQuestion, rules: RulesAtStake = { fro
 
 /** Why an answer changed nothing, in fixed words naming the church concerned. */
 export function switchProblem(error: unknown, question: SwitchQuestion): string {
+  return onDeviceSaid(switchProblemMac(error, question));
+}
+function switchProblemMac(error: unknown, question: SwitchQuestion): string {
   const known = JSON.stringify(error) ?? "";
   const toShort = churchShort(question.to, question.to_name, question.from_name);
   const fromShort = churchShort(question.from, question.from_name, question.to_name);
@@ -469,6 +558,9 @@ const STAYS_ACTIVE = "it may stay active at Planning Center until it expires or 
  * no longer works: say so, and where to delete it. Empty for any other status.
  */
 export function disconnectNote(status: Pick<ConnectionStatus, "state" | "problem"> | null): string {
+  return onDeviceSaid(disconnectNoteMac(status));
+}
+function disconnectNoteMac(status: Pick<ConnectionStatus, "state" | "problem"> | null): string {
   if (status?.state !== "disconnected") return "";
   if (status.problem === "organization-unverified") {
     return "Ozzie removed the saved sign-in from this Mac but didn't sign out of it at Planning Center, because it named another church. " +
@@ -482,6 +574,9 @@ export function disconnectNote(status: Pick<ConnectionStatus, "state" | "problem
 }
 /** One sign-in the person chose to leave that's still saved: why, and what to do. */
 export function leftBehindCopy(entry: LeftBehind): string {
+  return onDeviceSaid(leftBehindCopyMac(entry));
+}
+function leftBehindCopyMac(entry: LeftBehind): string {
   const which = churchLabel(entry.organization, entry.name);
   const stays = "That sign-in stays saved on this Mac until Ozzie signs out of it.";
   switch (entry.reason) {
@@ -515,13 +610,13 @@ export function attemptCopy(attempt: ConnectionStatus, inUse: { organization: st
   // Allow refused in the browser (native `denied`, contract N2), while a church stays in use: nothing changed (owner
   // decision 2026-12-01, review of issue 72, L4). First run's own refusal sentence is its own (first-run-state.ts).
   if (attempt.state === "cancelled" && attempt.problem === "denied") return `You chose not to allow Ozzie in Planning Center, so nothing changed. ${still}`;
-  if (attempt.state === "cancelled") return `Sign-in was cancelled on this Mac. ${still}`;
+  if (attempt.state === "cancelled") return `Sign-in was cancelled on ${thisDevice()}. ${still}`;
   if (attempt.state === "expired") return `Sign-in expired before it finished. ${still}`;
   return `${connectionStatusProblem(attempt) || "The sign-in couldn't be checked, so nothing changed."} ${still}`;
 }
 /** The church Ozzie last used has no saved sign-in any more, so it uses the church in Settings (review S4, L3). */
 export function missingCopy(missing: string, inUse: { organization: string; name?: string | undefined }): string {
-  return `The sign-in for ${churchShort(missing)}, the church Ozzie used last, is no longer on this Mac, so Ozzie now uses ${churchLabel(inUse.organization, inUse.name)}.`;
+  return `The sign-in for ${churchShort(missing)}, the church Ozzie used last, is no longer on ${thisDevice()}, so Ozzie now uses ${churchLabel(inUse.organization, inUse.name)}.`;
 }
 /** The church native code reports a check didn't use, when it is well formed. */
 export const parseDeclined = (value: unknown): string | undefined => orgId(value) ? value : undefined;
@@ -538,7 +633,7 @@ export function leftBehindActions(unretired: Unretired) {
   const refused = unretired.left.filter(l => l.reason === "refused");
   return {
     retryLabel: retry.length ? `Try signing out of ${churchList(retry)} again` : null,
-    removeLabel: refused.length ? `Remove ${refused.length === 1 ? "that sign-in" : "those sign-ins"} from this Mac anyway` : null,
+    removeLabel: refused.length ? `Remove ${refused.length === 1 ? "that sign-in" : "those sign-ins"} from ${thisDevice()} anyway` : null,
   };
 }
 
@@ -594,7 +689,7 @@ const SEEN = "ozzie.church-in-use-seen.v1";
 export const seenInUse = {
   get(): string | null {
     try {
-      const raw = typeof localStorage === "undefined" ? null : localStorage.getItem(SEEN);
+      const raw = deviceStorage()?.getItem(SEEN) ?? null;
       if (raw === null) return null;
       const [organization, client, ...rest] = raw.split("|");
       return rest.length === 0 && orgId(organization) && publicClient(client) ? raw : null;
@@ -602,6 +697,48 @@ export const seenInUse = {
       return null;
     }
   },
-  set(key: string) { try { if (typeof localStorage !== "undefined") localStorage.setItem(SEEN, key); } catch { /* per-device convenience only */ } },
+  set(key: string) { try { deviceStorage()?.setItem(SEEN, key); } catch { /* per-device convenience only */ } },
 };
+
+// Bounded recent terminal outcomes keyed by sign-in `began` number, so a quick prior-church check (`keptCheck`)
+// clearing `last_attempt` before `connect_planning_center_app` answers or a UI poll fires never erases why it ended.
+const signInEnds = new Map<number, ConnectionStatus>();
+const SIGN_IN_ENDS_KEPT = 16;
+
+export function noteSignInEnd(status: ConnectionStatus | null) {
+  if (!status) return;
+  const ended = typeof status.last_attempt?.began === "number" ? status.last_attempt.began
+    : status.state !== "waiting" && status.state !== "checking" && typeof status.began === "number" ? status.began : null;
+  if (ended === null) return;
+  signInEnds.delete(ended);
+  signInEnds.set(ended, status);
+  for (const oldest of signInEnds.keys()) { if (signInEnds.size <= SIGN_IN_ENDS_KEPT) break; signInEnds.delete(oldest); }
+}
+
+export function clearSignInEnds() { signInEnds.clear(); }
+
+/**
+ * The status sign-in number `signIn` is judged from: `status` when it is about that sign-in (`ofSignIn`: its own, or how
+ * it ended), otherwise how that sign-in ended as seen before its command answered (`noteSignInEnd`), if it was, so a check
+ * that replaced it after its end never reads as what ended it. With no number yet, `status`.
+ */
+export function judgedStatus(status: ConnectionStatus | null, signIn: number | null): ConnectionStatus | null {
+  if (signIn === null) return status;
+  const of = ofSignIn(status, signIn);
+  return of === "own" || of === "ended" ? status : signInEnds.get(signIn) ?? status;
+}
+
+/**
+ * What a status says of sign-in number `signIn` (native `began`, review 2026-12-10 round 3, finding 4): one of its own
+ * ("own": under way, or how it ended), how it ended while the church it replaced went back into use ("ended", native
+ * `last_attempt`), about whatever replaced it ("replaced": another sign-in or a check, so it is over and says nothing
+ * more), or nothing at all ("older": read before it began, or with no number). A status's revision can't tell these
+ * apart: native attaches it after the status was read.
+ */
+export function ofSignIn(status: ConnectionStatus | null, signIn: number): "own" | "ended" | "replaced" | "older" {
+  if (status?.last_attempt?.began === signIn) return "ended";
+  const began = status?.began;
+  if (began === undefined) return "older";
+  return began === signIn ? "own" : began > signIn ? "replaced" : "older";
+}
 

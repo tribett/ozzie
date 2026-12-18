@@ -339,6 +339,10 @@ pub fn notification_permission() -> &'static str {
 /// "Open Notifications settings" (Check my setup's fix): System Settings' Notifications pane, a fixed address.
 #[tauri::command]
 pub async fn open_notification_settings() -> Result<(), &'static str> {
+    // On an iPhone or iPad Ozzie starts no program and looks at no file outside its own container.
+    if cfg!(target_os = "ios") {
+        return Err("unavailable");
+    }
     tauri::async_runtime::spawn_blocking(|| {
         let opened = std::process::Command::new("/usr/bin/open")
             .arg("x-apple.systempreferences:com.apple.Notifications-Settings.extension")
@@ -404,10 +408,13 @@ pub fn report(check: &SetupCheck, facts: &ReportFacts) -> String {
         ("own", None) => "other",
         _ => "none",
     };
-    let mut lines = vec![
-        format!("app: {}", code(facts.version)),
-        format!("macos: {}", code(facts.macos)),
-    ];
+    let mut lines = vec![format!("app: {}", code(facts.version))];
+    // Only when it could be read: an empty value fails the page's line check and drops native's lines (an iPhone,
+    // which reads no macOS version, or a Mac where sw_vers failed).
+    let macos = code(facts.macos);
+    if !macos.is_empty() {
+        lines.push(format!("macos: {macos}"));
+    }
     if let Some(chip) = &facts.chip {
         lines.push(format!("chip: {}", code(chip)));
     }
@@ -584,12 +591,18 @@ pub async fn setup_check(
             .ok()
             .map(|http| local_ai::find(&http, local_ai::installed_on_this_mac, memory))
             .map(|found| found.apps.iter().any(|a| a.running));
-        let brand = std::process::Command::new("/usr/sbin/sysctl")
-            .args(["-n", "machdep.cpu.brand_string"])
-            .output()
-            .ok()
-            .and_then(|out| String::from_utf8(out.stdout).ok())
-            .unwrap_or_default();
+        // On an iPhone or iPad Ozzie starts no program and looks at no file outside its own container
+        // (docs/planning/mobile-basics.md, the iPhone's privacy manifest): the Mac's chip and version only.
+        let brand = if cfg!(target_os = "ios") {
+            String::new()
+        } else {
+            std::process::Command::new("/usr/sbin/sysctl")
+                .args(["-n", "machdep.cpu.brand_string"])
+                .output()
+                .ok()
+                .and_then(|out| String::from_utf8(out.stdout).ok())
+                .unwrap_or_default()
+        };
         let mut check = SetupCheck {
             planning_center,
             church,
@@ -602,12 +615,16 @@ pub async fn setup_check(
             start_with_mac,
             report: String::new(),
         };
-        let macos = std::process::Command::new("/usr/bin/sw_vers")
-            .arg("-productVersion")
-            .output()
-            .ok()
-            .and_then(|out| String::from_utf8(out.stdout).ok())
-            .unwrap_or_default();
+        let macos = if cfg!(target_os = "ios") {
+            String::new()
+        } else {
+            std::process::Command::new("/usr/bin/sw_vers")
+                .arg("-productVersion")
+                .output()
+                .ok()
+                .and_then(|out| String::from_utf8(out.stdout).ok())
+                .unwrap_or_default()
+        };
         check.report = report(
             &check,
             &ReportFacts {
@@ -657,6 +674,28 @@ mod tests {
         assert_eq!(
             text,
             "app: 0.2.1\nmacos: 26.1\nchip: apple-m2-pro\nmemory-gb: 16\nplanning-center: connected\nservice: watching\nai: ready\nai-route: own\nai-company: other\nlocal-ai: yes\nnotices: unknown\nstart-with-mac: on\nscopes: services+check-ins"
+        );
+        // No macOS version (an iPhone, or sw_vers failed): no line, rather than an empty one the page would refuse.
+        let phone = report(
+            &check,
+            &ReportFacts {
+                version: "0.2.1",
+                macos: "",
+                chip: chip_word(""),
+                memory_gb: None,
+                local_ai_found: Some(true),
+                scopes: Some("services+check-ins".into()),
+            },
+        );
+        assert!(
+            phone.starts_with("app: 0.2.1\nplanning-center: connected\n"),
+            "{phone}"
+        );
+        assert!(
+            phone
+                .lines()
+                .all(|l| l.split_once(": ").is_some_and(|(_, v)| !v.is_empty())),
+            "{phone}"
         );
         for absent in [
             "Riley",

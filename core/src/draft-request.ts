@@ -124,7 +124,7 @@ export function templateDraft(ctx: DraftContext, names: Record<string, string>):
   return mint([
     "Hi [Volunteer A],",
     // The service's own date, never "this week" or "this Sunday": the note may go out weeks before it.
-    `We still need one more person for ${role} ${serviceOn(ctx.finding, ctx.sunday, ctx.zone)}. Would you be able to help?`,
+    `We still need someone for ${role} ${serviceOn(ctx.finding, ctx.sunday, ctx.zone)}. Would you be able to help?`,
     "It's completely fine to say no. Just let me know either way so we can plan.",
     "Thank you,\n[Your name]",
   ].join("\n\n"), { sent: role, original });

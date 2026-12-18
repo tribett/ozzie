@@ -17,7 +17,7 @@
 //! token are read from the Keychain here and in hosted.rs and never leave them: not in errors,
 //! status or IPC.
 use crate::background::background_wording;
-use crate::credentials::{StoreError, classify_status};
+use crate::credentials::StoreError;
 use crate::hosted::{self, HostedConfig};
 use crate::name_guard::NameGuard;
 use serde::{Deserialize, Serialize};
@@ -483,8 +483,22 @@ impl ModelKeys for KeychainKeys {
                     .map(|s| Zeroizing::new(s.to_owned())))
             }
             Err(error) if error.code() == -25300 => Ok(None),
-            Err(error) => Err(classify_status(error.code())),
+            Err(error) => Err(crate::credentials::classify_status(error.code())),
         }
+    }
+}
+/// Off the Mac: the phone's own store (device_store.rs; issue 76), as `credentials::MacKeychain` uses it there; anywhere
+/// else `Unavailable`.
+#[cfg(not(target_os = "macos"))]
+impl ModelKeys for KeychainKeys {
+    fn key(&self, account: &str) -> Result<Option<Zeroizing<String>>, StoreError> {
+        let Some(bytes) = crate::device_store::get(KEYCHAIN_SERVICE, account)? else {
+            return Ok(None);
+        };
+        let bytes = Zeroizing::new(bytes);
+        Ok(std::str::from_utf8(&bytes)
+            .ok()
+            .map(|s| Zeroizing::new(s.to_owned())))
     }
 }
 fn usable_key(key: &str) -> bool {

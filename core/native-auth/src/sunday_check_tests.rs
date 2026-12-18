@@ -3293,3 +3293,31 @@ fn a_leader_the_check_shows_only_as_leader_is_one_it_showed() {
     }
     assert!(!people.holds("1001", "53"));
 }
+
+/// A check while Ozzie is closed (closed_run.rs) gives its reads its own time: what isn't started in it is recorded as
+/// not read in time, a wait Planning Center asks for never runs past it, and it is never more than BUDGET_MS.
+#[test]
+fn a_closed_runs_own_time_cuts_its_reads_short_and_holds_waits_to_it() {
+    let within = |budget: u64| ChurchReads { budget_ms: Some(budget), ..ChurchReads::default() };
+    let script = sunday();
+    let clock = FakeClock::stepping(10_000);
+    let (capture, _) = run_with_church(&controller(), "10", "20", &[], within(40_000), &AtomicBool::new(false), &script, &clock).unwrap();
+    assert_eq!(script.seen().len(), 4);
+    // Every later read is listed as not read in time (or not asked for at all, as without a budget).
+    assert!(capture.reads[4..].iter().any(|r| r.outcome == "timeout"));
+    assert!(capture.reads[4..].iter().all(|r| (r.outcome == "timeout" || r.outcome == NOT_REQUESTED) && r.body.is_none()));
+    // More time than BUDGET_MS is BUDGET_MS: the same as no time given.
+    let (script, other) = (sunday(), sunday());
+    let (a, b) = (FakeClock::stepping(BUDGET_MS / 4), FakeClock::stepping(BUDGET_MS / 4));
+    run_with_church(&controller(), "10", "20", &[], within(10 * BUDGET_MS), &AtomicBool::new(false), &script, &a).unwrap();
+    run(&controller(), "10", "20", &[], &AtomicBool::new(false), &other, &b).unwrap();
+    assert_eq!(script.seen(), other.seen());
+    // Retry-After 7 s with 3 s left: the wait is held to what is left; with no time given, as asked.
+    let queued = || sunday().queue(format!("{PLAN}/plan_times?per_page=100&offset=0"), vec![Err(SourceError::RateLimited(Some(7)))]);
+    let clock = FakeClock::new();
+    run_with_church(&controller(), "10", "20", &[], within(3_000), &AtomicBool::new(false), &queued(), &clock).unwrap();
+    assert!(matches!(clock.sleeps().as_slice(), [held] if *held <= 3_000 && *held > 2_900), "{:?}", clock.sleeps());
+    let clock = FakeClock::new();
+    check(&queued(), &clock).unwrap();
+    assert_eq!(clock.sleeps(), [7_000]);
+}

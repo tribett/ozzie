@@ -606,12 +606,13 @@ Siri, or put in any notice.
   save one as plain text, and one renamed to .txt is refused with a sentence
   saying so). Ozzie splits notes into sections at each `#` heading, or at
   blank lines in a file with no headings. It shows them on Church lists with a
-  find box. Notes are shown as written, except that hidden format characters
-  are removed, tabs and other control characters become spaces, and a line
-  over 2,000 characters or a file over 20,000 lines is cut, which the notes
-  then say. To be exact, the Unicode line separators start a new line, as a line break
-  does, and spaces at the end of a line are dropped (`core/src/sources/text.ts`,
-  `noteLine`). No Markdown is drawn: a link or an image is its text. Every
+  find box. Notes are shown as you wrote them. Ozzie only removes hidden
+  formatting, turns tabs and other control characters into spaces, and
+  shortens a very long line or file, and the note says when it did. To be
+  exact, a line over 2,000 characters or a file over 20,000 lines is cut, the
+  Unicode line separators start a new line, as a line break does, and spaces
+  at the end of a line are dropped (`core/src/sources/notes.ts`,
+  `parseNotes`, and `core/src/sources/text.ts`, `noteLine`). No Markdown is drawn: a link or an image is its text. Every
   line is shown, a heading longer than a title included (the title is cut; the
   heading is shown whole above the section). You can point to a section from
   the Sunday cards for one team (by its Planning Center id) or about one kind

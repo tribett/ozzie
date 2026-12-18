@@ -8,27 +8,15 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import type { ManagedAccount, ModelStatus } from "./model.js";
+import { displayText, id, parsePlan, plain, type PlanOption } from "./plan-option.js";
+export { displayText, parsePlan, type PlanOption } from "./plan-option.js";
 
 export type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
 export type Listen = <T>(event: string, handle: (payload: T) => void) => Promise<() => void>;
 
 // ---- Small validators ---------------------------------------------------------------------------------------------
 
-const plain = (v: unknown): v is Record<string, unknown> => {
-  if (v === null || typeof v !== "object" || Array.isArray(v)) return false;
-  const proto: unknown = Object.getPrototypeOf(v);
-  return proto === Object.prototype || proto === null;
-};
-const id = (v: unknown): v is string => typeof v === "string" && /^[1-9]\d{0,31}$/u.test(v);
 const count = (v: unknown, max = 1_000_000): number | null => Number.isSafeInteger(v) && (v as number) >= 0 && (v as number) <= max ? v as number : null;
-/** Display text from Planning Center (a service's or plan's own name): one line, no control or invisible characters, 120 at most. */
-export function displayText(v: unknown, max = 120): string | null {
-  if (typeof v !== "string") return null;
-  const clean = v.normalize("NFKC").replace(/[\p{Cc}\p{Cf}\p{Co}\p{Cs}]/gu, " ").replace(/\s+/gu, " ").trim();
-  return clean ? [...clean].slice(0, max).join("") : null;
-}
-const instant = (v: unknown): v is string => typeof v === "string" && v.length <= 40 && Number.isFinite(Date.parse(v));
-const wallClock = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/u.test(v) && v.length <= 40;
 const oneOf = <T extends string>(v: unknown, all: readonly T[]): T | null => typeof v === "string" && (all as readonly string[]).includes(v) ? v as T : null;
 const zoneName = (v: unknown): string | null => typeof v === "string" && v.length <= 64 && /^[A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)*$/u.test(v) ? v : null;
 /** The closed reason a native read rejected with: `{"sunday-choices": "denied"}`, `"denied"`, or anything else as text. */
@@ -40,17 +28,10 @@ export const reasonOf = (error: unknown): string => {
 
 // ---- Which service Ozzie watches (N3) -----------------------------------------------------------------------------
 
-/** One upcoming plan. `sort_date` is Planning Center's local wall-clock time; `times` the plan's service starts as instants. */
-export interface PlanOption { id: string; sort_date: string; title: string | null; series_title: string | null; times: string[] }
 /** One service (a Planning Center service type) and its next plan; `next` null when nothing is planned. `problem`: its plans weren't read. */
 export interface ServiceOption { id: string; name: string | null; next: PlanOption | null; problem: string | null }
 export interface ServicePick { services: ServiceOption[]; time_zone: string | null; more: boolean }
 
-export function parsePlan(v: unknown): PlanOption | null {
-  if (!plain(v) || !id(v.id) || !wallClock(v.sort_date)) return null;
-  const times = v.times_read === false || !Array.isArray(v.times) ? [] : v.times.filter(instant).slice(0, 12);
-  return { id: v.id, sort_date: v.sort_date, title: displayText(v.title), series_title: displayText(v.series_title), times };
-}
 export function parsePick(v: unknown): ServicePick | null {
   if (!plain(v) || !Array.isArray(v.services)) return null;
   const services: ServiceOption[] = [];

@@ -1133,7 +1133,28 @@ fn ozzies_work_folder_is_its_own_and_what_a_quit_left_is_removed_without_followi
     assert_eq!(ran.ended.end, Some(End::Failed));
     assert!(net.asked.lock().unwrap().is_empty() && verifier.asked.lock().unwrap().is_empty());
     drop(held);
-    assert!(lock(&root).is_some());
+    // Issue 77: once, on a heavily loaded Mac, the lock wasn't free again here. If it happens again, say why.
+    let again = lock(&root);
+    assert!(again.is_some(), "the lock wasn't free again: {}", why_not_locked(&root));
+}
+
+/// Why `lock` refused just now, as the system tells it: the lock file wouldn't open, or another holder has it.
+fn why_not_locked(root: &Path) -> String {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    match std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(root.join(".lock"))
+    {
+        Err(error) => format!("the lock file wouldn't open: {error}"),
+        // SAFETY: the descriptor is open for the call; flock only takes an advisory lock on it.
+        Ok(file) => match unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } {
+            0 => "it is free now".into(),
+            _ => format!("another holder has it: {}", std::io::Error::last_os_error()),
+        },
+    }
 }
 
 #[test]

@@ -34,7 +34,7 @@ function memoryStore(): KeyValueStore & { dump: () => string } {
   return { get: k => data.get(k) ?? null, set: (k, v) => { data.set(k, v); }, dump: () => [...data.entries()].map(([k, v]) => `${k}=${v}`).join("\n") };
 }
 
-function harness(start: string, connection: SystemConnection = B1, base: () => SystemCapture = b1Capture) {
+function harness(start: string, connection: SystemConnection = B1, base: () => SystemCapture = b1Capture, phone?: () => boolean) {
   let now = start;
   let flip = false;
   let shape: (c: SystemCapture) => SystemCapture = c => c;
@@ -52,7 +52,7 @@ function harness(start: string, connection: SystemConnection = B1, base: () => S
   const p = createSystemProactive({
     store, now: () => now, timeZone: () => "UTC", notify, found,
     check: (ctx, _s, _t, _source, onTask) => { onTask?.(`task-${reads.mock.calls.length + 1}`); return systemCheck(ctx, w => w.read()); },
-    timers: { setInterval: () => 0, clearInterval: () => {} },
+    timers: { setInterval: () => 0, clearInterval: () => {} }, ...(phone ? { phone } : {}),
   });
   const context = (): ProactiveContext => ({ settings, rules, status: null, system: watch() });
   const onCapture = vi.fn();
@@ -73,6 +73,29 @@ const names = Object.values(b1Capture().names);
 
 describe("a church on B1 Church or Breeze, kept watch over on a schedule", () => {
   beforeEach(() => invoke.mockReset());
+
+  it("on a phone (issue 76): back on screen it reads only once the interval has run out, and calls nothing missed", async () => {
+    const h = harness("2026-11-20T15:00:04Z", B1, b1Capture, () => true);
+    await h.launch();
+    expect(h.reads).toHaveBeenCalledTimes(1);
+    h.set("2026-11-20T15:20:04Z");
+    await h.p.tick();
+    expect(h.reads).toHaveBeenCalledTimes(1);
+    h.set("2026-11-20T19:00:04Z");
+    await h.p.tick();
+    expect(h.reads).toHaveBeenCalledTimes(2);
+    expect(h.p.view().schedule.last_run).toMatchObject({ trigger: "launch", outcome: "ok" });
+    expect(h.p.view().history.map(e => e.kind)).not.toContain("missed");
+  });
+
+  it("the app's own controllers both ask phone.ts whether this is a phone", async () => {
+    const { readFileSync } = await import("node:fs");
+    const source = (f: string) => readFileSync(new URL(`../src/${f}`, import.meta.url), "utf8");
+    const pc = source("proactive.ts"), system = source("system-watch.ts");
+    expect(pc.slice(pc.indexOf("export function desktopProactive("))).toContain("phone: onPhone,");
+    expect(system.slice(system.indexOf("export function desktopSystemProactive("))).toContain("phone: onPhone,");
+    for (const s of [pc, system]) expect(s).toContain('import { onPhone } from "./phone.js";');
+  });
 
   it("checks at launch and on its interval, finds nothing new when only when things were read differs, and tells a decline once, with no name", async () => {
     const h = harness("2026-11-20T15:00:04Z");

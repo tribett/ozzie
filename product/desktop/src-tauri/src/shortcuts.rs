@@ -84,6 +84,7 @@ pub fn on_run_event(app: &tauri::AppHandle, event: &tauri::RunEvent) {
             .unwrap_or_else(|e| e.into_inner()) = Some(page);
         if let Some(window) = app.get_webview_window("main") {
             let _ = window.show();
+            #[cfg(desktop)]
             let _ = window.unminimize();
             let _ = window.set_focus();
         }
@@ -91,6 +92,13 @@ pub fn on_run_event(app: &tauri::AppHandle, event: &tauri::RunEvent) {
     }
     #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     let _ = (app, event);
+}
+
+/// A phone: a tapped notice opens Today the way a link opens a page (closed_android.rs, closed_ios.rs): kept until the
+/// page takes it.
+#[cfg(mobile)]
+pub fn keep_opened_page(app: &tauri::AppHandle, page: &'static str) {
+    *app.state::<OpenedPage>().0.lock().unwrap_or_else(|e| e.into_inner()) = Some(page);
 }
 
 /// The page a link asked for, once; None when there is none.

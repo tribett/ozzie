@@ -522,7 +522,7 @@ fn the_app_stops_before_any_keychain_or_file_unless_its_identifier_is_this_build
         "\nfn main() {\n    let context = tauri::generate_context!();\n    if !identity_agrees(&context.config().identifier) {"
     ));
     let leave = body.find("std::process::exit(").unwrap();
-    assert!(leave < body.find("Consumer::default()").unwrap());
+    assert!(leave < body.find("shared_consumer()").unwrap());
     assert!(leave < body.find("tauri::Builder::default()").unwrap());
     assert!(body.contains(".build(context)"));
     assert_eq!(main.matches("tauri::generate_context!()").count(), 1);

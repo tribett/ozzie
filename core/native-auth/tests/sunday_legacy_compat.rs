@@ -98,7 +98,7 @@ fn begin(auth: &AuthController, p: &FakeProvider) -> String {
     *p.challenge.lock().unwrap() = Some(q["code_challenge"].clone());
     format!("{REDIRECT_URI}?code=fictional-code&state={}", q["state"])
 }
-fn status(auth: &AuthController, state: &str, checked: &str, problem: &str) -> String {
+fn status(auth: &AuthController, state: &str, checked: &str, problem: &str, began: u64) -> String {
     let actual = serde_json::to_string(&auth.status().unwrap()).unwrap();
     // A verified connection also reports its granted scope set (additive, last field).
     let scopes = if state == "connected" {
@@ -106,8 +106,11 @@ fn status(auth: &AuthController, state: &str, checked: &str, problem: &str) -> S
     } else {
         ""
     };
+    // Since 2026-12-10 (review round 3, finding 4) every status also reports the number of the connection or sign-in it
+    // is about (additive, last field). This binary's one test numbers from 1: each controller as it is made, each
+    // sign-in as it begins, and a sign-in's number stays with it to how it ended.
     let expected = format!(
-        "{{\"state\":\"{state}\",\"organization\":\"1001\",\"checked_at_ms\":{checked},\"source\":\"Planning Center /oauth/userinfo\",\"problem\":{problem}{scopes}}}"
+        "{{\"state\":\"{state}\",\"organization\":\"1001\",\"checked_at_ms\":{checked},\"source\":\"Planning Center /oauth/userinfo\",\"problem\":{problem}{scopes},\"began\":{began}}}"
     );
     assert_eq!(actual, expected);
     actual
@@ -125,9 +128,9 @@ fn sunday_legacy_literal_trace() {
         Arc::new(move || c.load(Ordering::SeqCst)),
     )
     .unwrap();
-    let mut rows = vec![status(&auth, "disconnected", "null", "null")];
+    let mut rows = vec![status(&auth, "disconnected", "null", "null", 1)];
     let callback = begin(&auth, &p);
-    rows.push(status(&auth, "waiting", "null", "null"));
+    rows.push(status(&auth, "waiting", "null", "null", 2));
     assert_eq!(
         auth.callback("invalid").err(),
         Some(AuthError::InvalidCallback)
@@ -138,7 +141,7 @@ fn sunday_legacy_literal_trace() {
         Some(AuthError::StateMismatch)
     );
     auth.callback(&callback).unwrap();
-    rows.push(status(&auth, "connected", "17", "null"));
+    rows.push(status(&auth, "connected", "17", "null", 2));
     assert_eq!(
         auth.callback(&callback).err(),
         Some(AuthError::StateMismatch)
@@ -149,13 +152,13 @@ fn sunday_legacy_literal_trace() {
         Some(expected.as_slice())
     );
     auth.refresh().unwrap();
-    rows.push(status(&auth, "connected", "17", "null"));
+    rows.push(status(&auth, "connected", "17", "null", 2));
     assert_eq!(
         s.bytes.lock().unwrap().as_deref(),
         Some(expected.as_slice())
     );
     assert_eq!(auth.disconnect().err(), Some(AuthError::ProviderFailure));
-    rows.push(status(&auth, "failed", "null", "\"provider-failure\""));
+    rows.push(status(&auth, "failed", "null", "\"provider-failure\"", 2));
     assert_eq!(
         s.bytes.lock().unwrap().as_deref(),
         Some(expected.as_slice())
@@ -168,18 +171,18 @@ fn sunday_legacy_literal_trace() {
         Arc::new(move || c.load(Ordering::SeqCst)),
     )
     .unwrap();
-    rows.push(status(&other, "stored-unchecked", "null", "null"));
+    rows.push(status(&other, "stored-unchecked", "null", "null", 3));
     let expired = begin(&other, &p);
     clock.store(300_017, Ordering::SeqCst);
     assert_eq!(other.callback(&expired).err(), Some(AuthError::Expired));
-    rows.push(status(&other, "expired", "null", "\"expired\""));
+    rows.push(status(&other, "expired", "null", "\"expired\"", 4));
     assert_eq!(
         other.callback(&expired).err(),
         Some(AuthError::StateMismatch)
     );
     let cancelled = begin(&other, &p);
     other.cancel();
-    rows.push(status(&other, "cancelled", "null", "null"));
+    rows.push(status(&other, "cancelled", "null", "null", 5));
     assert_eq!(
         other.callback(&cancelled).err(),
         Some(AuthError::StateMismatch)

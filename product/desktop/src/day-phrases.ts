@@ -5,6 +5,7 @@
 // decision 2026-11-19): the day stays only where it says when.
 import { SERVICES_PAGE, type DayWords } from "../../../core/src/service-day.js";
 import type { NoticeDay } from "./onboarding-bridge.js";
+import { onPhone } from "./phone.js";
 
 const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 /** The watched service by its day mid-sentence: "Wednesday", "this weekend", "these services", "your service". */
@@ -24,6 +25,16 @@ export const genesisNoJobs = (): string =>
 /** "Keep an eye on my services" (the job, as a person asks for it), "Ozzie keeps an eye on your services" (the hourly look, spec §6). */
 export const watchTitle = (): string => "Keep an eye on my services";
 export const eyeLine = (): string => `Ozzie keeps an eye on ${SERVICES}`;
+/**
+ * When the hourly look runs, after "Ozzie keeps an eye on your services" in setup's result: a Mac's "at least every hour
+ * while it's open"; a phone's "when you open Ozzie and while it is on your screen, about every hour", as Settings says
+ * it (issue 76: seen on the Pixel, 2026-12-03). `every` is "every hour", "every 2 hours" and so on.
+ */
+export const eyeWhen = (every: string, phone = onPhone()): string =>
+  phone ? `when you open Ozzie and while it is on your screen, about ${every}` : `at least ${every} while it's open`;
+/** Finding the next plan with no service chosen (App's look, `decideService`), said the same way. */
+export const looksAgain = (phone = onPhone()): string =>
+  phone ? "It looks again when you open Ozzie and while it is on your screen, about every hour." : "It looks again every hour while it's open.";
 /** The services' sidebar page, mid-sentence: "the Services page". */
 export const pageRef = (): string => `the ${SERVICES_PAGE} page`;
 

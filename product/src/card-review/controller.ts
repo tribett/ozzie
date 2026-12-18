@@ -42,8 +42,11 @@ export class CardReviewController {
     this.changed();
     return ticket;
   }
+  owns(ticket: number, status: "choosing" | "active"): boolean {
+    return this.valid(ticket) && this.#status === status;
+  }
   select(ticket: number, files: readonly File[]): Promise<Result> {
-    if (!this.valid(ticket) || this.#status !== "choosing") return Promise.resolve("closed");
+    if (!this.owns(ticket, "choosing")) return Promise.resolve("closed");
     this.#reset?.();
     this.#review.foreground(this.#browser.foreground());
     if (!this.valid(ticket)) { this.close("closed"); return Promise.resolve("closed"); }
@@ -101,7 +104,7 @@ export class CardReviewController {
     }
   }
   source(ticket: number, id: number): string {
-    return this.valid(ticket) && this.#status === "active" ? this.#jobs.get(id)?.url ?? "" : "";
+    return this.owns(ticket, "active") ? this.#jobs.get(id)?.url ?? "" : "";
   }
   render(consume: (view: ReviewView) => void): void { this.#review.render(consume); }
   edit(ticket: number, event: unknown): Result {

@@ -188,13 +188,23 @@ describe("church-added lists and notes never reach a model, a notice, Siri or th
 
   // Review V, L5: not only the sending side. Every module outside the page side, App.tsx included, is held to it, so a
   // module that isn't a sender today (App reading the box and handing it to a rewording) can't read the box's text off
-  // the page. Three modules use the DOM in ways that read no text, pinned here line for line.
-  it("no module outside the page side reads the page's text or names its classes; the three DOM uses that read no text are pinned", () => {
+  // the page. A few modules use the DOM in ways that read no text, pinned here line for line.
+  it("no module outside the page side reads the page's text or names its classes; the DOM uses that read no text are pinned", () => {
     const pinned = [
       // Mounting the app, inside "Move Ozzie to your Applications folder" (install-gate.tsx, issue 63).
       "product/desktop/src/main.tsx: createRoot(document.getElementById(\"root\")!).render(<React.StrictMode><InstallGate><App /></InstallGate></React.StrictMode>);",
+      // The phone apps' class on <html> (phone.ts, issue 76): it adds a class from the user agent and reads no text.
+      "product/desktop/src/main.tsx: markPhone(document.documentElement, navigator);",
       "product/desktop/src/rules-page.tsx: document.getElementById(`procedure-${focus}`)?.scrollIntoView?.({ block: \"start\" });",
       "product/desktop/src/cards-page.tsx: document.body.append(area);",
+      // Whether anything has the focus already, before a card just read takes it (issue 81).
+      "product/desktop/src/cards-page.tsx: if (!active || !onPhone() || (document.activeElement && document.activeElement !== document.body))",
+      // Phone fields, card photos and the bars around them: places and sizes only (issues 81 and 163).
+      "product/desktop/src/card-in-sight.ts: const main = typed || editable || field?.matches(CHOSEN) ? field!.closest(PANES) as HTMLElement | null : null;",
+      "product/desktop/src/card-in-sight.ts: const item = main && typed ? field!.closest(\".cards-item\") as HTMLElement | null : null;",
+      "product/desktop/src/card-in-sight.ts: const tabs = onPage ? doc.querySelector(\".phone-tabs\")?.getBoundingClientRect() : null;",
+      "product/desktop/src/card-in-sight.ts: const header = onPage ? main.querySelector(\".phone-top\")?.getBoundingClientRect() : null;",
+      "product/desktop/src/card-in-sight.ts: const at = { page: box, tabs: tabs && tabs.height > 0 ? tabs.top : null, photo: item?.querySelector(\".cr-img\")?.getBoundingClientRect().height ?? 0,",
     ];
     const CLASSES = /church-own-words|own-notes|church-list\b|church-lists\b|church-link-form|church-notes|own-table|own-frame|note-line|note-section|note-found|note-text/u;
     const found = ALL.filter(p => !CHURCH_SOURCE(p)).flatMap(p => codeWithoutImports(p).split("\n").filter(l => PAGE_TEXT_READS.test(l) || CLASSES.test(l))

@@ -13,19 +13,22 @@
 // Dismissing: "Not now" folds the card to one line here and the item on Today (the Finish list's own "Not now", key
 // ozzie.finish-list.v1); "Don't show this again" removes both for good (ozzie.read-more.v1). Settings keeps the switch
 // either way. Nothing here nags (NEVER-LIST 10): no count, no notice, and it never comes back by itself.
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Icon } from "./icons.js";
 import { useDay, type DayWords } from "./day-words.js";
 import { dayName, SERVICES } from "./day-phrases.js";
 import { promise } from "./promises.js";
 import { connection, granted, onSignInStart, operationsGranted, type ConnectionStatus } from "./connection.js";
 import { CopyForAdministrator, useConnectionControl } from "./planning-center-forms.js";
-import { askForOperations, useOperationsReads } from "./operations-reads.js";
-import { CARD_NAMES_READ, PEOPLE_CHECKING, PEOPLE_ENDS, PEOPLE_TO_READ, PEOPLE_WAITING, peopleOutcome } from "./people-question.js";
+import { askForOperations, judgedStatus, ofSignIn, useOperationsReads } from "./operations-reads.js";
+import { CARD_NAMES_READ, PEOPLE_CHECKING, PEOPLE_ENDS, PEOPLE_TO_READ, peopleOutcome, peopleWaiting } from "./people-question.js";
 import { finishMemory, type FinishStore, type KeyValue } from "./moments.js";
+import { onPhone } from "./phone.js";
+import { onDevice } from "./phone-words.js";
 import type { Settings } from "./sunday-source.js";
 import type { SundayRead } from "../../../core/src/sunday-capture.js";
 import "./finish.css";
+import { deviceStorage } from "./device-storage.js";
 
 /**
  * What the offer needs: a new sign-in for Calendar, People and Groups, or only the switch (the access is held). "lost":
@@ -75,7 +78,10 @@ export const moreLines = (need: ReadMoreNeed, d: DayWords): string[] => [
   ...(need === "sign-in" ? ["Check that each person scheduled on a team you mark as serving with kids has a current background check on file: needs Planning Center People."] : []),
   "Notice when someone scheduled to serve has a group meeting at the same time: needs Planning Center Groups.",
 ];
-export const moreAccess = () => "Planning Center gives Calendar, People and Groups together, in one sign-in in your browser, and words them as read-and-write. "
+export const moreAccess = () => (onPhone()
+  // A phone's sign-in page opens in a sheet over Ozzie, or in the browser where there is none (2026-12-10).
+  ? "Planning Center gives Calendar, People and Groups together, in one sign-in, and words them as read-and-write. "
+  : "Planning Center gives Calendar, People and Groups together, in one sign-in in your browser, and words them as read-and-write. ")
   + `${promise("connectAnd")} ${promise("names")}`;
 /**
  * People's other reads, said where they are first allowed (review P, L8; contact.rs reads the To line and never addresses
@@ -83,12 +89,17 @@ export const moreAccess = () => "Planning Center gives Calendar, People and Grou
  * same thing (review L8, 2026-11-18; owner decision 2026-11-23).
  */
 export const MORE_PEOPLE_TO = `With People, Ozzie also fills in To on a note and looks up the names on visitor cards. ${PEOPLE_TO_READ} ${CARD_NAMES_READ}`;
+/** The same on a phone, which reads visitor cards but can't open a note in Mail or Messages (draft_apps.rs, macOS only). */
+export const MORE_PEOPLE_CARDS_PHONE = `With People, Ozzie also looks up the names on visitor cards. ${CARD_NAMES_READ}`;
 export const moreHeld = () => `Your connection already includes Calendar, People and Groups, so this needs no new sign-in. ${promise("connectAnd")}`;
 /** The reads are on, but the last sign-in didn't include the access they need ("lost"); Settings' granted line says it too. */
 export const MORE_LOST = "Your last Planning Center sign-in didn't include Calendar, People and Groups, so Ozzie can't check rooms, follow-ups and group events until they're allowed again.";
 export const MORE_BUTTON = "Let Ozzie read more in Planning Center";
 /** "lost"'s button: the same sign-in, named for what the person does, allowing again what the church had. */
 export const MORE_AGAIN = "Allow Calendar, People and Groups again in my browser";
+export const MORE_AGAIN_PHONE = "Allow Calendar, People and Groups again in Planning Center";
+/** "lost"'s button, as this device says it. */
+export const moreAgain = () => onDevice(MORE_AGAIN, MORE_AGAIN_PHONE);
 export const MORE_NOT_NOW = "Not now";
 export const MORE_HIDE = "Don't show this again";
 export const MORE_HIDDEN = "Ozzie won't offer this again. You can turn it on any time in Settings, under Rooms, follow-ups and group events.";
@@ -96,6 +107,12 @@ export const MORE_CHECK = "Check Planning Center now";
 
 /** How a press ended. `granted`/`on`: the reads start at the next check. The others changed nothing. */
 export type ReadMoreEnd = "granted" | "on" | "not-granted" | "cancelled" | "denied" | "expired" | "failed" | "switch-failed";
+/** How this card's sign-in ended, from a status after it: the access granted, or why not (people-question.tsx). */
+function endAfter(status: ConnectionStatus | null): ReadMoreEnd {
+  if (operationsGranted(status)) return "granted";
+  const why = peopleOutcome(status);
+  return why === null ? "granted" : why === undefined || why === "browser" ? "failed" : why;
+}
 export const moreNext = () => `Ozzie reads rooms, follow-ups and group meetings from its next check of ${SERVICES}.`;
 export function moreEnd(end: ReadMoreEnd): string {
   switch (end) {
@@ -125,7 +142,7 @@ const ALL: readonly Product[] = ["Calendar", "People", "Groups"];
 
 export const READ_MORE_KEY = "ozzie.read-more.v1";
 export interface ReadMoreStore { hidden(): boolean; hide(): void }
-const thisMacStorage = (): KeyValue | null => { try { return typeof localStorage === "undefined" ? null : localStorage; } catch { return null; } };
+const thisMacStorage = (): KeyValue | null => deviceStorage();
 /** Only `{ "hidden": true }` is kept, on this Mac: nothing about the church or what was read. */
 export function readMoreStore(storage: () => KeyValue | null = thisMacStorage): ReadMoreStore {
   return {
@@ -159,8 +176,8 @@ export function ReadMore({ need, place, status, settings, onStatus, church, read
   const id = useId();
   const control = useConnectionControl(settings, onStatus, status, oneClick);
   const switchState = useOperationsReads(status, { read: false });
-  // This card's own sign-in, until Planning Center answers: started, then in the browser.
-  const [watch, setWatch] = useState<"asked" | "waiting" | null>(null);
+  // This card's own sign-in, until Planning Center answers: started ("asked"), then begun (its sign-in number).
+  const [watch, setWatch] = useState<"asked" | number | null>(null);
   const [end, setEnd] = useState<ReadMoreEnd | null>(null);
   const [switching, setSwitching] = useState(false);
   const [hidden, setHidden] = useState(() => store.hidden());
@@ -168,22 +185,32 @@ export function ReadMore({ need, place, status, settings, onStatus, church, read
   const [later, setLater] = useState(() => finish.get().notNow.includes("more"));
   const [opened, setOpened] = useState(false);
   const pending = status?.state === "waiting" || status?.state === "checking";
+  // This card's own sign-ins, counted: an answer for one another sign-in replaced says nothing here.
+  const asked = useRef(0);
   // Any other sign-in (a note's To line, Sign in again) replaces this card's own in native: its grant is never this card's
   // to say (review 2026-11-18), so the card stops watching as it starts.
-  useEffect(() => onSignInStart(purpose => { if (purpose !== "operations") setWatch(null); }), []);
+  useEffect(() => onSignInStart(purpose => { if (purpose !== "operations") { asked.current++; setWatch(null); } }), []);
   // Opened again while a sign-in for this access is in the browser (the page was left meanwhile, or Settings started it):
   // this card says how it ends too, unless it was hidden for good.
-  useEffect(() => { if (!watch && !hidden && pending && switchState.asking) setWatch("waiting"); }, [watch, hidden, pending, switchState.asking]);
   useEffect(() => {
-    if (!watch) return;
-    if (pending) { if (watch !== "waiting") setWatch("waiting"); return; }
-    if (operationsGranted(status)) { setWatch(null); setEnd("granted"); return; }
-    // A status from before the browser opened says nothing yet.
-    if (watch === "asked") return;
+    if (!hidden && pending && switchState.asking && (watch === null || watch === "asked")) {
+      const next = switchState.signIn ?? "asked";
+      if (watch !== next) setWatch(next);
+    }
+  }, [watch, hidden, pending, switchState.asking, switchState.signIn]);
+  // How the sign-in for this access ends, from its own statuses only (`ofSignIn`; review 2026-12-10 round 3, finding 4):
+  // nothing until the sign-in command answered with its number (`allow`), nothing from a status read before it began,
+  // and nothing said when whatever replaced it (another sign-in, a check) ended it. An end seen before that answer still
+  // says how it ended, though a check of the church kept replaced it meanwhile (`judgedStatus`; round 4, finding 3).
+  const signIn = typeof watch === "number" ? watch : switchState.signIn;
+  useEffect(() => {
+    if (typeof watch !== "number" || signIn === null) return;
+    const seen = judgedStatus(status, signIn);
+    const of = ofSignIn(seen, signIn);
+    if (of === "older" || (of === "own" && (seen?.state === "waiting" || seen?.state === "checking"))) return;
     setWatch(null);
-    const why = peopleOutcome(status);
-    setEnd(why === null ? "granted" : why === undefined || why === "browser" ? "failed" : why);
-  }, [watch, pending, status?.state, status?.scopes, status?.problem, status?.revision]);
+    if (of !== "replaced") setEnd(endAfter(of === "ended" ? seen?.last_attempt ?? null : seen));
+  }, [watch, signIn, status]);
 
   // A sign-in for this access is in the browser: this card's own, or one Settings started.
   const mine = watch !== null;
@@ -196,9 +223,18 @@ export function ReadMore({ need, place, status, settings, onStatus, church, read
       return;
     }
     setWatch("asked");
-    void askForOperations(control, status).then(started => { if (!started) setWatch(null); });
+    const mine = ++asked.current;
+    // The sign-in command answered with the sign-in's number: from now on its own statuses say how it ends, whether or not
+    // a Waiting was ever seen, one that ended before the command answered (an iPhone's sheet that failed or was closed at
+    // once) included, never the answer itself or a status read before it began (review 2026-12-10 round 3, finding 4).
+    void askForOperations(control, status).then(answer => {
+      if (asked.current !== mine) return;
+      const n = answer?.sign_in;
+      if (typeof n !== "number") { setWatch(null); return; }
+      setWatch(w => w === "asked" ? n : w);
+    });
   };
-  const cancel = () => { void control.run(() => connection.cancel()); };
+  const cancel = () => { control.invalidateOpening(); void control.run(() => connection.cancel()); };
   const notNow = () => { finish.notNow("more"); setLater(true); setOpened(false); };
   const hide = () => { store.hide(); setHidden(true); setJustHidden(true); };
 
@@ -238,8 +274,9 @@ export function ReadMore({ need, place, status, settings, onStatus, church, read
     {shown === "lost" && <p className="find-body">{MORE_LOST}</p>}
     {shown !== "lost" && <ul className="list read-more-lines">{moreLines(shown, d).map(l => <li key={l}><Icon name="dot" small />{l}</li>)}</ul>}
     <p className="small">{shown === "switch" ? moreHeld() : moreAccess()}</p>
-    {shown === "sign-in" && <p className="small">{MORE_PEOPLE_TO}</p>}
-    <p className="people-wait" aria-live="polite">{waiting && <><Icon name="spinner" small spin />{status?.state === "checking" ? PEOPLE_CHECKING : PEOPLE_WAITING}</>}</p>
+    {/* A phone can't open a note in Mail or Messages (issue 76), but checks visitor cards as the Mac does. */}
+    {shown === "sign-in" && <p className="small">{onPhone() ? MORE_PEOPLE_CARDS_PHONE : MORE_PEOPLE_TO}</p>}
+    <p className="people-wait" aria-live="polite">{waiting && <><Icon name="spinner" small spin />{status?.state === "checking" ? PEOPLE_CHECKING : peopleWaiting()}</>}</p>
     {failed && !waiting && <p role={end === "cancelled" ? undefined : "alert"} className={end === "cancelled" ? "small" : "problem"}>{moreEnd(end)}</p>}
     {/* The access was there before: an administrator may have narrowed what this account is given. */}
     {(end === "not-granted" || (shown === "lost" && !end)) && !waiting && <CopyForAdministrator message={productsAdminMessage(ALL)} />}
@@ -249,7 +286,7 @@ export function ReadMore({ need, place, status, settings, onStatus, church, read
         ? <button type="button" className="btn btn-quiet" onClick={cancel}>Cancel</button>
         : <>
           <button type="button" className={`btn ${place === "today" ? "btn-primary" : "btn-secondary"}`}
-            disabled={shown === "switch" ? switching : !control.canSignIn || control.working || control.pending} onClick={allow}>{shown === "lost" ? MORE_AGAIN : MORE_BUTTON}</button>
+            disabled={shown === "switch" ? switching : !control.canSignIn || control.working || control.opening || control.pending} onClick={allow}>{shown === "lost" ? moreAgain() : MORE_BUTTON}</button>
           {place === "service" && shown !== "lost" && <button type="button" className="btn btn-quiet" onClick={notNow}>{MORE_NOT_NOW}</button>}
           {place === "service" && <button type="button" className="btn btn-quiet btn-sm" onClick={hide}>{MORE_HIDE}</button>}
         </>}

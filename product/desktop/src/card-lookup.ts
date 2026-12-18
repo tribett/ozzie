@@ -372,6 +372,10 @@ export const LOOK_AGAIN = "Look this name up again";
  * it): what is now read, that it only reads, and how to stop it (Settings' own way to drop People access).
  */
 export const CARD_NAMES_NEW = "New: while you check cards, Ozzie now looks up the name on each card in your church's Planning Center People, read-only, to show whether someone with that name is already there. Only the name goes, and only to Planning Center: nothing is added there, nothing goes to an AI, and nothing is kept after the cards end. To stop it, choose Connect again with Services only in Settings, under Rooms, follow-ups and group events; that also stops filling in To on notes, adding people to open roles, and the kids-team background-check reads.";
+/** The same on a phone (Android), which never fills in To on a note: it can't open one in Mail or Messages (draft_apps.rs). */
+export const CARD_NAMES_NEW_PHONE = CARD_NAMES_NEW.replace("that also stops filling in To on notes, adding people", "that also stops adding people")
+  // What Ozzie sends, not what reaches an AI: the phone's own assistant can see the screen when asked (M3).
+  .replace("nothing goes to an AI,", "Ozzie sends nothing to an AI,");
 /** A name marked hard to read isn't looked up until it's checked against the photo. */
 export const UNCLEAR_NOT_LOOKED_UP = "Not looked up while the name is marked hard to read. Check it against the photo first.";
 /** "Look at these first" for a card whose name Planning Center has (one, several or more than five). */

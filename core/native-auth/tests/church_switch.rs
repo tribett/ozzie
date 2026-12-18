@@ -8,8 +8,9 @@ use ozzie_native_auth::in_use::{UseHistory, UsedChurch};
 use ozzie_native_auth::oauth::*;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{
-    Arc, Mutex,
+    Arc, Condvar, Mutex,
     atomic::{AtomicBool, AtomicU64, Ordering},
+    mpsc,
 };
 use std::thread;
 use std::time::{Duration, Instant};
@@ -25,6 +26,9 @@ struct MemoryStore {
     refuse: Mutex<Option<(String, StoreError)>>,
     /// put() for this organization takes this long (a slow Keychain write).
     slow_put: Mutex<Option<(String, Duration)>>,
+    /// Set as that slow put() begins, so a test acts during the write itself rather than after a guessed sleep, which
+    /// a loaded machine can outrun (issue 77's load runs: the sign-in hadn't reached its write 200 ms in).
+    slow_put_began: (Mutex<bool>, Condvar),
     /// accounts() takes this long (an unlock prompt while listing).
     slow_list: Mutex<Option<Duration>>,
     /// accounts() succeeds but lists nothing (items skipped as needing a prompt).
@@ -33,6 +37,9 @@ struct MemoryStore {
     refuse_delete: Mutex<Option<String>>,
     /// How many times accounts() listed the store.
     listings: AtomicU64,
+    /// The next listing says it began, then waits to be let go (a one-click sign-in's hand-over caught mid-way: it lists
+    /// the store after the sign-in was handed over and before the connection it made is installed).
+    hold_list: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
 }
 impl MemoryStore {
     fn saved(&self) -> Vec<String> {
@@ -50,6 +57,17 @@ impl MemoryStore {
             .get(&key)
             .map(|b| String::from_utf8(b.clone()).unwrap())
     }
+    /// Waits until the slow put() has begun (at most 20 seconds, then fails the test).
+    fn wait_for_slow_put(&self) {
+        let (began, signal) = &self.slow_put_began;
+        let (began, waited) = signal
+            .wait_timeout_while(began.lock().unwrap(), Duration::from_secs(20), |b| !*b)
+            .unwrap();
+        assert!(
+            *began && !waited.timed_out(),
+            "the slow Keychain write never began"
+        );
+    }
     fn refuse(&self, organization: &str, error: StoreError) {
         *self.refuse.lock().unwrap() = Some((organization.into(), error));
     }
@@ -60,6 +78,9 @@ impl CredentialStore for MemoryStore {
         if let Some((slow, delay)) = slow
             && slow == o
         {
+            let (began, signal) = &self.slow_put_began;
+            *began.lock().unwrap() = true;
+            signal.notify_all();
             thread::sleep(delay);
         }
         self.items
@@ -90,6 +111,12 @@ impl CredentialStore for MemoryStore {
     }
     fn accounts(&self) -> Result<Vec<(String, String)>, StoreError> {
         self.listings.fetch_add(1, Ordering::SeqCst);
+        let hold = self.hold_list.lock().unwrap().take();
+        if let Some((began, release)) = hold {
+            began.send(()).unwrap();
+            // Bounded, so a failing test ends rather than waits for ever.
+            release.recv_timeout(Duration::from_secs(20)).unwrap();
+        }
         let slow = *self.slow_list.lock().unwrap();
         if let Some(delay) = slow {
             thread::sleep(delay);
@@ -764,9 +791,18 @@ fn what_a_saved_sign_in_holds_is_read_from_its_record_for_a_sign_in_again() {
     }
     store.refuse("1001", StoreError::Locked);
     assert_eq!(c.held("1001"), None);
+    // An iPhone asks which: a record that couldn't be read just now (its Keychain while the phone is locked) is never
+    // taken for none saved, so its wakes aren't cancelled for it (src-tauri closed_ios.rs `wakes`; review round 1, N7).
+    assert_eq!(c.held_known("1001"), Err(()));
+    assert_eq!(c.held_known("2002"), Ok(None));
     *store.refuse.lock().unwrap() = None;
+    assert_eq!(c.held_known("1001"), Ok(Some(Scopes::Services)));
     assert_eq!(c.disconnect().unwrap().state, ConnectionState::Disconnected);
     assert_eq!(c.held("1001"), None);
+    assert_eq!(c.held_known("1001"), Ok(None));
+    for not_a_church in ["", "0", "1001x", "../1001"] {
+        assert_eq!(c.held_known(not_a_church), Ok(None));
+    }
 }
 
 /// "Sign in to {church} instead" with Ozzie's own registration is bound to that church (the app's `again` for a church
@@ -1186,7 +1222,7 @@ fn a_pasted_sign_in_cancelled_after_its_write_puts_back_what_it_replaced() {
         .unwrap();
     let callback = callback_for(&pasting);
     let signing = thread::spawn(move || pasting.callback(&callback));
-    thread::sleep(Duration::from_millis(200));
+    store.wait_for_slow_put();
     c.stop_current();
     assert!(signing.join().unwrap().is_err());
     *store.slow_put.lock().unwrap() = None;
@@ -1302,7 +1338,7 @@ fn s_p2_a_cancel_during_a_keychain_write_never_holds_up_status_or_reads() {
         let finder = finder.clone();
         thread::spawn(move || finder.callback(&callback))
     };
-    thread::sleep(Duration::from_millis(300)); // inside the finder's Keychain write
+    store.wait_for_slow_put(); // inside the finder's Keychain write
     let stopping = {
         let c = c.clone();
         thread::spawn(move || c.stop_current())
@@ -1370,7 +1406,7 @@ fn s_p5_a_cancel_during_a_checks_keychain_write_keeps_the_fresh_credential() {
                 .map(|_| ())
         })
     };
-    thread::sleep(Duration::from_millis(300));
+    store.wait_for_slow_put(); // inside the check's Keychain write
     c.stop_current();
     let _ = checking.join().unwrap();
     *store.slow_put.lock().unwrap() = None;
@@ -2222,7 +2258,7 @@ fn issue_60_a_sign_in_quit_after_its_write_still_signs_its_own_credential_out() 
             let finder = finder.clone();
             thread::spawn(move || finder.callback(&callback))
         };
-        thread::sleep(Duration::from_millis(200)); // inside the finder's Keychain write
+        store.wait_for_slow_put(); // inside the finder's Keychain write
         if quitting {
             c.stop_for_quit();
         } else {
@@ -2241,4 +2277,438 @@ fn issue_60_a_sign_in_quit_after_its_write_still_signs_its_own_credential_out() 
         );
         assert!(!finder.revoking());
     }
+}
+
+// ---- Each sign-in's own number (2026-12-10 review round 3, finding 4) ------------------------------------------------
+// The page used to tell a sign-in's own statuses from older ones by the revision alone, which `view` attaches after the
+// status was read (a status read just before a sign-in began could come back with that sign-in's revision). Each
+// connection is numbered as it is made, and each sign-in as it begins, and a status carries the number it was read with,
+// under its own lock: the page judges a sign-in only from statuses with its number (the sign-in command answers with it).
+
+#[test]
+fn a_status_read_before_a_sign_in_began_is_older_than_it_whatever_revision_it_is_given() {
+    let (_store, pco, c) = on_1001();
+    // A status read of the church in use, paused before its revision was attached.
+    let read_before = view(&c).status;
+    pco.signs_in_to("1001");
+    let finder = c.prepare_finder().unwrap();
+    let made = finder.status().unwrap().began;
+    assert!(made > read_before.began);
+    finder.begin().unwrap();
+    let n = finder.began();
+    assert!(n > made);
+    let answer = view(&c);
+    assert_eq!((answer.status.state.clone(), answer.status.began), (ConnectionState::Waiting, n));
+    // The read resumes now: the revision attached to it is the newer sign-in's, so the revision can't tell them apart.
+    let resumed = c.view_of(read_before);
+    assert!(resumed.revision >= answer.revision);
+    assert_eq!(resumed.status.state, ConnectionState::Connected);
+    // Its number can: it was read before this sign-in began.
+    assert!(resumed.status.began < n);
+}
+
+#[test]
+fn a_sign_ins_number_stays_with_it_to_its_end_and_goes_with_the_connection_it_hands_over_to() {
+    let (_store, pco, c) = on_1001();
+    // Connected: the one-click sign-in hands over to the connection bound to the church Planning Center named, which
+    // carries the sign-in's number.
+    let finder = one_click(&c, &pco, "1001");
+    let n = finder.began();
+    let connected = view(&c);
+    assert_eq!(connected.status.state, ConnectionState::Connected);
+    assert!(!Arc::ptr_eq(&c.current().unwrap(), &finder));
+    assert_eq!(connected.status.began, n);
+    // Cancelled: the church it replaced goes back into use, a connection made after it, and how the sign-in ended keeps
+    // its number (`last_attempt`).
+    pco.signs_in_to("1001");
+    let cancelled = c.prepare_finder().unwrap();
+    cancelled.begin().unwrap();
+    let m = cancelled.began();
+    assert!(m > n);
+    c.stop_current();
+    let back = view(&c);
+    let ended = back.last_attempt.clone().unwrap();
+    assert_eq!((ended.state, ended.began), (ConnectionState::Cancelled, m));
+    assert!(back.status.began > m);
+    // A pasted-ID sign-in that ended where the church it replaced isn't saved: its own status, its own number, to the end.
+    let (store, pco) = (Arc::new(MemoryStore::default()), Arc::new(Churches::default()));
+    let c = connections(store, &pco);
+    let pasted = c.prepare(OWN.into(), "3003".into(), true, Purpose::SignIn).unwrap();
+    pasted.begin().unwrap();
+    let k = pasted.began();
+    assert_eq!(view(&c).status.began, k);
+    c.stop_current();
+    let shown = view(&c);
+    assert_eq!((shown.status.state, shown.status.began), (ConnectionState::Cancelled, k));
+}
+
+#[test]
+fn whatever_replaces_a_waiting_sign_in_is_numbered_after_it() {
+    let (_store, pco, c) = on_1001();
+    pco.signs_in_to("1001");
+    let finder = c.prepare_finder().unwrap();
+    finder.begin().unwrap();
+    let n = finder.began();
+    // "Check Planning Center now" while the sign-in waits in the browser: the check's connection replaces it.
+    let checked = check(&c, "", "1001");
+    assert!(checked.status().unwrap().began > n);
+    assert!(view(&c).status.began > n);
+    // Another sign-in: newer still.
+    let again = c.prepare_finder().unwrap();
+    again.begin().unwrap();
+    assert!(again.began() > checked.status().unwrap().began);
+}
+
+// ---- A one-click sign-in handed over is never read as its own cancellation (2026-12-10 review round 4, finding 2) -----
+// A one-click sign-in that connected is handed over to the connection bound to the church Planning Center named, which
+// carries the sign-in's number; the one-click controller is retired, and its own status then reads cancelled, with that
+// same number. A status read that found it before the hand-over, or during it, must never report that as how the
+// sign-in ended: the page would take it as the sign-in's own cancellation (and forget that it asked for Calendar, People
+// and Groups), though the sign-in connected.
+
+/// Planning Center's return for `finder`'s sign-in, begun already.
+fn return_for(finder: &AuthController, url: &str) -> ConnectionStatus {
+    let url = url::Url::parse(url).unwrap();
+    let state = url.query_pairs().find(|(k, _)| k == "state").unwrap().1.into_owned();
+    finder
+        .callback(&format!("{REDIRECT_URI}?code=fictional-code&state={state}"))
+        .unwrap()
+}
+
+#[test]
+fn a_status_read_that_found_the_one_click_sign_in_before_another_handed_it_over_reads_the_connection_it_made() {
+    let (_store, pco, c) = on_1001();
+    pco.signs_in_to("1001");
+    let finder = c.prepare_finder().unwrap();
+    let url = finder.begin().unwrap();
+    let n = finder.began();
+    // A status read finds the sign-in waiting, then pauses before reading its status. Meanwhile Planning Center's return
+    // comes, and another status read hands the sign-in over and installs the connection it made.
+    let mut bound = None;
+    let paused = c
+        .view_with(|| {
+            assert_eq!(return_for(&finder, &url).state, ConnectionState::Connected);
+            bound = Some(view(&c));
+        })
+        .unwrap()
+        .unwrap();
+    let bound = bound.unwrap();
+    assert_eq!((bound.status.state.clone(), bound.status.began), (ConnectionState::Connected, n));
+    assert!(finder.handed_over());
+    assert_eq!(finder.status().unwrap().state, ConnectionState::Cancelled);
+    // The paused read resumes, and is delivered before any later status of the connection: it reads that connection,
+    // never the retired one-click controller's cancellation with the sign-in's number and the current revision.
+    assert_eq!((paused.status.state.clone(), paused.status.began), (ConnectionState::Connected, n));
+    assert!(paused.last_attempt.is_none());
+    assert_eq!(paused.in_use.map(|in_use| in_use.organization).as_deref(), Some("1001"));
+    assert_eq!(view(&c).status.state, ConnectionState::Connected);
+}
+
+#[test]
+fn a_status_read_during_another_ones_hand_over_never_ends_the_one_click_sign_in() {
+    let (store, pco, c) = on_1001();
+    pco.signs_in_to("1001");
+    let finder = c.prepare_finder().unwrap();
+    let url = finder.begin().unwrap();
+    let n = finder.began();
+    assert_eq!(return_for(&finder, &url).state, ConnectionState::Connected);
+    // A status read hands the sign-in over and is caught after the hand-over, before it installs the connection it made
+    // (its listing of the store is held).
+    let ((began, listing), (releasing, release)) = (mpsc::channel(), mpsc::channel());
+    *store.hold_list.lock().unwrap() = Some((began, release));
+    thread::scope(|scope| {
+        let handing = scope.spawn(|| view(&c));
+        listing.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(finder.handed_over());
+        // Another status read now finds the retired one-click controller still in place. Its sign-in connected: it is
+        // neither ended (the church it replaced put back, with a cancellation as how it ended) nor reported cancelled,
+        // but as still being checked, with its own number.
+        let during = view(&c);
+        assert_eq!((during.status.state.clone(), during.status.began), (ConnectionState::Checking, n));
+        assert!(during.last_attempt.is_none(), "{:?}", during.last_attempt);
+        releasing.send(()).unwrap();
+        let handed = handing.join().unwrap();
+        assert_eq!((handed.status.state, handed.status.began), (ConnectionState::Connected, n));
+    });
+    let after = view(&c);
+    assert_eq!((after.status.state, after.status.began), (ConnectionState::Connected, n));
+    assert!(after.last_attempt.is_none());
+    assert!(!Arc::ptr_eq(&c.current().unwrap(), &finder));
+}
+
+// ---- Review round 5, findings 1 & 2: one invariant for handed-over finders ----------------------------------------
+
+#[test]
+fn a_one_click_sign_in_that_handed_over_before_cancel_check_is_never_abandoned_same_church() {
+    let (store, pco, c) = on_1001();
+    pco.signs_in_to("1001");
+    let finder = c.prepare_finder().unwrap();
+    let url = finder.begin().unwrap();
+    let n = finder.began();
+    assert_eq!(return_for(&finder, &url).state, ConnectionState::Connected);
+
+    let (paused_tx, paused_rx) = mpsc::channel();
+    let (resume_tx, resume_rx) = mpsc::channel();
+    let ((began_list, listing), (releasing_list, release_list)) = (mpsc::channel(), mpsc::channel());
+    *store.hold_list.lock().unwrap() = Some((began_list, release_list));
+
+    thread::scope(|scope| {
+        let c1 = c.clone();
+        let settling = scope.spawn(move || {
+            c1.settle_with(|| {
+                paused_tx.send(()).unwrap();
+                resume_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            })
+        });
+        paused_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+
+        let handing = scope.spawn(|| view(&c));
+        listing.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(finder.handed_over());
+
+        // Worker 1 wakes up before checking cancellation while Worker 2 is still paused before installing `bound`.
+        resume_tx.send(()).unwrap();
+        settling.join().unwrap().unwrap();
+        // While Worker 2 still holds Keychain listing, status stays checking (not abandoned back to the replaced connection).
+        let during = view(&c);
+        assert_eq!((during.status.state, during.status.began), (ConnectionState::Checking, n));
+        assert!(during.last_attempt.is_none(), "{:?}", during.last_attempt);
+
+        releasing_list.send(()).unwrap();
+        let bound = handing.join().unwrap();
+        assert_eq!((bound.status.state, bound.status.began), (ConnectionState::Connected, n));
+        assert!(bound.last_attempt.is_none());
+    });
+
+    let after = view(&c);
+    assert_eq!((after.status.state, after.status.began), (ConnectionState::Connected, n));
+    assert!(after.last_attempt.is_none());
+    assert!(after.switch.is_none());
+    assert!(!Arc::ptr_eq(&c.current().unwrap(), &finder));
+}
+
+#[test]
+fn a_one_click_sign_in_to_another_church_that_handed_over_before_cancel_check_asks_to_switch() {
+    let (store, pco, c) = on_1001();
+    pco.signs_in_to("2002");
+    let finder = c.prepare_finder().unwrap();
+    let url = finder.begin().unwrap();
+    let n = finder.began();
+    assert_eq!(return_for(&finder, &url).state, ConnectionState::Connected);
+
+    let (paused_tx, paused_rx) = mpsc::channel();
+    let (resume_tx, resume_rx) = mpsc::channel();
+    let ((began_list, listing), (releasing_list, release_list)) = (mpsc::channel(), mpsc::channel());
+    *store.hold_list.lock().unwrap() = Some((began_list, release_list));
+
+    thread::scope(|scope| {
+        let c1 = c.clone();
+        let settling = scope.spawn(move || {
+            c1.settle_with(|| {
+                paused_tx.send(()).unwrap();
+                resume_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            })
+        });
+        paused_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+
+        let handing = scope.spawn(|| view(&c));
+        listing.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(finder.handed_over());
+
+        resume_tx.send(()).unwrap();
+        settling.join().unwrap().unwrap();
+        let during = view(&c);
+        assert_eq!((during.status.state, during.status.began), (ConnectionState::Checking, n));
+        assert!(during.last_attempt.is_none(), "{:?}", during.last_attempt);
+
+        releasing_list.send(()).unwrap();
+        let bound = handing.join().unwrap();
+        assert_eq!(bound.switch.as_ref().map(|q| q.to.as_str()), Some("2002"));
+        assert!(bound.last_attempt.is_none());
+    });
+
+    let after = view(&c);
+    assert_eq!(after.switch.as_ref().map(|q| q.to.as_str()), Some("2002"));
+    assert!(after.last_attempt.is_none());
+    assert_eq!(store.saved(), ["1001", "2002"]);
+}
+
+#[test]
+fn a_second_hand_over_while_reading_its_replacement_reads_the_newer_connection_never_cancelled() {
+    let (_store, pco, c) = on_1001();
+    pco.signs_in_to("1001");
+    let finder_a = c.prepare_finder().unwrap();
+    let url_a = finder_a.begin().unwrap();
+    let n = finder_a.began();
+
+    let mut finder_b: Option<Arc<AuthController>> = None;
+    let mut url_b = String::new();
+    let mut m = 0;
+
+    let seen = c
+        .view_reading(|step| match step {
+            0 => {
+                assert_eq!(return_for(&finder_a, &url_a).state, ConnectionState::Connected);
+                let bound_a = view(&c);
+                assert_eq!((bound_a.status.state, bound_a.status.began), (ConnectionState::Connected, n));
+                pco.signs_in_to("1001");
+                let b = c.prepare_finder().unwrap();
+                url_b = b.begin().unwrap();
+                m = b.began();
+                finder_b = Some(b);
+            }
+            1 => {
+                let b = finder_b.as_ref().unwrap();
+                assert_eq!(return_for(b, &url_b).state, ConnectionState::Connected);
+                let bound_b = view(&c);
+                assert_eq!((bound_b.status.state, bound_b.status.began), (ConnectionState::Connected, m));
+                assert!(b.handed_over());
+                assert_eq!(b.status().unwrap().state, ConnectionState::Cancelled);
+            }
+            2 => {}
+            other => panic!("unexpected view_reading step {other}"),
+        })
+        .unwrap()
+        .unwrap();
+
+    assert_eq!((seen.status.state, seen.status.began), (ConnectionState::Connected, m));
+    assert!(seen.last_attempt.is_none(), "{:?}", seen.last_attempt);
+    assert!(!Arc::ptr_eq(&c.current().unwrap(), finder_b.as_ref().unwrap()));
+}
+
+#[test]
+fn a_second_hand_over_caught_mid_way_while_reading_its_replacement_reports_checking() {
+    let (store, pco, c) = on_1001();
+    pco.signs_in_to("1001");
+    let finder_a = c.prepare_finder().unwrap();
+    let url_a = finder_a.begin().unwrap();
+
+    let mut finder_b: Option<Arc<AuthController>> = None;
+    let mut url_b = String::new();
+    let mut m = 0;
+
+    let ((began_list, listing), (releasing_list, release_list)) = (mpsc::channel(), mpsc::channel());
+    let mut releasing_list = Some(releasing_list);
+    let mut release_list = Some(release_list);
+    let mut during = None;
+
+    thread::scope(|scope| {
+        let mut handing = None;
+        let seen = c
+            .view_reading(|step| match step {
+                0 => {
+                    assert_eq!(return_for(&finder_a, &url_a).state, ConnectionState::Connected);
+                    let _ = view(&c);
+                    pco.signs_in_to("1001");
+                    let b = c.prepare_finder().unwrap();
+                    url_b = b.begin().unwrap();
+                    m = b.began();
+                    finder_b = Some(b);
+                }
+                1 => {
+                    let b = finder_b.as_ref().unwrap();
+                    assert_eq!(return_for(b, &url_b).state, ConnectionState::Connected);
+                    *store.hold_list.lock().unwrap() =
+                        Some((began_list.clone(), release_list.take().unwrap()));
+                    handing = Some(scope.spawn(|| view(&c)));
+                    listing.recv_timeout(Duration::from_secs(10)).unwrap();
+                    assert!(b.handed_over());
+                }
+                other => panic!("unexpected view_reading step {other}"),
+            })
+            .unwrap()
+            .unwrap();
+        during = Some(seen);
+        releasing_list.take().unwrap().send(()).unwrap();
+        let bound_b = handing.unwrap().join().unwrap();
+        assert_eq!((bound_b.status.state, bound_b.status.began), (ConnectionState::Connected, m));
+    });
+
+    let during = during.unwrap();
+    assert_eq!((during.status.state, during.status.began), (ConnectionState::Checking, m));
+    assert!(during.last_attempt.is_none(), "{:?}", during.last_attempt);
+    let after = view(&c);
+    assert_eq!((after.status.state, after.status.began), (ConnectionState::Connected, m));
+}
+
+#[test]
+fn settle_rereads_a_failed_attempt_when_cancelled_marker_beats_the_captured_waiting_status() {
+    let (_store, _pco, c) = on_1001();
+    let finder = c.prepare_finder().unwrap();
+    let _url = finder.begin().unwrap();
+    let n = finder.began();
+
+    // `end_waiting(..., Some(ProviderFailure))` moves status to `Failed` and raises the
+    // cancelled marker between `read_controller_with`'s first status read (`Waiting`) and its
+    // `is_cancelled()` check: settling must re-read `Failed` rather than normalizing to `Cancelled`.
+    c.settle_with(|| {
+        let attempt = finder.waiting_attempt().unwrap();
+        assert!(finder.end_waiting(attempt, Some(AuthError::ProviderFailure)));
+    })
+    .unwrap();
+
+    let after = view(&c);
+    assert_eq!(after.status.state, ConnectionState::StoredUnchecked);
+    assert_eq!(after.status.organization, "1001");
+    let last = after.last_attempt.expect("failed attempt kept in last_attempt");
+    assert_eq!(last.began, n);
+    assert_eq!(last.state, ConnectionState::Failed);
+    assert_eq!(last.problem, Some(AuthError::ProviderFailure));
+}
+
+#[test]
+fn settle_defers_when_reread_after_cancelled_marker_sees_checking_then_later_read_sees_failed() {
+    let (_store, _pco, c) = on_1001();
+    let finder = c.prepare_finder().unwrap();
+    let _url = finder.begin().unwrap();
+    let n = finder.began();
+
+    let (locked_tx, locked_rx) = mpsc::channel();
+    let (unlock_tx, unlock_rx) = mpsc::channel();
+    struct Release(Option<mpsc::Sender<()>>);
+    impl Drop for Release {
+        fn drop(&mut self) {
+            if let Some(tx) = self.0.take() {
+                let _ = tx.send(());
+            }
+        }
+    }
+
+    thread::scope(|scope| {
+        let mut ending = None;
+        // `read_controller_with` initially observes `Waiting`; `between` pauses `end_waiting` right
+        // after it raises `cancelled` while it still holds `state.lock()` (recording `Failed`), so
+        // the reread hits `WouldBlock` -> `Checking` instead of the finished `Failed` snapshot.
+        c.settle_with(|| {
+            let f = finder.clone();
+            let locked_tx = locked_tx.clone();
+            ending = Some(scope.spawn(move || {
+                let attempt = f.waiting_attempt().unwrap();
+                assert!(f.end_waiting_with(attempt, Some(AuthError::ProviderFailure), || {
+                    locked_tx.send(()).unwrap();
+                    unlock_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+                }));
+            }));
+            locked_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        })
+        .unwrap();
+        let release = Release(Some(unlock_tx));
+
+        // While the failure write still holds the lock, `view` stays nonblocking (`Checking`) and
+        // has not replaced the attempt with a fake `Cancelled` ending.
+        let during = view(&c);
+        assert_eq!(during.status.state, ConnectionState::Checking);
+        assert!(during.last_attempt.is_none(), "{:?}", during.last_attempt);
+
+        drop(release);
+        ending.unwrap().join().unwrap();
+    });
+
+    let after = view(&c);
+    assert_eq!(after.status.state, ConnectionState::StoredUnchecked);
+    assert_eq!(after.status.organization, "1001");
+    let last = after.last_attempt.expect("failed attempt recorded once write finishes");
+    assert_eq!(last.began, n);
+    assert_eq!(last.state, ConnectionState::Failed);
+    assert_eq!(last.problem, Some(AuthError::ProviderFailure));
 }

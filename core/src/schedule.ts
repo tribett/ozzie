@@ -2,7 +2,11 @@
 // Pure state machine: every function takes `now` (ISO) and returns new state; nothing reads the
 // system clock, starts timers or touches storage. The caller persists state and runs the check.
 
-export type RunTrigger = "launch" | "scheduled" | "retry" | "resume" | "catch-up" | "manual";
+/**
+ * How a check started. "closed": a check while Ozzie was closed, on a phone (docs/planning/mobile-checks-while-closed.md
+ * 2.1 step 6), run natively when the phone wakes Ozzie; the page never starts one.
+ */
+export type RunTrigger = "launch" | "scheduled" | "retry" | "resume" | "catch-up" | "manual" | "closed";
 /**
  * Who started a check outside the schedule ("manual"): a person (Check now, a question in Ask, the first read after
  * setup) or Ozzie itself (its re-read while its window is on screen, a job's check, the read after the plan moves on,
@@ -98,6 +102,73 @@ export function tickSchedule(state: ScheduleState, now: string, ready: boolean):
   const missed = late && !state.waiting_since && (state.next_trigger === "scheduled" || state.next_trigger === "retry") ? state.next_run_at : undefined;
   const trigger: RunTrigger = missed ? "catch-up" : state.next_trigger;
   return { state: { ...state, waiting_since: null, running: { trigger, started_at: now } }, start: trigger, ...(missed ? { missed } : {}) };
+}
+
+/**
+ * Drift, or a network clock's small correction, between the check that saved a schedule and now is not a clock set back:
+ * at worst it delays a phone's next check by this much, where treating it as one would read again at once (review 4, L1).
+ */
+const CLOCK_SLACK_MS = 15 * 60_000;
+/**
+ * A phone only ever checks when it is opened or brought back, so a schedule its own clock can't have made would stop it
+ * checking for as long as the clock was off: a phone whose clock was corrected backwards has a last check that "ends"
+ * in the future, or a next check further off than any the schedule sets (the interval; a retry's backoff, at most the
+ * longer of the interval and MAX_RETRY_MS). Such a schedule is due now, as Ozzie opening. Anything else is as it was.
+ */
+function possibleOnPhone(state: ScheduleState, settings: ScheduleSettings, now: string): ScheduleState {
+  if (state.paused || state.running) return state;
+  const t = ms(now);
+  const longest = state.next_trigger === "retry" ? Math.max(intervalMs(settings), MAX_RETRY_MS) : intervalMs(settings);
+  const endsLater = state.last_run !== null && ms(state.last_run.finished_at) > t + CLOCK_SLACK_MS;
+  const tooFar = state.next_run_at !== null && ms(state.next_run_at) > t + longest + CLOCK_SLACK_MS;
+  return endsLater || tooFar ? { ...state, next_run_at: now, next_trigger: "launch" } : state;
+}
+
+/**
+ * Ozzie on iPhone and Android (issue 76): the phone checks when Ozzie is opened and when it comes back to the screen,
+ * not on a clock while it is closed, and a phone closes apps all the time. So opening it makes a check due only when one
+ * is due anyway (never checked, the interval has run out, or a retry's time has come): a check younger than the interval
+ * is never repeated, whatever "Also check as soon as Ozzie opens" says. A scheduled time that passed while Ozzie was
+ * closed is not a missed check here; the check that runs is Ozzie opening's. A retry stays a retry.
+ */
+export function phoneLaunchSchedule(state: ScheduleState, settings: ScheduleSettings, now: string): Step {
+  const { missed, ...step } = launchSchedule(state, { ...settings, runOnLaunch: false }, now);
+  const s = missed ? { ...step.state, next_trigger: state.next_trigger === "retry" ? "retry" as const : "launch" as const } : step.state;
+  // After a check the phone ended is recorded, so a clock set back since can't leave it waiting (final review, E).
+  return { ...step, state: possibleOnPhone(s, settings, now) };
+}
+
+/**
+ * The phone's tick, whenever Ozzie wakes the page and when it comes back to the screen: `tickSchedule`, except that a
+ * check long overdue was not missed (Ozzie was closed or in the background, as a phone keeps it) and starts as Ozzie
+ * opening's. A quick return finds nothing due: the interval decides, as on the Mac.
+ */
+export function phoneTickSchedule(state: ScheduleState, now: string, ready: boolean, settings: ScheduleSettings): Step {
+  const { missed, ...step } = tickSchedule(possibleOnPhone(state, settings, now), now, ready);
+  if (!missed || !step.state.running) return step;
+  const trigger: RunTrigger = state.next_trigger === "retry" ? "retry" : "launch";
+  return { state: { ...step.state, running: { ...step.state.running, trigger } }, start: trigger };
+}
+
+/**
+ * A check while Ozzie is closed, on a phone (docs/planning/mobile-checks-while-closed.md 2.1): a run still marked running
+ * this long after it began was cut off (the phone ended Ozzie mid-check), and so was one that begins further in the future
+ * than a clock's drift (the clock was set back after it was cut off): neither runs any more.
+ */
+export const STALE_RUN_MS = 10 * 60_000;
+export function unstuck(state: ScheduleState, now: string): ScheduleState {
+  if (!state.running) return state;
+  const age = ms(now) - ms(state.running.started_at);
+  return age > STALE_RUN_MS || -age > CLOCK_SLACK_MS ? { ...state, running: null } : state;
+}
+/**
+ * Whether a check while Ozzie is closed is due now: the phone's own tick (`phoneTickSchedule`) over the schedule with a
+ * run cut off no longer running; never while paused or not set up (`ready`). Native code decides the same
+ * (core/native-auth phone_schedule.rs `closed_run_due`, from the cases core/test/phone-schedule.json shares).
+ */
+export function closedRunDue(state: ScheduleState, now: string, ready: boolean, settings: ScheduleSettings): boolean {
+  if (state.paused || !ready) return false;
+  return Boolean(phoneTickSchedule(unstuck(state, now), now, true, settings).start);
 }
 
 /** "Check now" and every other check outside the schedule, with who started it. Allowed while paused (a person asked); never while another check runs. */

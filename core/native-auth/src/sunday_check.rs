@@ -302,6 +302,9 @@ pub struct ChurchReads<'a> {
     /// and group events"), never just because the sign-in holds those scopes (first-run review H1: allowing People
     /// to fill in To must not start them). Off by default.
     pub operations: bool,
+    /// A check while Ozzie is closed (closed_run.rs): its own time for the reads, under BUDGET_MS. A read not started in
+    /// it is recorded `timeout`, and a wait Planning Center asks for never runs past it. None: BUDGET_MS, as always.
+    pub budget_ms: Option<u64>,
 }
 impl ChurchReads<'_> {
     fn valid(&self) -> bool {
@@ -379,6 +382,9 @@ struct Check<'a> {
     verified: VerifiedSource,
     /// `ChurchReads::operations`: the rooms, follow-ups and group reads are made only when on.
     operations: bool,
+    /// The time for this check's reads (ChurchReads `budget_ms`), and whether a caller set it (then waits are held to it).
+    budget_ms: u64,
+    capped: bool,
     service_type_id: &'a str,
     plan_id: &'a str,
     cancelled: &'a AtomicBool,
@@ -402,6 +408,10 @@ struct Check<'a> {
 impl Check<'_> {
     fn ended(&self) -> bool {
         self.cancelled.load(Ordering::SeqCst) || self.auth.source_ended(&self.verified)
+    }
+    /// A wait held to the time left, when the caller set one (`capped`); as asked otherwise.
+    fn held(&self, ms: u64) -> u64 {
+        if self.capped { ms.min(self.budget_ms.saturating_sub(self.clock.elapsed_ms())) } else { ms }
     }
     /// A cancellable wait; cancellation ends the whole check.
     fn wait(&self, ms: u64) -> Result<(), SourceError> {
@@ -481,11 +491,11 @@ impl Check<'_> {
             record.outcome = NOT_REQUESTED.into();
         } else if let Some(reason) = tripped {
             record.outcome = reason.into();
-        } else if self.clock.elapsed_ms() < BUDGET_MS {
+        } else if self.clock.elapsed_ms() < self.budget_ms {
             let mut result = self.fetch(collection, target, offset);
             // Honor one Retry-After (bounded, cancellable), then record whatever comes back.
             if let Err(SourceError::RateLimited(after)) = result {
-                self.wait(after.map_or(MAX_WAIT_MS, |s| (u64::from(s) * 1000).min(MAX_WAIT_MS)))?;
+                self.wait(self.held(after.map_or(MAX_WAIT_MS, |s| (u64::from(s) * 1000).min(MAX_WAIT_MS))))?;
                 result = self.fetch(collection, target, offset);
             }
             match result {
@@ -675,7 +685,7 @@ impl Check<'_> {
                 .and_then(|v| v.strip_suffix(" seconds"))
                 .and_then(|v| v.parse::<u64>().ok())
                 .unwrap_or(20);
-            self.wait(period.saturating_mul(1000).min(MAX_WAIT_MS))?;
+            self.wait(self.held(period.saturating_mul(1000).min(MAX_WAIT_MS)))?;
         }
         Ok(())
     }
@@ -1102,6 +1112,8 @@ pub(crate) fn run_with_church(
         auth,
         verified,
         operations: church.operations,
+        budget_ms: church.budget_ms.map_or(BUDGET_MS, |b| b.min(BUDGET_MS)),
+        capped: church.budget_ms.is_some(),
         service_type_id,
         plan_id,
         cancelled,
@@ -1739,6 +1751,11 @@ pub enum Reader {
     Note,
     /// A change a person approved: its fresh reads and its one write (change.rs).
     Change,
+    /// A check while Ozzie is closed (closed_run.rs): taken only when nobody reads (`take_now`). The page's own check
+    /// waits for it up to its usual bound (the desktop app's CHECK_WAITS_FOR_PICKER, 75 s), though a run on Android can
+    /// hold it longer; one that gives up on it hears who held it (`take_waiting`), and the page counts that as no failure:
+    /// the closed run is checking, and its result reaches the page through watch.json (review 3, L1).
+    Closed,
 }
 /// A held turn; dropping it lets the next reader in.
 pub struct Turn(Turns);
@@ -1753,6 +1770,10 @@ impl Turns {
     /// The turn for `reader`, waiting up to `wait` for whoever holds it; `Busy` past that, and at
     /// once for a second check or a second note.
     pub fn take(&self, reader: Reader, wait: Duration) -> Result<Turn, SourceError> {
+        self.take_waiting(reader, wait).map_err(|_| SourceError::Busy)
+    }
+    /// As `take`, saying who held the turn when it gave up.
+    pub fn take_waiting(&self, reader: Reader, wait: Duration) -> Result<Turn, Reader> {
         let (held, freed) = &*self.0;
         let deadline = Instant::now() + wait;
         let mut current = held.lock().unwrap_or_else(|e| e.into_inner());
@@ -1763,12 +1784,12 @@ impl Turns {
                     return Ok(Turn(self.clone()));
                 }
                 Some(holder) if holder == reader && reader != Reader::Picker => {
-                    return Err(SourceError::Busy);
+                    return Err(holder);
                 }
-                Some(_) => {
+                Some(holder) => {
                     let left = deadline.saturating_duration_since(Instant::now());
                     if left.is_zero() {
-                        return Err(SourceError::Busy);
+                        return Err(holder);
                     }
                     current = freed
                         .wait_timeout(current, left)

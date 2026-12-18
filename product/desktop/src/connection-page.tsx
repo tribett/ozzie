@@ -14,6 +14,8 @@ import { AiSettings } from "./ai-settings.js";
 import { ConnectForm, useConnectionControl } from "./planning-center-forms.js";
 import { SundayPicker } from "./sunday-picker.js";
 import { quietLine, scheduleLine } from "./proactive-page.js";
+import { onPhone } from "./phone.js";
+import { NAME_KEYBOARD, onDevice, PHONE_STORE, staysOnPhone, thisDevice } from "./phone-words.js";
 import { Icon } from "./icons.js";
 import type { Autostart } from "./background.js";
 import { AutostartToggle } from "./responsibility-views.js";
@@ -22,17 +24,26 @@ import { promise } from "./promises.js";
 import { useSystemWords } from "./church-system.js";
 import { TEXT_SIZE_NOTE } from "./text-size.js";
 import { SettingsPlaces } from "./settings-places.js";
+import { CHOOSE_PHONE } from "./system-setup.js";
 
 /** How Planning Center words a connection at sign-in (spec §6), said beside the promise. */
 export const CONNECTION_WORDING = "Planning Center's page may say Ozzie could also make changes. That's how Planning Center words every connection.";
 /** Where the connection is kept, only inside "See how this works" (spec §6: "Keychain" nowhere else). */
 export const CONNECTION_HOW = "The connection is kept in this Mac's Keychain, where macOS keeps passwords. Ozzie uses it to read your church's Planning Center and, only if you turn on adding people, to make the one change you confirm. Disconnecting removes it.";
+/** The same on a phone (issue 76; mobile-basics.md section 2): the phone's own secure storage, never another device. */
+export const CONNECTION_HOW_PHONE = `The connection is kept ${PHONE_STORE}. Ozzie uses it to read your church's Planning Center and, only if you turn on adding people, to make the one change you confirm. Disconnecting removes it.`;
 /** "When the window is closed": the menu bar named for someone who has never heard the words (spec §6), then by name. */
 export const CLOSED_WINDOW = "Ozzie keeps running when you close its window, as the small Ozzie picture at the top of your screen, so it can keep an eye on what you asked. To stop it completely, click that picture in the menu bar and choose Quit Ozzie.";
 /** Where Settings' switch for rooms, follow-ups and group events is set, once the access is granted (operations-reads.ts). */
 export { setOperationsReadsAfter } from "./operations-reads.js";
 /** Check my setup (spec §4.3), in place of Guided setup. */
 export const CHECK_SETUP_BODY = "See at a glance whether Planning Center, the service Ozzie watches, AI, notices and starting with this Mac are working, with one button to fix anything that isn't.";
+/** On a phone, Check my setup has no rows for notices or starting with the device (check-setup.tsx, issue 76). */
+export const CHECK_SETUP_BODY_PHONE = "See at a glance whether Planning Center and the service Ozzie watches are working, with one button to fix anything that isn't, and whether AI can be set up on this phone.";
+
+/** Where the name for notes goes (Settings): a phone has no AI rewording yet (issue 76), so it says only that it stays. */
+export const YOUR_NAME_STAYS = "It stays on this Mac and goes in after any AI rewording, so it's never sent to an AI.";
+export const YOUR_NAME_STAYS_PHONE = "It stays on this phone, and Ozzie never sends it to an AI.";
 
 /**
  * The access the saved connection was granted, known only once it's been checked this session, and whether rooms,
@@ -81,7 +92,7 @@ export function SavedRecordings({ count, onDelete, sharing, siri = false, confir
         onClick={() => setConfirm(!confirm)}>Delete saved checks</button>}
     </div>
     {count > 0 && onDelete && confirm && <div id="delete-recordings" className="decide" role="group" aria-labelledby="delete-recordings-q">
-      <p id="delete-recordings-q" className="find-body">Delete {count === 1 ? "the saved check" : `all ${count} saved checks`} from this Mac? {Services} can't be shown
+      <p id="delete-recordings-q" className="find-body">Delete {count === 1 ? "the saved check" : `all ${count} saved checks`} from {thisDevice()}? {Services} can't be shown
         from {it} afterwards.{sharing ? " The copy for other AI apps is removed too." : ""}{siri ? " The copy Siri and Shortcuts answer from is removed too." : ""} {w.name} doesn't change.</p>
       <div className="find-next">
         <button type="button" className="btn btn-forget btn-sm" onClick={() => { setConfirm(false); onDelete(); }}>Yes, delete {it}</button>
@@ -100,8 +111,8 @@ export function YourNameField({ store = yourName, optional = false }: { store?: 
   return <div className="field your-name">
     <label htmlFor="your-name" className="field-l">Your name for notes{optional ? " (optional)" : ""}</label>
     <input id="your-name" className="input" value={typed} maxLength={YOUR_NAME_MAX} autoComplete="name" spellCheck={false} placeholder="[Your name]"
-      aria-describedby="your-name-help" onChange={e => { setTyped(e.target.value); store.set(e.target.value); }} />
-    <p id="your-name-help" className="input-help">Notes Ozzie drafts end with this name. It stays on this Mac and goes in after any AI rewording, so it's never sent to an AI. Leave it empty to keep [Your name] for you to fill in.</p>
+      {...(onPhone() ? NAME_KEYBOARD : {})} aria-describedby="your-name-help" onChange={e => { setTyped(e.target.value); store.set(e.target.value); }} />
+    <p id="your-name-help" className="input-help">Notes Ozzie drafts end with this name. {onPhone() ? staysOnPhone(YOUR_NAME_STAYS_PHONE, "it") : YOUR_NAME_STAYS} Leave it empty to keep [Your name] for you to fill in.</p>
   </div>;
 }
 
@@ -116,6 +127,11 @@ export function YourNameField({ store = yourName, optional = false }: { store?: 
  */
 export const OPEN_AT_SETTLE_MS = [100, 300, 700, 1_500] as const;
 
+/**
+ * Settings' lede on a phone (issue 76): AI can't be set up there; its own notices are (slices 4 and 5; review round 1,
+ * P6; wording proposed, for the owner's read).
+ */
+export const SETTINGS_LEDE_PHONE = "Which church and service Ozzie reads, what it runs, how it tells you things, and what it keeps here.";
 export const SETTINGS_SECTIONS = [
   { id: "pco-title", label: "Planning Center and which services Ozzie watches" },
   { id: "systems-title", label: "Other church systems" },
@@ -129,6 +145,15 @@ export const SETTINGS_SECTIONS = [
   { id: "saved-title", label: "Saved checks" },
   { id: "check-setup", label: "Check my setup" },
 ] as const;
+/** Sections a phone never shows (issue 76): other AI apps, Spotlight and Shortcuts, Updates and other church systems are the Mac's. */
+const NOT_ON_PHONE: ReadonlySet<string> = new Set(["other-ai-title", "updates-title", "systems-title"]);
+/**
+ * Settings' sections as this device has them: on a phone without those it never shows. Shared by Settings' own index
+ * and Find, so neither offers a section that isn't there.
+ */
+export const settingsSections = (phone = onPhone()): readonly { id: (typeof SETTINGS_SECTIONS)[number]["id"]; label: string }[] => phone
+  ? SETTINGS_SECTIONS.filter(s => !NOT_ON_PHONE.has(s.id))
+  : SETTINGS_SECTIONS;
 
 /** "On this page": a link to each section shown; `onGo` moves to it. */
 export function SettingsIndex({ sections, onGo }: { sections: readonly { id: string; label: string }[]; onGo?: (id: string) => void }) {
@@ -166,8 +191,8 @@ export function ConnectionPage({ system, others, watched, status, kept = null, c
   onAiAnswer?: ((how: "chosen" | "none") => void) | undefined;
   /** Ozzie's hourly look at the watched service, summarized here and changed under Keeping watch. */
   prefs?: ProactivePrefs; onAutomatic?: () => void;
-  /** "Walk through setup again": the guided setup, kept beside Check my setup (owner's choice). */
-  onSetup?: () => void;
+  /** "Walk through setup again": the guided setup, kept beside Check my setup (owner's choice). Not on a phone (App.tsx). */
+  onSetup?: (() => void) | undefined;
   /** "Check my setup" (spec §4.3): opens the checklist. The section shows when either this or `onSetup` is given. */
   onCheckSetup?: () => void;
   /** Opens Church lists, where the church's own lists are kept. */
@@ -192,7 +217,7 @@ export function ConnectionPage({ system, others, watched, status, kept = null, c
   phone?: ReactNode;
   /** Visitor cards open (a count only): switching churches says first that it discards them. */
   cards?: number;
-  /** Disconnect was chosen with cards open: App ends them. */
+  /** After a successful disconnect App ends even a pending review. */
   onDiscardCards?: (() => void) | undefined;
   /** Tests only: whether the rooms, follow-ups and group reads are on, instead of asking native. */
   operationsReads?: boolean | null;
@@ -212,7 +237,8 @@ export function ConnectionPage({ system, others, watched, status, kept = null, c
 }) {
   const w = useSystemWords();
   const control = useConnectionControl(settings, onStatus, status, oneClick);
-  const { canSignIn, working, pending, run } = control;
+  const { canSignIn, working, opening, pending, run } = control;
+  const busy = working || opening;
   // The opt-in signs in again with the same registration (Ozzie's own, or yours under Advanced) as the sign-in form.
   // Check-Ins and Registrations stay as they are when this choice changes.
   // Rooms, follow-ups and group events are read only while native's switch is on (first-run review H1). Native keeps the
@@ -246,7 +272,11 @@ export function ConnectionPage({ system, others, watched, status, kept = null, c
    */
   const align = (id: string) => {
     const place = places.current.get(id), pane = page.current?.parentElement;
-    if (place && pane) pane.scrollTop += place.getBoundingClientRect().top - pane.getBoundingClientRect().top - 16;
+    if (place && pane) {
+      // Clear the sticky 56px phone top bar in addition to the 16px margin in one scroll assignment.
+      if (onPhone()) pane.scrollTop += place.getBoundingClientRect().top - pane.getBoundingClientRect().top - 72;
+      else pane.scrollTop += place.getBoundingClientRect().top - pane.getBoundingClientRect().top - 16;
+    }
     return place;
   };
   const go = (id: string) => align(id)?.focus({ preventScroll: true });
@@ -272,7 +302,8 @@ export function ConnectionPage({ system, others, watched, status, kept = null, c
     };
     settling.current = stop;
   }, [openAt]);
-  const candidates = SETTINGS_SECTIONS.filter(s => (s.id !== "other-ai-title" || shares) && (s.id !== "check-setup" || onSetup || onCheckSetup)
+  // A phone's own sections (settingsSections): those it never shows are left out (issue 76).
+  const candidates = settingsSections().filter(s => (s.id !== "other-ai-title" || shares) && (s.id !== "check-setup" || onSetup || onCheckSetup)
     && (s.id !== "calendars-title" || calendars) && (s.id !== "updates-title" || updates) && (s.id !== "systems-title" || others))
     // The church's own system names its section.
     .map(s => s.id === "pco-title" && system ? { ...s, label: `${w.name} and which service Ozzie watches` } : s);
@@ -280,22 +311,26 @@ export function ConnectionPage({ system, others, watched, status, kept = null, c
   return <SettingsPlaces.Provider value={at}><div className="col settings" ref={page}>
     {/* Headed like every other page: the sidebar's name small above, then a title that says something (polish pass). */}
     <p className="eyebrow">Settings</p>
-    <h1 className="h1">How Ozzie is set up on this Mac</h1>
-    <p className="lede">Which church and service Ozzie reads, how it uses AI and tells you things, and what it keeps here.</p>
+    <h1 className="h1">How Ozzie is set up on {thisDevice()}</h1>
+    {/* On a phone AI can't be set up (issue 76), so its lede doesn't say it; its own notices are said (slices 4 and 5). */}
+    <p className="lede">{onPhone() ? SETTINGS_LEDE_PHONE : "Which church and service Ozzie reads, how it uses AI and tells you things, and what it keeps here."}</p>
     {/* Text size (accessibility audit B1): where the View menu's Bigger Text is, said where people look for it. */}
-    <p className="small text-size-note">{TEXT_SIZE_NOTE}</p>
+    {/* Not on a phone, which has no ⌘ key and sets its own text size (issue 76). */}
+    {!onPhone() && <p className="small text-size-note">{TEXT_SIZE_NOTE}</p>}
     <SettingsIndex sections={shown ? candidates.filter(s => shown.includes(s.id)) : candidates} onGo={go} />
 
     {system ? <div className="settings-slot" tabIndex={-1} role="group" aria-labelledby="pco-title" ref={at("pco-title")}>{system}</div>
     : <section className="settings-sec" aria-labelledby="pco-title">
       <h2 id="pco-title" className="h3" tabIndex={-1} ref={at("pco-title")}>Planning Center and which services Ozzie watches</h2>
+      {/* A phone has no "What does your church use?" (getting started on a phone, 1): what it can't use is said here. */}
+      {onPhone() && <p className="small">{CHOOSE_PHONE.onlyPlanningCenter}</p>}
       <div className="banner"><Icon name="lock" small /><div className="stack-tight">
         {changes?.banner
           ? <span><strong>{changes.banner.strong}</strong> {changes.banner.rest}</span>
-          : <span><strong>{promise("readsShort")}</strong> {CONNECTION_WORDING} {promise("still")} The connection is kept safely on this Mac.</span>}
+          : <span><strong>{promise("readsShort")}</strong> {CONNECTION_WORDING} {promise("still")} The connection is kept safely on {thisDevice()}.</span>}
         <details className="listen-more">
           <summary><Icon name="chev" small />See how this works</summary>
-          <p className="small">{CONNECTION_HOW}</p>
+          <p className="small">{onDevice(CONNECTION_HOW, CONNECTION_HOW_PHONE)}</p>
         </details>
       </div></div>
       <section className="find" aria-labelledby="signin-title">
@@ -314,21 +349,21 @@ export function ConnectionPage({ system, others, watched, status, kept = null, c
         <h3 id="operations-title" className="settings-t">Rooms, follow-ups and group events</h3>
         <p className="find-body">Ozzie can also check room bookings in Planning Center Calendar, follow-ups without an owner in People, and group events at the same time as serving in Groups. {operationsGranted(status)
           ? "Your connection already includes Calendar, People and Groups, so turning this on needs no new sign-in."
-          : "Turning this on signs in again and asks Planning Center for Calendar, People and Groups access."} Planning Center grants each of those as read-and-write; Ozzie only reads Calendar, People and Groups, and has no way to change anything in them. People access is also used when you open a note for one person in Mail or Messages: Ozzie then reads that person's email addresses or phone numbers, and whether Planning Center lists them as a child, and uses one only to fill in To. {CARD_NAMES_READ}</p>
+          : "Turning this on signs in again and asks Planning Center for Calendar, People and Groups access."} Planning Center grants each of those as read-and-write; Ozzie only reads Calendar, People and Groups, and has no way to change anything in them.{onPhone() ? "" : " People access is also used when you open a note for one person in Mail or Messages: Ozzie then reads that person's email addresses or phone numbers, and whether Planning Center lists them as a child, and uses one only to fill in To."} {CARD_NAMES_READ}</p>
         <p className="checkline granted">{grantedCopy(status, readsOn)}</p>
         <div className="row form-actions">
           {!operationsGranted(status)
-            ? <button className="btn btn-secondary" disabled={!canSignIn || working || pending} onClick={() => reconnect(true)}>Also check rooms, follow-ups and group events</button>
+            ? <button className="btn btn-secondary" disabled={!canSignIn || busy || pending} onClick={() => reconnect(true)}>Also check rooms, follow-ups and group events</button>
             : readsOn === false
               // People is held (allowed for a note's To line or the visitor cards): dropping it is here too, as the
               // cards page's notice says (privacy review L5).
               ? <>
-                <button className="btn btn-secondary" disabled={working} onClick={() => switchReads(true)}>Also check rooms, follow-ups and group events</button>
-                <button className="btn btn-quiet" disabled={!canSignIn || working || pending} onClick={() => reconnect(false)}>Connect again with Services only</button>
+                <button className="btn btn-secondary" disabled={busy} onClick={() => switchReads(true)}>Also check rooms, follow-ups and group events</button>
+                <button className="btn btn-quiet" disabled={!canSignIn || busy || pending} onClick={() => reconnect(false)}>Connect again with Services only</button>
               </>
               : <>
-                {readsOn === true && <button className="btn btn-secondary" disabled={working} onClick={() => switchReads(false)}>Turn off rooms, follow-ups and group events</button>}
-                <button className="btn btn-quiet" disabled={!canSignIn || working || pending} onClick={() => reconnect(false)}>Connect again with Services only</button>
+                {readsOn === true && <button className="btn btn-secondary" disabled={busy} onClick={() => switchReads(false)}>Turn off rooms, follow-ups and group events</button>}
+                <button className="btn btn-quiet" disabled={!canSignIn || busy || pending} onClick={() => reconnect(false)}>Connect again with Services only</button>
               </>}
         </div>
         {control.problem?.from === "operations" && <p role="alert" className="problem">{control.problem.text}</p>}
@@ -352,10 +387,13 @@ export function ConnectionPage({ system, others, watched, status, kept = null, c
       <section className="find" aria-labelledby="auto-title">
         <h3 id="auto-title" className="settings-t">Keeping watch</h3>
         {/* Named as everywhere else (spec §6): Ozzie keeps an eye on your services, and the job beside it. */}
+        {/* On a phone (issue 76, final review C, D): no Mac. A phone's notices and quiet hours are as the Mac's (Android's
+            in slice 4 of mobile-checks-while-closed.md, an iPhone's in slice 5), and scheduleLine says its checks while closed. */}
         <p className="find-body">{!w.checksOnItsOwn ? `Ozzie reads ${SERVICES} from ${w.name} when Ozzie starts, and when you press ${w.checkNow}. Checking on a schedule, and its notices, work with Planning Center only for now.`
           // Genesis has no services to check: what runs is Ozzie's own read of it.
-          : prefs ? `${w.system === "genesis" ? "Ozzie reads Genesis on its own" : eyeLine()}: ${scheduleLine(prefs).replace(/^./u, c => c.toLowerCase())} Quiet hours ${quietLine(prefs)}`
-          : w.system === "genesis" ? "Ozzie reads Genesis on its own while it is open on this Mac, and says on Today when a form has been filled in again."
+          : prefs ? `${w.system === "genesis" ? "Ozzie reads Genesis on its own" : eyeLine()}: ${scheduleLine(prefs, w.system === "genesis").replace(/^./u, c => c.toLowerCase())} Quiet hours ${quietLine(prefs)}`
+          : w.system === "genesis" ? `Ozzie reads Genesis on its own ${onPhone() ? "when it opens and while it is on your screen" : "while it is open on this Mac"}, and says on Today when a form has been filled in again.`
+          : onPhone() ? `${eyeLine()} when you open Ozzie or come back to it, and while it is on your screen.`
           : `${eyeLine()} on a schedule while Ozzie is open on this Mac, and tells you privately when something gets worse.`}</p>
         {w.jobs ? <p className="small">{keepTitle()} and other jobs are set up in Keeping watch.</p>
           // Only Genesis has no jobs: they work with Planning Center, B1 Church and Breeze (0.8.0).
@@ -367,7 +405,8 @@ export function ConnectionPage({ system, others, watched, status, kept = null, c
         <p className="find-body">{CLOSED_WINDOW}</p>
         <AutostartToggle autostart={autostart} />
       </section>}
-      {phone === undefined ? <PhoneNoticeSection /> : phone}
+      {/* "A notice on your phone" is the Mac's way to reach a phone; on a phone Ozzie's own notices are in Keeping watch (slices 4 and 5). */}
+      {phone === undefined ? onPhone() ? null : <PhoneNoticeSection /> : phone}
     </section>
 
     {calendars && <div className="settings-slot" tabIndex={-1} role="group" aria-labelledby="calendars-title" ref={at("calendars-title")}>{calendars}</div>}
@@ -407,7 +446,7 @@ export function ConnectionPage({ system, others, watched, status, kept = null, c
     <section className="settings-sec" aria-labelledby="saved-title">
       <h2 id="saved-title" className="h3" tabIndex={-1} ref={at("saved-title")}>Saved checks</h2>
       <div className="find">
-        <p className="find-body">{w.savedChecks ? `Each check saves a copy on this Mac, so ${SERVICES} can still be shown if ${w.name} can't be reached. These saved checks include volunteers' names and stay only on this Mac. Ozzie keeps the five newest for each service.`
+        <p className="find-body">{w.savedChecks ? staysOnPhone(`Each check saves a copy on ${thisDevice()}, so ${SERVICES} can still be shown if ${w.name} can't be reached. These saved checks include volunteers' names and stay only on ${thisDevice()}. Ozzie keeps the five newest for each service.`, "them")
           : `Ozzie doesn't save copies of ${w.name} checks: each one stays only while Ozzie is open. Any saved checks below are from Planning Center.`}</p>
         <SavedRecordings count={recordingCount} onDelete={onDeleteRecordings} sharing={Boolean(sharing?.on)} siri={Boolean(siri?.on)} />
       </div>
@@ -417,7 +456,7 @@ export function ConnectionPage({ system, others, watched, status, kept = null, c
       <h2 id="check-setup" className="h3" tabIndex={-1} ref={at("check-setup")}>Check my setup</h2>
       <div className="find">
         {/* The church's own system; neutral before one is chosen (polish 2026-11-21). */}
-        <p className="find-body">{w.say(CHECK_SETUP_BODY)}</p>
+        <p className="find-body">{w.say(onDevice(CHECK_SETUP_BODY, CHECK_SETUP_BODY_PHONE))}</p>
         <div className="find-next">
           {onCheckSetup && <button type="button" className="btn btn-secondary btn-sm" onClick={onCheckSetup}>Check my setup</button>}
           {onSetup && <button type="button" className="btn btn-quiet btn-sm" onClick={onSetup}>Walk through setup again</button>}

@@ -133,7 +133,9 @@ describe("App and Today pass calendar state only where it is shown", () => {
       /^ {2}const fictionalImport = !calendarsConnected\(calendarState\);$/u,
       // Never under the fictional example's band (audit item 2): the example is the whole of Today while it's on.
       /^ {10}calendar=\{!fictional && calendarsConnected\(calendarState\) \? \{ reads: calendarState\.reads, reading: calendarState\.reading, onSettings: \(\) => setPage\("connection"\) \} : null\} \/><\/DayProvider>\}$/u,
-      /calendars=\{<CalendarSettings calendars=\{calendars\} \/>\}/u,
+      // `phone`: whether Ozzie is on a phone, and an iPad's "iPad" (issue 76; review of 2026-12-04, M2), from phone.ts,
+      // never calendar text.
+      /calendars=\{<CalendarSettings calendars=\{calendars\} phone=\{phoneKind\(\)\} \/>\}/u,
       /^import \{ calendarsConnected, createCalendars, useCalendarState \} from "\.\/calendars\.js";$/u,
     ];
     const uses = code("../src/App.tsx").filter(l => /\bcalendars?\b|calendarState|Calendar[A-Z]?\w*/u.test(l) && !/^import \{ CalendarSettings \}/u.test(l));
@@ -146,7 +148,7 @@ describe("App and Today pass calendar state only where it is shown", () => {
     const allowed = [
       /^ {2}feedback = null, example = false, church = null, calendar = null, regular = null, notConnected = null, asked = NO_ASKED, onSundayCard,$/u,
       /^ {2}calendar\?: \{ reads: readonly CalendarRead\[\]; reading: boolean; onSettings\?: \(\) => void \} \| null;$/u,
-      /^ {4}\{calendar && <CalendarGroup reads=\{calendar\.reads\} now=\{now\} zone=\{zone\} reading=\{calendar\.reading\} onSettings=\{calendar\.onSettings\} \/>\}$/u,
+      /^ {4}\{calendar && <CalendarGroup reads=\{calendar\.reads\} now=\{now\} zone=\{zone\} reading=\{calendar\.reading\} onSettings=\{calendar\.onSettings\} phone=\{phoneKind\(\)\} \/>\}$/u,
     ];
     for (const line of uses) expect(allowed.some(a => a.test(line)), line).toBe(true);
     expect(uses).toHaveLength(3);

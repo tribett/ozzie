@@ -472,6 +472,29 @@ fn a_sign_in_about_to_run_out_is_renewed_before_the_check_starts() {
 }
 
 #[test]
+fn a_sign_in_running_out_within_a_longer_time_is_renewed_only_when_asked_for_that_time() {
+    // An iPhone renews while Ozzie is on screen once the sign-in runs out within an hour and a half (closed_check.rs
+    // `on_screen`, RENEW_ON_SCREEN_MS); a read still renews only within RENEW_BEFORE_MS.
+    const HOUR_AND_TEN: u64 = HOUR + 10 * MINUTE;
+    let f = launched();
+    f.at(2 * HOUR - HOUR_AND_TEN - MINUTE);
+    assert!(!f.auth.renewal_due_within(HOUR_AND_TEN));
+    assert_eq!(f.auth.renew_if_due_within(HOUR_AND_TEN), Ok(false));
+    f.at(2 * HOUR - HOUR_AND_TEN);
+    assert!(f.auth.renewal_due_within(HOUR_AND_TEN));
+    assert!(!f.auth.renewal_due());
+    assert_eq!(f.auth.renew_if_due(), Ok(false));
+    assert_eq!(f.pco.renewals(), 1);
+    assert_eq!(f.auth.renew_if_due_within(HOUR_AND_TEN), Ok(true));
+    // The same renewal as a read's: renewed once, kept exactly as "Check saved connection" keeps it, and fresh again.
+    assert_eq!((f.pco.renewals(), f.store.puts()), (2, 2));
+    assert_eq!(f.store.saved().unwrap(), String::from_utf8(record("fictional-access-2", Some("fictional-refresh-2"))).unwrap());
+    assert!(!f.auth.renewal_due_within(HOUR_AND_TEN));
+    assert_eq!(f.auth.renew_if_due_within(HOUR_AND_TEN), Ok(false));
+    assert_eq!(f.pco.renewals(), 2);
+}
+
+#[test]
 fn a_refused_renewal_reads_nothing_and_needs_a_new_sign_in() {
     let f = launched();
     f.pco.answer(Answer::Refuse);

@@ -3,6 +3,7 @@
 // at the end. A decision is never source evidence: it is shown as "Resolved by you" and is
 // compared against each later check so a material change brings the finding back.
 // Kept on this Mac only; the reason a person types is never sent anywhere.
+import { isTimeZone, localDate } from "./church-time.js";
 import type { ServingInterval } from "./coverage.js";
 import type { Finding, SundayBrief } from "./sunday-brief.js";
 
@@ -26,6 +27,8 @@ export interface SundayDecision {
   choice: DecisionChoice; reason: string; decided_at: string;
   facts: DecisionFacts;
   earlier: EarlierDecision[];
+  /** The plan's own date (`YYYY-MM-DD`, brief `plan.date`), so it is deleted 12 weeks after; none in decisions saved before. */
+  sunday?: string;
 }
 export type Change =
   | { code: "need-up"; from: number; to: number }
@@ -53,8 +56,8 @@ export function factsOf(finding: Finding): DecisionFacts {
   return {};
 }
 
-/** Record a decision for this Sunday only. Throws a plain message when it can't be recorded. */
-export function decide(finding: Finding, choice: DecisionChoice, reason: string, at: string, previous?: SundayDecision | null): SundayDecision {
+/** Record a decision for this Sunday only (`sunday`: the plan's date). Throws a plain message when it can't be recorded. */
+export function decide(finding: Finding, choice: DecisionChoice, reason: string, at: string, previous?: SundayDecision | null, sunday?: string | null): SundayDecision {
   if (!isDecidable(finding.kind) || !finding.position || !CHOICES[finding.kind].includes(choice)) throw new Error("This can't be resolved that way.");
   const text = reason.trim().replace(/\s+/g, " ");
   if (!text) throw new Error("Add a short reason first.");
@@ -64,7 +67,7 @@ export function decide(finding: Finding, choice: DecisionChoice, reason: string,
   return {
     key: finding.key, kind: finding.kind,
     subject: { team_id: finding.position.team_id, name: finding.position.name, interval: finding.position.interval },
-    choice, reason: text, decided_at: at, facts: factsOf(finding), earlier,
+    choice, reason: text, decided_at: at, facts: factsOf(finding), earlier, ...(isDay(sunday) ? { sunday } : {}),
   };
 }
 
@@ -154,8 +157,9 @@ export function changeText(change: Change, nameOf: (id: string) => string): stri
 export interface KeyValueStore { getItem(key: string): string | null; setItem(key: string, value: string): void }
 
 /** A live check and a saved recording of the same Sunday share decisions; the fictional example never mixes with church data. */
+export const DECISIONS_PREFIX = "ozzie.sunday-decisions.v1:";
 export function decisionsStorageKey(mode: SundayBrief["mode"], organization: string, plan_id: string): string {
-  return `ozzie.sunday-decisions.v1:${JSON.stringify([mode === "fictional" ? "fictional" : "church", organization, plan_id])}`;
+  return `${DECISIONS_PREFIX}${JSON.stringify([mode === "fictional" ? "fictional" : "church", organization, plan_id])}`;
 }
 
 const isString = (v: unknown, max: number, min = 0): v is string => typeof v === "string" && v.length >= min && v.length <= max;
@@ -184,6 +188,60 @@ export function loadDecisions(store: KeyValueStore | null | undefined, key: stri
     const parsed: unknown = raw ? JSON.parse(raw) : [];
     return Array.isArray(parsed) ? parsed.filter(isDecision).slice(-MAX_DECISIONS) : [];
   } catch { return []; }
+}
+
+/** How many Sundays back a plan's decisions are kept (owner decision 2026-12-05, issue 84): Keeping watch's window too. */
+export const KEEP_SUNDAYS = 12;
+const DAY_MS = 86_400_000;
+/** A real calendar date as `YYYY-MM-DD`: never throws, and "2026-13-01" or "2026-02-30" isn't one. */
+function isDay(v: unknown): v is string {
+  if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+  const at = Date.parse(`${v}T00:00:00Z`);
+  return Number.isFinite(at) && new Date(at).toISOString().slice(0, 10) === v;
+}
+/**
+ * The date of `at` in the church's zone. When the zone isn't known, the date that keeps longer: for today the earliest
+ * date anywhere (UTC-12), for a serving time the latest (UTC+14), so nothing is deleted before its 12 weeks are up.
+ */
+const churchDate = (at: number, zone: string | null, unknown: "Etc/GMT+12" | "Etc/GMT-14") => localDate(at, zone ?? unknown);
+/** The Sunday a stored decision was for: the plan's date saved with it, else the date of its role's serving time; null when neither tells. */
+function sundayOf(v: unknown, zone: string | null): string | null {
+  if (!isRecord(v)) return null;
+  if (isDay(v.sunday)) return v.sunday;
+  const interval = isRecord(v.subject) && isRecord(v.subject.interval) ? v.subject.interval : null;
+  const at = typeof interval?.starts_at === "string" ? Date.parse(interval.starts_at) : NaN;
+  return Number.isFinite(at) ? churchDate(at, zone, "Etc/GMT-14") : null;
+}
+/** Planning Center's own decisions, kept per plan: never the example's, nor another system's, kept per service. */
+function planOf(key: string): boolean {
+  if (!key.startsWith(DECISIONS_PREFIX)) return false;
+  try {
+    const parts: unknown = JSON.parse(key.slice(DECISIONS_PREFIX.length));
+    return Array.isArray(parts) && parts.length === 3 && parts[0] === "church" && typeof parts[1] === "string" && /^[1-9]\d{0,31}$/.test(parts[1])
+      && typeof parts[2] === "string" && parts[2].length > 0;
+  } catch { return false; }
+}
+/**
+ * The stored keys of plans whose Sunday is more than KEEP_SUNDAYS weeks before `now` (by dates, in the church's `zone`
+ * when known): its decisions are deleted. A plan's Sunday is the latest any of its decisions tells; one nothing tells,
+ * or that can't be read, is kept, and so is every plan in `keep` (still watched, or its saved check on screen),
+ * whatever its date.
+ */
+export function expiredDecisionKeys(entries: Iterable<readonly [string, string | null]>, now: string, keep: ReadonlySet<string> = new Set(), zone: string | null = null): string[] {
+  const at = Date.parse(now);
+  if (!Number.isFinite(at)) return [];
+  const church = isTimeZone(zone) ? zone : null;
+  const cutoff = new Date(Date.parse(churchDate(at, church, "Etc/GMT+12")) - KEEP_SUNDAYS * 7 * DAY_MS).toISOString().slice(0, 10);
+  const expired: string[] = [];
+  for (const [key, raw] of entries) {
+    if (raw === null || keep.has(key) || !planOf(key)) continue;
+    let parsed: unknown;
+    try { parsed = JSON.parse(raw); } catch { continue; }
+    const days = Array.isArray(parsed) ? parsed.flatMap(d => sundayOf(d, church) ?? []).sort() : [];
+    const sunday = days.at(-1);
+    if (sunday && sunday < cutoff) expired.push(key);
+  }
+  return expired;
 }
 
 export function saveDecisions(store: KeyValueStore | null | undefined, key: string, decisions: readonly SundayDecision[]): boolean {

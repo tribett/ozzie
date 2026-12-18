@@ -10,7 +10,7 @@ import { text } from "./harness-fakes.js";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(() => new Promise(() => {})) }));
 import { DraftActions, type Addressee, type DraftApp } from "../src/draft-actions.js";
 import { momentsStore, type KeyValue } from "../src/moments.js";
-import { ALLOW_PEOPLE, PEOPLE_ENDS, PEOPLE_READS, PEOPLE_TITLE, PEOPLE_WAITING, peopleBody, peopleOutcome, WITHOUT_ADDRESS, type PeopleAccess } from "../src/people-question.js";
+import { ALLOW_PEOPLE, CARDS_NOT_GRANTED, PEOPLE_ENDS, PEOPLE_READS, PEOPLE_TITLE, PEOPLE_WAITING, peopleBody, peopleOutcome, PeopleQuestion, WITHOUT_ADDRESS, type PeopleAccess } from "../src/people-question.js";
 import { KIDS_BODY, KIDS_YES, KidsQuestion, kidsQuestionTitle, markKidsTeam } from "../src/kids-question.js";
 import { PHONE_MOMENT, PhoneMoment } from "../src/phone-moment.js";
 import { ALL_PROMISES, promise } from "../src/promises.js";
@@ -209,6 +209,178 @@ describe("Fill in who it's to?", () => {
       expect(peopleOutcome({ ...status("connected"), last_attempt: last }), end).toBe(end);
     }
     expect(peopleOutcome(status("connected", "services-and-operations+check-ins"))).toBeNull();
+  });
+
+  // Review round 4, finding 6 (older than the sign-in sheet): before it starts the sign-in, Allow reads the connection's
+  // status, to keep the products it already has. Cancel is on screen meanwhile. Pressed then, it ends this Allow: once
+  // that read comes back, no sign-in is started after it. Through the real sign-ins (the To line's and the cards'), with
+  // the status read held until the test lets it answer.
+  it("Cancel while Allow's first status read is still out: no sign-in is started once it answers", async () => {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const { peopleAccess, cardsPeopleAccess } = await import("../src/people-question.js");
+    try {
+      for (const access of [peopleAccess, cardsPeopleAccess]) {
+        const sent: string[] = [];
+        let answer: (s: ConnectionStatus | null) => void = () => undefined;
+        vi.mocked(invoke).mockImplementation(async (command: string) => {
+          sent.push(command);
+          if (command === "connection_status") return new Promise(resolve => { answer = resolve; });
+          if (command === "connect_planning_center_app") return status("waiting");
+          return null;
+        });
+        const o = opens();
+        const m = await mount(draft(o, access));
+        await m.press("Open in Mail");
+        await m.press(ALLOW_PEOPLE);
+        expect(sent).toEqual(["connection_status"]);
+        await m.press("Cancel");
+        answer(status("connected", "services"));
+        await m.settle();
+        expect(sent).not.toContain("connect_planning_center_app");
+        expect(sent).toContain("cancel_connection");
+        expect(dom.seen()).toContain(PEOPLE_ENDS.cancelled);
+        expect(dom.button(ALLOW_PEOPLE)).not.toBeNull();
+        expect(o.calls).toEqual([]);
+        // Allow again, with nothing pressed meanwhile: the sign-in starts, once.
+        vi.mocked(invoke).mockImplementation(async (command: string) => {
+          sent.push(command);
+          if (command === "connection_status") return status("connected", "services");
+          if (command === "connect_planning_center_app") return status("waiting");
+          return new Promise(() => {});
+        });
+        await m.press(ALLOW_PEOPLE);
+        await m.settle();
+        expect(sent.filter(c => c === "connect_planning_center_app")).toHaveLength(1);
+        await m.unmount();
+      }
+    } finally {
+      vi.mocked(invoke).mockImplementation(() => new Promise(() => {}));
+    }
+  });
+
+  it("an immediate sign-in failure whose prior church is already checked before the next poll still says failed (review round 5, finding 4)", async () => {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const { peopleAccess, cardsPeopleAccess } = await import("../src/people-question.js");
+    try {
+      for (const [purpose, access] of [["to", peopleAccess], ["cards", cardsPeopleAccess]] as const) {
+        let statusCalls = 0;
+        vi.mocked(invoke).mockImplementation(async (command: string) => {
+          if (command === "connection_status") {
+            statusCalls += 1;
+            // First read is the pre-start scope check (`began: 1`); the later poll runs after `keptCheck` cleared `last_attempt` (`began: 4`).
+            return status("connected", "services", { began: statusCalls === 1 ? 1 : 4 });
+          }
+          if (command === "connect_planning_center_app") {
+            return {
+              ...status("stored-unchecked", "services", {
+                began: 3,
+                last_attempt: status("failed", undefined, { began: 2, problem: "sheet-failed" }),
+              }),
+              sign_in: 2,
+            };
+          }
+          return null;
+        });
+        const o = opens();
+        const m = purpose === "to"
+          ? await mount(draft(o, access))
+          : await mount(() => React.createElement(PeopleQuestion, { purpose: "cards", onAddressed: () => {}, onClose: () => {}, access, pollMs: 0 }));
+        if (purpose === "to") await m.press("Open in Mail");
+        await m.press(ALLOW_PEOPLE);
+        await m.settle();
+        expect(dom.seen(), purpose).toContain(PEOPLE_ENDS.failed);
+        expect(dom.seen(), purpose).not.toContain(PEOPLE_ENDS["not-granted"]);
+        expect(dom.seen(), purpose).not.toContain(CARDS_NOT_GRANTED);
+        expect(o.calls).toEqual([]);
+        await m.unmount();
+      }
+    } finally {
+      vi.mocked(invoke).mockImplementation(() => new Promise(() => {}));
+    }
+  });
+
+  it("a replacement status with no recorded ending says failed rather than waiting or trusting the replacement (review round 6, finding 1)", async () => {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const { clearSignInEnds, noteSignInEnd } = await import("../src/connection.js");
+    const { cardsPeopleAccess, peopleAccess } = await import("../src/people-question.js");
+    try {
+      clearSignInEnds();
+      const cases = [
+        ["checking", status("checking", undefined, { began: 11 }), 10],
+        ["connected-with-ops", status("connected", "services-and-operations", { began: 21 }), 20],
+        ["connected-services", status("connected", "services", { began: 31 }), 30],
+      ] as const;
+      for (const [label, replacement, signIn] of cases) {
+        for (const [purpose, access] of [["cards", cardsPeopleAccess], ["to", peopleAccess]] as const) {
+          clearSignInEnds();
+          let polls = 0;
+          let calls = 0;
+          vi.mocked(invoke).mockImplementation(async (command: string) => {
+            if (command === "connection_status") {
+              calls += 1;
+              if (calls === 1) return status("connected", "services", { began: signIn - 1 });
+              polls += 1;
+              return replacement;
+            }
+            if (command === "connect_planning_center_app") {
+              return { ...status("waiting", undefined, { began: signIn }), sign_in: signIn };
+            }
+            return null;
+          });
+          let now = 0;
+          const clock = () => { now += 120_000; return now; };
+          const o = opens();
+          let addressed = 0;
+          const m = purpose === "to"
+            ? await mount(() => React.createElement(DraftActions, {
+                text: NOTE.replace("[Your name]", "Pat"), copy: null, to: RILEY, open: o.open, openTo: o.openTo,
+                memory: store().memory, people: { access, pollMs: 0 },
+              }))
+            : await mount(() => React.createElement(PeopleQuestion, {
+                purpose: "cards", onAddressed: () => { addressed += 1; }, onClose: () => {}, access, pollMs: 0, clock,
+              }));
+          // For DraftActions ("to"), use a fast clock only via checking case directly on PeopleQuestion when checking would spin;
+          // DraftActions does not forward `clock`, so skip `checking` on DraftActions (`pollMs: 0` with checking would spin `Date.now()`).
+          if (purpose === "to" && label === "checking") { await m.unmount(); continue; }
+          if (purpose === "to") await m.press("Open in Mail");
+          await m.press(ALLOW_PEOPLE);
+          await m.settle();
+          expect(polls, `${label}/${purpose}`).toBe(1);
+          expect(addressed, `${label}/${purpose}`).toBe(0);
+          expect(o.calls, `${label}/${purpose}`).toEqual([]);
+          expect(dom.seen(), `${label}/${purpose}`).toContain(PEOPLE_ENDS.failed);
+          expect(dom.seen(), `${label}/${purpose}`).not.toContain(PEOPLE_ENDS["not-granted"]);
+          expect(dom.seen(), `${label}/${purpose}`).not.toContain(CARDS_NOT_GRANTED);
+          expect(dom.seen(), `${label}/${purpose}`).not.toContain(PEOPLE_ENDS.expired);
+          await m.unmount();
+        }
+      }
+      // When a recorded ending exists for the sign-in before the replacement check arrives, the recorded ending still wins.
+      noteSignInEnd(status("stored-unchecked", "services", { began: 41, last_attempt: status("cancelled", undefined, { began: 40 }) }));
+      let calls = 0;
+      vi.mocked(invoke).mockImplementation(async (command: string) => {
+        if (command === "connection_status") {
+          calls += 1;
+          return calls === 1 ? status("connected", "services", { began: 39 }) : status("connected", "services-and-operations", { began: 42 });
+        }
+        if (command === "connect_planning_center_app") {
+          return { ...status("waiting", undefined, { began: 40 }), sign_in: 40 };
+        }
+        return null;
+      });
+      let addressed = 0;
+      const m = await mount(() => React.createElement(PeopleQuestion, {
+        purpose: "cards", onAddressed: () => { addressed += 1; }, onClose: () => {}, access: cardsPeopleAccess, pollMs: 0,
+      }));
+      await m.press(ALLOW_PEOPLE);
+      await m.settle();
+      expect(addressed).toBe(0);
+      expect(dom.seen()).toContain("Nothing changed. You can try again, or check the cards without looking the names up.");
+      await m.unmount();
+    } finally {
+      clearSignInEnds();
+      vi.mocked(invoke).mockImplementation(() => new Promise(() => {}));
+    }
   });
 
   it("a browser that won't open is said plainly", async () => {

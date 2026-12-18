@@ -362,13 +362,17 @@ mod tests {
             .find(|(n, _)| n == "notify_sunday_attention")
             .unwrap();
         // The coverage notice also names its day, a closed word mapped natively to one fixed line
-        // (`Line::attention`), never shown as given.
+        // (`Line::attention`), never shown as given; and, on a phone, a held notice it releases by when
+        // it was held, a closed ISO time (`Episode::of`) that is only compared, never shown or sent.
         assert_eq!(
             sunday.1,
-            "app: tauri::AppHandle, local_only: Option<bool>, day: Option<String>"
+            "app: tauri::AppHandle, local_only: Option<bool>, day: Option<String>, held: Option<String>"
         );
         assert!(include_str!("main.rs").contains(
             "let line = Line::attention(day.as_deref().unwrap_or(\"service\")).ok_or(\"invalid-day\")?;"
+        ));
+        assert!(include_str!("main.rs").contains(
+            "let episode = held.map(|since| Episode::of(&since).ok_or(\"invalid-held\")).transpose()?;"
         ));
         // Every command is registered, and nothing else in the app sends to a phone.
         let registered = include_str!("main.rs");
@@ -406,9 +410,10 @@ mod tests {
         let main = code(include_str!("main.rs"));
         for (source, command, call) in [
             (
+                // `notify_ozzie`'s notice, on the main thread on a Mac and on a blocking thread on an iPhone.
                 &always_on,
-                "pub fn notify_ozzie(",
-                "crate::phone_notice::also_to_phone(&app, line, local_only);",
+                "fn notice_now(",
+                "crate::phone_notice::also_to_phone(app, line, local_only);",
             ),
             (
                 &main,

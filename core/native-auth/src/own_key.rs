@@ -757,6 +757,21 @@ impl KeyStore for model::KeychainKeys {
         }
     }
 }
+/// Off the Mac: the phone's own store (device_store.rs; issue 76); anywhere else `Unavailable`, and a church's own key
+/// is never kept.
+#[cfg(not(target_os = "macos"))]
+impl KeyStore for model::KeychainKeys {
+    /// The items' names alone, never a key, as on the Mac.
+    fn accounts(&self) -> Result<Vec<String>, StoreError> {
+        crate::device_store::accounts(model::KEYCHAIN_SERVICE)
+    }
+    fn put_key(&self, account: &str, key: &str) -> Result<(), StoreError> {
+        crate::device_store::put(model::KEYCHAIN_SERVICE, account, key.as_bytes())
+    }
+    fn delete_key(&self, account: &str) -> Result<(), StoreError> {
+        crate::device_store::delete(model::KEYCHAIN_SERVICE, account)
+    }
+}
 
 /// Checks one key and, only if it works, saves it and chooses the route. `key` is already trimmed. The model id
 /// of another company is name-checked as `set_model_route` checks it. Not counted against the monthly limit.

@@ -194,7 +194,7 @@ describe("notes say the service's time on the church's clock, on every clock", (
       reminderDraft(lyrics, b.plan.date, b.time_zone).text,
     ]);
     const atChurch = words(CHURCH);
-    expect(atChurch[0]).toContain("We still need one more person for Greeter on Sunday, November 22 at 9:30 AM. Would you be able to help?");
+    expect(atChurch[0]).toContain("We still need someone for Greeter on Sunday, November 22 at 9:30 AM. Would you be able to help?");
     expect(atChurch[1]).toContain("[Role] on Sunday, November 22 at 9:30 AM still needs one more person.");
     expect(atChurch[2]).toContain("serve as [Role] on Sunday, November 22 at 9:30 AM.");
     for (const z of ZONES) expect(words(z), z).toEqual(atChurch);
@@ -233,7 +233,7 @@ describe("notes say the service's time on the church's clock, on every clock", (
         await unmount(); unmount = null;
         return t;
       });
-      expect(said, z).toContain("We still need one more person for Greeter on Sunday, November 22 at 9:30 AM.");
+      expect(said, z).toContain("We still need someone for Greeter on Sunday, November 22 at 9:30 AM.");
     }
   });
 });

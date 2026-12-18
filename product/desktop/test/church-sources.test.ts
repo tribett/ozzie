@@ -449,6 +449,22 @@ describe("the Church lists page", () => {
     expect(none).not.toContain("<optgroup");
   });
 
+  it("names each row's choice by its number, never by what the list says, even in a column of names", async () => {
+    // A leader who chooses the Name column: each value is a person's name. The row's header shows it; the choice's
+    // label never has it (privacy review of the phone apps, M1a: Chromium's Autofill on Android hashes a field's label
+    // into the query it sends Google).
+    const html = await renderPage({ column: "Name" });
+    const people = ["Avery Brightwater", "Blake Ashgrove", "Cameron Larkspur", "Drew Halvorsen"];
+    for (const [i, name] of people.entries()) {
+      expect(html).toContain(`<th scope="row" class="match-value">${name}</th>`);
+      expect(html).toMatch(new RegExp(`<label class="sr-only" for="[^"]+">Match row ${i + 1} to a team or position</label><select id="[^"]+" class="input match-select"`, "u"));
+    }
+    const labels = [...html.matchAll(/<label[^>]*>([\s\S]*?)<\/label>/gu)].map(m => m[1]!);
+    const fieldTags = [...html.matchAll(/<(?:input|select|textarea)\b[^>]*>/gu)].map(m => m[0]);
+    expect(labels.length).toBeGreaterThan(people.length);
+    for (const name of people) for (const said of [...labels, ...fieldTags]) expect(said, name).not.toContain(name);
+  });
+
   it("shows a match the leader made instead of a suggestion, in words", async () => {
     const html = await renderPage({ column: "Team", matches: { Greeter: { team_id: "7593350", position_name: "Greeter" }, Ushers: { team_id: "7593350" } } });
     const words = text(html);

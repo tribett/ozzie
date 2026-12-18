@@ -529,7 +529,9 @@ pub fn zone_ok(zone: &str) -> bool {
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'+' | b'-'))
         });
     let database = Path::new(ZONEINFO);
-    shape && (!database.is_dir() || database.join(zone).is_file())
+    // On an iPhone or iPad the shape alone: there Ozzie looks at no file outside its own container (its privacy
+    // manifest, gen/apple/ozzie-desktop_iOS/PrivacyInfo.xcprivacy).
+    shape && (cfg!(target_os = "ios") || !database.is_dir() || database.join(zone).is_file())
 }
 /// The lifetime window for a dated plan: the end of `until` in some zone, ahead of now, within a year.
 fn lifetime_ok(until: &str, ends_ms: u64, now: u64) -> bool {

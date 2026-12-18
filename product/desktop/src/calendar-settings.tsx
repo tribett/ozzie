@@ -6,7 +6,7 @@
 // where it points, masked.
 import { useId, useState } from "react";
 import type { CalendarRead } from "../../../core/src/calendar/events.js";
-import { calendarsConnected, LINK_PROBLEMS, useCalendarState, type AppleCalendarChoice, type Calendars, type CalendarState } from "./calendars.js";
+import { calendarsConnected, LINK_PROBLEMS, onThisCalendarDevice, useCalendarState, type AppleCalendarChoice, type Calendars, type CalendarState } from "./calendars.js";
 import { Icon } from "./icons.js";
 import "./calendars.css";
 
@@ -15,6 +15,12 @@ const LABEL_MAX = 60;
 const clock = (iso: string) => new Date(iso).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
 
 export const CALENDARS_BODY = "Ozzie shows what's on your calendars on Today. It never adds, changes or deletes an event, and what's on your calendars stays on this Mac: it isn't sent to AI help or shared with other AI apps.";
+/**
+ * On a phone (issue 76): no AI can be set up there and there are no other AI apps, so what stays private is said
+ * without them.
+ */
+export const CALENDARS_BODY_PHONE = "Ozzie shows what's on your calendars on Today. It never adds, changes or deletes an event, and what's on your calendars stays on this phone. Ozzie never sends it to an AI.";
+export const CALENDARS_STAY_PHONE = "What's on your calendars stays on this phone. Ozzie never sends it to an AI.";
 export const CALENDARS_HOW = [
   "Ozzie reads today and the next seven days from the calendars you choose: when it opens, when you open Today after a while, and when you ask it to. What it read is kept only while Ozzie is open.",
   "From each event it reads the title, the time, the place, and whether it's tentative, cancelled or free time. It doesn't read notes or who is invited.",
@@ -25,15 +31,23 @@ export const CALENDARS_HOW = [
 ] as const;
 
 /**
+ * The same on a phone: no Apple Calendar section, a link's address kept in the phone's own secure storage
+ * (mobile-basics.md section 2), as phone-words.ts PHONE_STORE says it, and what stays private without notices or other AI apps.
+ */
+export const calendarsHow = (phone: boolean | "iPhone" | "iPad" = false): readonly string[] => phone ? CALENDARS_HOW.map(line => onThisCalendarDevice(line.startsWith("A private link's address")
+  ? "A private link's address works like a password. Ozzie keeps it in this phone's own secure storage, locked to this phone and never copied to another device, never shows it again in full, sends no sign-in with it, and only reads from addresses on the internet that start with https:// or webcal://."
+  : line === CALENDARS_HOW[3] ? CALENDARS_STAY_PHONE : line, phone)) : CALENDARS_HOW;
+
+/**
  * "Forget all private calendar links?" Where the addresses were kept is said plainly; "Keychain" is said only under See
  * how this works (onboarding spec §6), in CALENDARS_HOW.
  */
 export const FORGET_LINKS_CONFIRM = "Forget all private calendar links? Ozzie deletes every private calendar address it kept on this Mac and starts a new, empty list. The calendars themselves don't change, and you can add links again afterwards.";
 
 /** When a calendar was last read, or why it couldn't be. */
-function lastRead(read: CalendarRead | undefined): string {
+function lastRead(read: CalendarRead | undefined, phone: boolean | "iPhone" | "iPad" = false): string {
   if (!read) return "Not read yet since Ozzie opened.";
-  return read.problem ? `Couldn't read it at ${clock(read.checked_at)}. ${read.problem}` : `Last read at ${clock(read.checked_at)}.`;
+  return read.problem ? `Couldn't read it at ${clock(read.checked_at)}. ${onThisCalendarDevice(read.problem, phone)}` : `Last read at ${clock(read.checked_at)}.`;
 }
 
 function AppleSection({ state, calendars }: { state: CalendarState; calendars: Calendars }) {
@@ -78,7 +92,7 @@ function AppleSection({ state, calendars }: { state: CalendarState; calendars: C
   </section>;
 }
 
-function LinkRow({ link, read, calendars }: { link: NonNullable<CalendarState["links"]>[number]; read: CalendarRead | undefined; calendars: Calendars }) {
+function LinkRow({ link, read, calendars, phone }: { link: NonNullable<CalendarState["links"]>[number]; read: CalendarRead | undefined; calendars: Calendars; phone: boolean | "iPhone" | "iPad" }) {
   const [confirm, setConfirm] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const id = useId();
@@ -96,13 +110,13 @@ function LinkRow({ link, read, calendars }: { link: NonNullable<CalendarState["l
         <button type="button" className="btn btn-quiet btn-sm" onClick={() => setConfirm(false)}>Keep it</button>
       </div>
     </div>}
-    {problem && <p role="alert" className="problem">{problem}</p>}
+    {problem && <p role="alert" className="problem">{onThisCalendarDevice(problem, phone)}</p>}
   </li>;
   return <li className="cal-link">
     <span className="cal-link-t">
       <span className="bold" id={`${id}-label`}>{link.label}</span>
       <span className="small">{link.shown}</span>
-      <span className="small">{link.missing ? LINK_PROBLEMS.missing : lastRead(read)}</span>
+      <span className="small">{link.missing ? onThisCalendarDevice(LINK_PROBLEMS.missing, phone) : lastRead(read, phone)}</span>
     </span>
     {!confirm && <button type="button" className="btn btn-quiet btn-sm" aria-describedby={`${id}-label`} onClick={() => setConfirm(true)}>Stop reading this calendar</button>}
     {confirm && <div className="decide" role="group" aria-labelledby={`${id}-q`}>
@@ -112,28 +126,29 @@ function LinkRow({ link, read, calendars }: { link: NonNullable<CalendarState["l
         <button type="button" className="btn btn-quiet btn-sm" onClick={() => setConfirm(false)}>Keep it</button>
       </div>
     </div>}
-    {problem && <p role="alert" className="problem">{problem}</p>}
+    {problem && <p role="alert" className="problem">{onThisCalendarDevice(problem, phone)}</p>}
   </li>;
 }
 
 /** When the list of links can't be read: the one way out, after a confirmation that says what it does. */
-function ForgetAll({ calendars }: { calendars: Calendars }) {
+function ForgetAll({ calendars, phone }: { calendars: Calendars; phone: boolean | "iPhone" | "iPad" }) {
   const [confirm, setConfirm] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   return <>
     {!confirm && <div className="find-next"><button type="button" className="btn btn-secondary btn-sm" onClick={() => setConfirm(true)}>Forget all private calendar links</button></div>}
     {confirm && <div className="decide" role="group" aria-labelledby="forget-links-q">
-      <p id="forget-links-q" className="find-body">{FORGET_LINKS_CONFIRM}</p>
+      <p id="forget-links-q" className="find-body">{onThisCalendarDevice(FORGET_LINKS_CONFIRM, phone)}</p>
       <div className="find-next">
         <button type="button" className="btn btn-primary btn-sm" onClick={() => { setConfirm(false); void calendars.forgetAllLinks().then(setProblem); }}>Yes, forget them all</button>
         <button type="button" className="btn btn-quiet btn-sm" onClick={() => setConfirm(false)}>Keep them</button>
       </div>
     </div>}
-    {problem && <p role="alert" className="problem">{problem}</p>}
+    {problem && <p role="alert" className="problem">{onThisCalendarDevice(problem, phone)}</p>}
   </>;
 }
 
-function LinksSection({ state, calendars }: { state: CalendarState; calendars: Calendars }) {
+function LinksSection({ state, calendars, phone }: { state: CalendarState; calendars: Calendars; phone: boolean | "iPhone" | "iPad" }) {
+  const here = phone ? onThisCalendarDevice("this phone", phone) : "this Mac";
   const [label, setLabel] = useState("");
   const [address, setAddress] = useState("");
   const [adding, setAdding] = useState(false);
@@ -151,10 +166,10 @@ function LinksSection({ state, calendars }: { state: CalendarState; calendars: C
   };
   return <section className="find" aria-labelledby="links-title">
     <h3 id="links-title" className="settings-t">Private calendar links</h3>
-    <p className="find-body">Paste the private address of a Google, Outlook or iCloud calendar. Google calls it “Secret address in iCal format”; Outlook calls it the ICS link of a published calendar. The address works like a password, so Ozzie keeps it safely on this Mac and shows only where it points.</p>
-    {state.linksProblem && <p role="alert" className="problem">{state.linksProblem}</p>}
-    {state.linksUnreadable && <ForgetAll calendars={calendars} />}
-    {links.length > 0 && <ul className="cal-links">{links.map(l => <LinkRow key={l.id} link={l} calendars={calendars}
+    <p className="find-body">Paste the private address of a Google, Outlook or iCloud calendar. Google calls it “Secret address in iCal format”; Outlook calls it the ICS link of a published calendar. The address works like a password, so Ozzie keeps it safely on {here} and shows only where it points.</p>
+    {state.linksProblem && <p role="alert" className="problem">{onThisCalendarDevice(state.linksProblem, phone)}</p>}
+    {state.linksUnreadable && <ForgetAll calendars={calendars} phone={phone} />}
+    {links.length > 0 && <ul className="cal-links">{links.map(l => <LinkRow key={l.id} link={l} calendars={calendars} phone={phone}
       read={state.reads.find(r => r.source.kind === "link" && r.source.id === l.id)} />)}</ul>}
     {state.linksUnreadable ? null : links.filter(l => !l.unusable).length < MAX_LINKS ? <form className="cal-link-form" onSubmit={e => { e.preventDefault(); void add(); }}>
       <div className="field">
@@ -166,24 +181,25 @@ function LinksSection({ state, calendars }: { state: CalendarState; calendars: C
         <label htmlFor="cal-link-address" className="field-l">Private address</label>
         <input id="cal-link-address" className="input" type="password" value={address} autoComplete="off" spellCheck={false} placeholder="https://… or webcal://…"
           aria-describedby="cal-link-help" onChange={e => setAddress(e.target.value)} />
-        <p id="cal-link-help" className="input-help">Ozzie reads it once to check it's a calendar, then keeps it safely on this Mac.</p>
+        <p id="cal-link-help" className="input-help">Ozzie reads it once to check it's a calendar, then keeps it safely on {here}.</p>
       </div>
       <div className="row form-actions">
         <button type="submit" className="btn btn-secondary" disabled={adding || !label.trim() || !address.trim()}>{adding ? "Reading it…" : "Add this calendar"}</button>
       </div>
-      {problem && <p role="alert" className="problem">{problem}</p>}
+      {problem && <p role="alert" className="problem">{onThisCalendarDevice(problem, phone)}</p>}
     </form> : <p className="small">Ozzie reads up to {MAX_LINKS} private links. Remove one to add another.</p>}
   </section>;
 }
 
-/** Settings → Calendars. */
-export function CalendarSettings({ calendars }: { calendars: Calendars }) {
+/** Settings → Calendars. `phone`: Ozzie on a phone, "iPhone" on an iPhone and "iPad" on an iPad (issue 76; App passes phone.ts `phoneKind()`). */
+export function CalendarSettings({ calendars, phone = false }: { calendars: Calendars; phone?: boolean | "iPhone" | "iPad" }) {
   const state = useCalendarState(calendars);
   return <section className="settings-sec" aria-labelledby="calendars-title">
     <h2 id="calendars-title" className="h3">Calendars</h2>
-    <p className="banner"><Icon name="lock" small /><span><strong>Reads only.</strong> {CALENDARS_BODY}</span></p>
-    <AppleSection state={state} calendars={calendars} />
-    <LinksSection state={state} calendars={calendars} />
+    <p className="banner"><Icon name="lock" small /><span><strong>Reads only.</strong> {phone ? onThisCalendarDevice(CALENDARS_BODY_PHONE, phone) : CALENDARS_BODY}</span></p>
+    {/* Apple Calendar is read by the Mac's own helper (calendars.rs), which a phone doesn't have (issue 76). */}
+    {!phone && <AppleSection state={state} calendars={calendars} />}
+    <LinksSection state={state} calendars={calendars} phone={phone} />
     <div className="find">
       {calendarsConnected(state) && <div className="find-next">
         <button type="button" className="btn btn-secondary btn-sm" disabled={state.reading} onClick={() => { void calendars.read(); }}>
@@ -192,7 +208,7 @@ export function CalendarSettings({ calendars }: { calendars: Calendars }) {
       </div>}
       <details className="listen-more">
         <summary><Icon name="chev" small />See how this works</summary>
-        <ul className="small">{CALENDARS_HOW.map(line => <li key={line}>{line}</li>)}</ul>
+        <ul className="small">{calendarsHow(phone).map(line => <li key={line}>{line}</li>)}</ul>
       </details>
     </div>
   </section>;

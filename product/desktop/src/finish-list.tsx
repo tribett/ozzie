@@ -6,10 +6,12 @@
 // It also holds the small styles for the other at-the-moment questions (finish.css).
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Icon } from "./icons.js";
-import { SERVICES } from "./day-phrases.js";
+import { looksAgain, SERVICES } from "./day-phrases.js";
 import { finishMemory, type FinishItemId, type FinishStore } from "./moments.js";
 import { useSystemWords } from "./church-system.js";
 import { buildVariant } from "./build-variant.js";
+import { onPhone } from "./phone.js";
+import { picksItself } from "./your-service.js";
 import "./first-run.css";
 import "./finish.css";
 
@@ -23,8 +25,11 @@ export interface FinishFacts {
   /** Item 1. `asked`: "Start Ozzie when this Mac starts" was answered on this Mac (ozzie.start-with-mac-asked.v1).
    *  `on`: the Mac's own login item, null when the Mac couldn't say. Always applies; done once answered or on. */
   start: { asked: boolean; on: boolean | null };
-  /** Item 2. `deferred`: S5a's "Not now" was chosen. `watching`: a service is chosen now. */
-  service: { deferred: boolean; watching: boolean };
+  /**
+   * Item 2. `deferred`: S5a's "Not now" was chosen. `watching`: a service is chosen now. `asks`: Ozzie couldn't read every
+   * service (past the first 20, or one not read), so the soonest can't be known and the person chooses, a phone too.
+   */
+  service: { deferred: boolean; watching: boolean; asks?: boolean | undefined };
   /** Item 3, from moments.ts `kidsFacts`: a team in the check looks like a kids team; one is marked or each was answered. */
   kids: { looking: boolean; answered: boolean };
   /** Item 4. `left`: S6 ended without a choice, or was never offered while no AI route is set. `chosen`: a way was chosen since. */
@@ -56,19 +61,31 @@ const TITLES: Record<FinishItemId, string> = {
   // title said twice (review L8).
   more: "Choose what else Ozzie checks",
 };
+/**
+ * The service item on a phone, while Ozzie can read every service: its button reads the soonest service on Today (App.tsx
+ * `openSetup`; getting started 4), so its words promise no choice (proposed, on the owner's wording read-through; review
+ * of bfa50888). The item is listed only until a service is watched, so it is never shown ticked.
+ */
+export const PHONE_SERVICE = {
+  title: "Ozzie hasn't checked a service yet",
+  body: (system: string) => `It starts with whichever service has the soonest plan in ${system}.`,
+} as const;
+/** A phone's service item reads the soonest itself, unless Ozzie couldn't read every service and so asks. */
+const readsItself = (f: FinishFacts, phone: boolean) => phone && !f.service.asks;
 /** At most four at once (spec §4.1). */
 export const FINISH_MAX = 4;
 
 /**
  * The items, in the spec's order, each only when it applies; at most four, keeping the open ones first. The test copy
- * has no login item (always_on.rs), so it never asks to start with this Mac.
+ * has no login item (always_on.rs), so it never asks to start with this Mac; nor does a phone, which has none either
+ * (issue 76: its Yes could only fail). Nor does a phone offer choosing AI, which can't be set up there yet.
  */
-export function finishItems(f: FinishFacts, testCopy = buildVariant.testCopy): FinishItem[] {
+export function finishItems(f: FinishFacts, testCopy = buildVariant.testCopy, phone = onPhone()): FinishItem[] {
   const all: (FinishItem | null)[] = [
-    testCopy ? null : { id: "start", title: TITLES.start, done: f.start.asked || f.start.on === true },
-    f.service.deferred ? { id: "service", title: TITLES.service, done: f.service.watching } : null,
+    testCopy || phone ? null : { id: "start", title: TITLES.start, done: f.start.asked || f.start.on === true },
+    f.service.deferred ? { id: "service", title: readsItself(f, phone) ? PHONE_SERVICE.title : TITLES.service, done: f.service.watching } : null,
     f.kids.looking ? { id: "kids", title: TITLES.kids, done: f.kids.answered } : null,
-    f.ai.left ? { id: "ai", title: TITLES.ai, done: f.ai.chosen } : null,
+    f.ai.left && !phone ? { id: "ai", title: TITLES.ai, done: f.ai.chosen } : null,
     f.plan.waiting && !f.plan.unclear ? { id: "waiting", title: TITLES.waiting, done: f.plan.found } : null,
     // Last: the most optional, so over four it is the first open one to wait.
     f.more?.offered ? { id: "more", title: TITLES.more, done: f.more.done } : null,
@@ -140,7 +157,10 @@ export function FinishSettingUp({ facts, onStartWithMac, onChooseService, onKids
         </div>
         {startFailed && <p role="alert" className="problem finish-problem">{START_FAILED_LINE}</p>}
       </>;
-      case "service": return <>
+      case "service": return readsItself(facts, onPhone()) ? <>
+        <p className="finish-body">{PHONE_SERVICE.body(w.name)}</p>
+        <div className="finish-acts"><button type="button" className="btn btn-primary" onClick={onChooseService}>{w.checkNow}</button></div>
+      </> : <>
         <p className="finish-body">Ozzie watches one service from your church's {w.name}. Until you choose one, there's nothing for it to keep an eye on.</p>
         <div className="finish-acts"><button type="button" className="btn btn-primary" onClick={onChooseService}>Choose a service</button></div>
       </>;
@@ -154,7 +174,7 @@ export function FinishSettingUp({ facts, onStartWithMac, onChooseService, onKids
       </>;
       case "waiting": return <p className="finish-body">
         {w.system === "planning-center"
-          ? `When someone at your church makes the next ${facts.plan.service ? `${facts.plan.service} ` : ""}plan in Planning Center Services, Ozzie finds it by itself. It looks again every hour while it's open. If it's the only service with a plan, Ozzie starts watching it by itself; otherwise it asks you on Today.`
+          ? `When someone at your church makes the next ${facts.plan.service ? `${facts.plan.service} ` : ""}plan in Planning Center Services, Ozzie finds it by itself. ${looksAgain()} ${picksItself()}`
           : w.system === "b1" ? `When someone at your church adds the next plan for this service in ${w.name}, Ozzie finds it by itself and watches it. It looks again each time it checks.`
           : `When someone at your church adds the next ${facts.plan.service ? `${facts.plan.service} ` : ""}event in ${w.name}, Ozzie finds it by itself and watches it. It looks again each time it checks.`}</p>;
       case "more": return moreBody ?? null;

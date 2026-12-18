@@ -966,21 +966,20 @@ fn ozzies_own_template_note_passes_with_the_fictional_roster() {
     // en-US toLocaleString produces (narrow no-break space before AM).
     let names = roster();
     for role in ["Greeter", "[Role]"] {
-        let note = [
-            "Hi [Volunteer A],".to_string(),
-            format!(
-                "We still need one more person for {role} on Sunday, November 22 at 9:00\u{202f}AM. Would you be able to help this week?"
-            ),
-            "It's completely fine to say no. Just let me know either way so we can plan."
-                .to_string(),
-            "Thank you,\n[Your name]".to_string(),
-        ]
-        .join("\n\n");
+        let note = template_note(role);
+        // A note still open from before issue 166 can also be reworded.
+        let previous = note.replace("someone", "one more person");
+        assert_ne!(note, previous);
         for choice in REWORDINGS {
             assert_eq!(
                 check_draft(&draft(SYSTEM, &user(choice, &note), 400), &names),
                 Ok(()),
                 "{choice} {role}"
+            );
+            assert_eq!(
+                check_draft(&draft(SYSTEM, &user(choice, &previous), 400), &names),
+                Ok(()),
+                "{choice} {role} (previous wording)"
             );
         }
         let dir = TempDir::new("template");
@@ -1053,7 +1052,7 @@ fn template_note(role: &str) -> String {
     [
         "Hi [Volunteer A],".to_string(),
         format!(
-            "We still need one more person for {role} on Sunday, November 22 at 9:00\u{202f}AM. Would you be able to help this week?"
+            "We still need someone for {role} on Sunday, November 22 at 9:00\u{202f}AM. Would you be able to help?"
         ),
         "It's completely fine to say no. Just let me know either way so we can plan.".to_string(),
         "Thank you,\n[Your name]".to_string(),

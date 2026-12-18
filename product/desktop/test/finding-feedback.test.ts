@@ -1,21 +1,23 @@
 // Finding feedback on screen: the controls each card offers, what a person's entries set aside, the
-// Church rules list, and Thursday's Sunday Ready brief. Static renders with the fictional Sunday only.
-import React from "react";
+// Church rules list, and Thursday's Sunday Ready brief. Renders with the fictional Sunday only.
+import React, { act } from "react";
+import { installFakeDom } from "./fake-dom.js";
+import { planImport } from "../../../core/src/rules-file.js";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { openExample } from "../src/example-now.js";
 import { SundayPage } from "../src/sunday-page.js";
 import { RulesPage } from "../src/rules-page.js";
 import { TodayPage } from "../src/today-page.js";
 import { SundayReadyBrief, sundayReadyLine } from "../src/sunday-ready.js";
-import { correctionChoices, correctionSaid, FindingFeedback, FromYourCards, type FeedbackControls, type FeedbackSource } from "../src/finding-feedback.js";
+import { correctionChoices, correctionSaid, FindingFeedback, FromYourCards, useFeedback, type FeedbackControls, type FeedbackSource } from "../src/finding-feedback.js";
 import { buildSundayBrief, sundayShownCount, type SundayBrief } from "../../../core/src/sunday-brief.js";
 import type { SundayCapture, SundayRules } from "../../../core/src/sunday-capture.js";
 import { nov22Capture, PEOPLE, TEAMS } from "../../../core/src/fictional-sunday.js";
 import { FICTIONAL_ROOM, fictionalOperations, withFictionalOperations } from "../../../core/src/fictional-operations.js";
 import { sundayOperations, type SundayOperations } from "../../../core/src/operations-capture.js";
 import { applyDecisions, decide } from "../../../core/src/sunday-decisions.js";
-import { briefTarget, type CorrectionWhat, type FeedbackEntry } from "../../../core/src/finding-feedback.js";
+import { briefTarget, withEntry, type CorrectionWhat, type FeedbackEntry } from "../../../core/src/finding-feedback.js";
 import { evaluateAttentionImport } from "../../../core/src/attention-import/index.js";
 import { harborAttentionImport } from "../../../core/src/fictional-attention.js";
 // The example as written (its own week): these tests read its fixed November 22 dates (example-now.ts).
@@ -73,6 +75,16 @@ describe("the controls on each finding card", () => {
     expect(t).toContain("Always do this");
     expect(t).toContain("Put this in the briefing");
     expect(t).not.toContain("Always tell me right away");
+  });
+
+  it("a rule form already open when the finding disappears can no longer make a rule", () => {
+    const b = briefOf(sentRequest());
+    const target = briefTarget(b.findings.find(f => f.kind === "pending")!, b.plan.id);
+    for (const startOpen of ["stop", "always"] as const) {
+      const render = (gone: boolean) => renderToStaticMarkup(React.createElement(FindingFeedback, { target, feedback: controls(), startOpen, gone }));
+      expect(render(false)).toContain("<form");
+      expect(render(true)).not.toContain("<form");
+    }
   });
 
   it("a check that couldn't be completed offers nothing that could set it aside", () => {
@@ -188,13 +200,103 @@ describe("what the person's entries do on the Sunday page", () => {
 });
 
 describe("Church rules lists what the person said, and lets them change it", () => {
-  const entries: FeedbackEntry[] = [
+  const entries = [
     { type: "stop", id: "s", kind: "streak", at: AT, scope: { person_id: PEOPLE.greeterConfirmed }, labels: {} },
     { type: "always", id: "a", kind: "pending", at: AT, action: "prepare-reminder", scope: { team_id: TEAMS.lyrics, position: "Lyrics" }, labels: {} },
     { type: "urgency", id: "u", kind: "needs-people", at: AT, level: "right-away" },
     { type: "correction", id: "c", kind: "needs-people", at: AT, key: "k", occurrence: "92902197", facts: "f", scope: { team_id: TEAMS.nursery, position: "Nursery" },
       labels: { occurrence: "November 22, 2026" }, note: "Two helpers already" },
-  ];
+  ] satisfies [FeedbackEntry, ...FeedbackEntry[]];
+
+  async function save(before: FeedbackEntry[], next: FeedbackEntry[]) {
+    const dom = installFakeDom();
+    const { createRoot } = await import("react-dom/client");
+    const root = createRoot(dom.root as unknown as Element);
+    onTestFinished(async () => { await act(() => root.unmount()); });
+    let cards: FeedbackControls;
+    const rules = { entries: before, onEntries: (updated: FeedbackEntry[]) => { rules.entries = updated; } };
+    function Page() {
+      const { controls, notice } = useFeedback(rules, names);
+      cards = controls!;
+      return notice;
+    }
+    const render = () => act(() => { root.render(React.createElement(Page)); });
+    await render();
+    await act(() => cards.change(next, "Saved"));
+    return {
+      async update(updated: FeedbackEntry[]) { rules.entries = updated; await render(); },
+      async undo(where: string) {
+        await act(() => where === "sheet" ? cards.undoStop!(entries[0]) : dom.press(dom.button("Undo")!));
+        return rules.entries;
+      },
+      dom,
+    };
+  }
+
+  it("sheet Undo refuses a stop it didn't save", async () => {
+    const [stop, always] = entries;
+    const page = await save([stop], [stop, always]);
+    expect(await page.undo("sheet")).toEqual([stop, always]);
+  });
+
+  it.each(["notice", "sheet"])("%s Undo keeps later additions, removals and imported rules", async where => {
+    const [stop, always, urgency, correction] = entries;
+    const page = await save([always, urgency], [always, urgency, stop]);
+    const imported = planImport({
+      format: "ozzie-church-rules", version: 1, system: "planning-center", kids: [], stop: [], always: [],
+      notices: [{ kind: "needs-people", level: "briefing" }],
+    }, { ...base, feedback: [urgency, stop, correction] }, { system: "planning-center", church: null, positions: [], rooms: [], kidsChoices: [] }, AT);
+    await page.update(imported.next.feedback!);
+    expect(await page.undo(where)).toEqual([correction, expect.objectContaining({ type: "urgency", level: "briefing" })]);
+  });
+
+  it.each([AT, "2026-11-20T15:11:00Z"])("Undo preserves eviction order after an import replaces an earlier rule (next stop at %s)", async at => {
+    const [stop, always, urgency] = entries;
+    const later = { ...stop, id: "later", scope: { person_id: PEOPLE.nurseryConfirmed }, at };
+    const page = await save([always, urgency, stop, later], [always, urgency, later]);
+    const imported = planImport({
+      format: "ozzie-church-rules", version: 1, system: "planning-center", kids: [], stop: [], always: [],
+      notices: [{ kind: "needs-people", level: "briefing" }],
+    }, { ...base, feedback: [always, urgency, later] }, { system: "planning-center", church: null, positions: [], rooms: [], kidsChoices: [] }, "2026-11-20T15:12:00Z");
+    await page.update(imported.next.feedback!);
+    expect(await page.undo("notice")).toEqual([always, stop, later, expect.objectContaining({ type: "urgency", level: "briefing" })]);
+  });
+
+  const full = Array.from({ length: 200 }, (_, i) => ({ ...entries[0], id: String(i), scope: { person_id: String(i) } }));
+  it.each(["notice", "sheet"])("%s Undo restores the oldest of 200 entries displaced by a stop", async where => {
+    const page = await save(full, withEntry(full, entries[0]));
+    expect(await page.undo(where)).toEqual(full);
+  });
+
+  it("does not restore a displaced rule the person added back and then removed", async () => {
+    const stopped = withEntry(full, entries[0]);
+    const page = await save(full, stopped);
+    const later = stopped.slice(1);
+    await page.update([...later, full[0]!]);
+    await page.update(later);
+    expect(await page.undo("notice")).toEqual(full.slice(2));
+  });
+
+  it("withdraws the notice when its rule is removed", async () => {
+    const page = await save([], [entries[0]]);
+    expect(page.dom.seen()).toContain("Saved");
+    await page.update([]);
+    expect(page.dom.seen()).not.toContain("Saved");
+  });
+
+  it.each(["remove", "replace"])("can undo a notice choice (%s) without losing a later correction", async action => {
+    const [, , urgency, correction] = entries;
+    const next: FeedbackEntry[] = action === "remove" ? [] : [{ ...urgency, id: "later", level: "briefing" }];
+    const page = await save([urgency], next);
+    await page.update([...next, correction]);
+    expect(await page.undo("notice")).toEqual([urgency, correction]);
+  });
+
+  it("cannot undo a removal over a later choice of the same kind", async () => {
+    const page = await save([entries[2]], []);
+    await page.update([{ ...entries[2], id: "later", level: "briefing" }]);
+    expect(page.dom.button("Undo")).toBeNull();
+  });
 
   it("shows each kind of entry under its own heading with a plainly named way to undo it", () => {
     const t = text(renderToStaticMarkup(React.createElement(RulesPage, { rules: { ...base, feedback: entries }, onChange: () => undefined, positions: [], names })));

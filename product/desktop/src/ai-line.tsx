@@ -21,7 +21,7 @@ export function AiLine({ status, onChange, small = false }: { status: ModelStatu
   const id = useId();
   const { text, trouble } = aiLine(status);
   return <p className={`ai-line${small ? " is-small" : ""}`}>
-    <span id={id}>{text}{trouble && <span className="ai-line-trouble"> · {trouble}</span>}</span>
+    <span id={id}>{text}{trouble && <span className="ai-line-trouble">{` · ${trouble}`}</span>}</span>
     <button type="button" className="ai-link" aria-describedby={id} onClick={onChange}>{trouble ? LINE.check : LINE.change}</button>
   </p>;
 }

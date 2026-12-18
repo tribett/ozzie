@@ -75,6 +75,14 @@ export function addService(list: readonly AlsoWatched[], choice: ServiceChoice, 
   if (list.length + 1 >= MAX_WATCHED) return null;
   return [...list, { serviceTypeId: choice.serviceTypeId, planId: choice.plan.id, name: choice.name, sort_date: choice.plan.sort_date, times: [...choice.plan.times], zone, past: [] }];
 }
+/**
+ * Adding several at once (getting started on a phone, "Watch these too"; owner decisions 2026-12-09, issue 76): each in
+ * turn exactly as `addService` adds one, so "Watch another service" with one choice is the same. One that can't be added
+ * is left out, as that button leaves the list as it was; the same list (by reference) when none could be.
+ */
+export function addServices(list: readonly AlsoWatched[], choices: readonly ServiceChoice[], mainTypeId: string, zone: string | null): AlsoWatched[] {
+  return choices.reduce<AlsoWatched[]>((next, choice) => addService(next, choice, mainTypeId, zone) ?? next, list as AlsoWatched[]);
+}
 /** Removing one: the list without it, and every plan of it Ozzie watched, whose saved checks are forgotten. */
 export function removeService(list: readonly AlsoWatched[], serviceTypeId: string): { list: AlsoWatched[]; plans: string[] } {
   const gone = list.find(s => s.serviceTypeId === serviceTypeId);

@@ -448,7 +448,8 @@ describe("the phone notice rides on the notices the page already holds back", ()
     const camel = (snake: string) => snake.replace(/_([a-z])/gu, (_, c: string) => c.toUpperCase());
     expect(camel("local_only")).toBe("localOnly");
     const rust = (file: string) => source(`../src-tauri/src/${file}`);
-    for (const [file, fn] of [["always_on.rs", "pub fn notify_ozzie("], ["main.rs", "fn notify_sunday_attention("]] as const) {
+    // The coverage notice is an async command, so it never waits on the main thread (review 4).
+    for (const [file, fn] of [["always_on.rs", "pub fn notify_ozzie("], ["main.rs", "async fn notify_sunday_attention("]] as const) {
       const code = rust(file);
       const at = code.indexOf(fn);
       expect(at, fn).toBeGreaterThan(0);
@@ -456,8 +457,9 @@ describe("the phone notice rides on the notices the page already holds back", ()
       const above = code.slice(0, at).trimEnd().split("\n").at(-1)!.trim();
       expect(above, fn).toBe("#[tauri::command]");
       const params = code.slice(at).split("{")[0]!;
-      // The coverage notice also takes its day as a closed code (contract N8), after the flag.
-      expect(params, fn).toMatch(/\blocal_only: Option<bool>,?\s*(?:day: Option<String>,?\s*)?\)/u);
+      // The coverage notice also takes its day as a closed code (contract N8), after the flag, and on a phone the held
+      // notice it releases, by when it was held (review 3, M).
+      expect(params, fn).toMatch(/\blocal_only: Option<bool>,?\s*(?:day: Option<String>,?\s*held: Option<String>,?\s*)?\)/u);
       expect(params, fn).not.toMatch(/localOnly|rename/u);
     }
     // Nowhere in the app does a command attribute take arguments (rename_all or anything else).
@@ -465,7 +467,7 @@ describe("the phone notice rides on the notices the page already holds back", ()
     expect(files).toEqual(expect.arrayContaining(["always_on.rs", "main.rs", "phone_notice.rs"]));
     for (const file of files) expect(rust(file), file).not.toMatch(/#\[\s*tauri::command\s*\(|#\[\s*command\s*\(/u);
     // The page: both call sites send exactly `localOnly: true`, and no other spelling reaches a notice command.
-    expect(source("../src/proactive.ts")).toContain('const args = { ...(options?.localOnly ? { localOnly: true } : {}), ...(options?.day ? { day: options.day } : {}) };');
+    expect(source("../src/proactive.ts")).toContain('const args = { ...(options?.localOnly ? { localOnly: true } : {}), ...(options?.day ? { day: options.day } : {}), ...(options?.held ? { held: options.held } : {}) };');
     expect(source("../src/proactive.ts")).toContain('invoke<void>("notify_sunday_attention", args)');
     expect(source("../src/background.ts")).toContain('invoke<void>("notify_ozzie", options?.localOnly ? { kind, localOnly: true } : { kind })');
     for (const file of readdirSync(new URL("../src/", import.meta.url)).filter(f => /\.tsx?$/u.test(f))) {

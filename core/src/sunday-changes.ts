@@ -86,7 +86,8 @@ const dispositions = (f: Finding | undefined): PositionFacts["people"] => {
   const as = (list: { person_id: string }[], d: CandidateAssessment["disposition"]) => list.map(p => [p.person_id, d] as [string, typeof d]);
   const placed = [...as(f.people.suggestions, "suggestion"), ...as(f.people.conflicts, "possible-conflict"),
     ...as(f.people.unverified, "unverified"), ...as(f.people.left_out, "excluded")];
-  return Object.fromEntries(placed.sort(([a], [b]) => a.localeCompare(b)));
+  // In English order whatever the device's language, so a phone's engine keeps the same record as the page.
+  return Object.fromEntries(placed.sort(([a], [b]) => a.localeCompare(b, "en")));
 };
 
 /** Summarize one check for comparison. `now` must be the time the brief is evaluated at. */

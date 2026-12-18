@@ -14,6 +14,8 @@ describe("an out-of-date check while the window is open", () => {
     ["the check is still current, or a saved recording is showing", { staleLive: false }],
     ["automatic checks are paused", { paused: true }],
     ["a check is already running", { running: true }],
+    // A phone's own rule decides (issue 76): no check younger than the interval on a return.
+    ["Ozzie is on a phone", { phone: true }],
   ] as const)("is left alone when %s", (_name, change) => {
     expect(shouldRefreshStale({ ...base, ...change })).toBe(false);
   });

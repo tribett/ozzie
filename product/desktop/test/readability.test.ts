@@ -236,8 +236,12 @@ describe("readable text, targets and zoom in the CSS (audit item 22)", () => {
     expect(app).toContain('aria-expanded={menu} aria-controls="side-nav"');
     expect(box).toContain('<nav className="nav" aria-label="Pages">');
     // The promise line comes from promises.ts (onboarding spec §0.2), its on form only while connected with adding people
-    // on (planning-center-changes.ts SIDEBAR_ON); the AI line follows the church (§4.4).
-    expect(box).toMatch(/<div className="side-foot">\s*<p className="quiet-note">.*\{changesShownOn \? SIDEBAR_ON\s*: `\$\{promise\("readsShort", offPc \? "A" : BUILD_FORM\)\} The names Ozzie reads stay on this Mac\.`\}<\/span><\/p>\s*<p className="small side-org">\{churchLine\}<\/p>\s*\{\/\*[^*]*\*\/\}\s*\{askShown && !onGenesis && <div className="small side-ai"><AiLine /u);
+    // on (planning-center-changes.ts SIDEBAR_ON); the AI line follows the church (§4.4). Both forms are drawn word for word,
+    // on a Mac and on a phone, in phone-sweep-app.test.ts.
+    // The line itself is App's `promiseLine` (also at the foot of a phone's More), pinned word for word in
+    // planning-center-changes.test.ts.
+    expect(app).toMatch(/const promiseLine = staysOnPhone\(changesShownOn \? onDevice\(SIDEBAR_ON, SIDEBAR_ON_PHONE\)\s*: `\$\{promise\("readsShort", offPc \? "A" : BUILD_FORM\)\} The names Ozzie reads stay on \$\{thisDevice\(\)\}\.`, "them"\);/u);
+    expect(box).toMatch(/<div className="side-foot">\s*<p className="quiet-note">.*\{promiseLine\}<\/span><\/p>\s*<p className="small side-org">\{churchLine\}<\/p>\s*(?:\{\/\*[^*]*\*\/\}\s*)+\{askShown && !onGenesis && !onPhone\(\) && <div className="small side-ai"><AiLine /u);
     expect(app).toContain('<p className="small side-bar-org">{churchLine}</p>');
     const narrow = styles.slice(styles.search(/@media \(max-width: 760px\) \{\s*\.oz \.shell, /u));
     const block = narrow.slice(0, narrow.indexOf("\n}\n"));
@@ -257,5 +261,365 @@ describe("readable text, targets and zoom in the CSS (audit item 22)", () => {
     expect(more).toMatch(/outline-width: 4px/u);
     expect(styles).toMatch(/@media \(prefers-reduced-motion: reduce\) \{\s*\.oz \*, \.oz \*::before, \.oz \*::after \{ transition-duration: 0s !important; animation-duration: 0s !important;/u);
     expect(styles).toMatch(/@media \(prefers-reduced-transparency: reduce\)/u);
+  });
+
+  it("keeps Settings' index links and every other quiet underline target underlined under Increase contrast on Mac", () => {
+    type El = { tagName: string; attrs: Map<string, string>; childNodes: El[]; parentNode: El | null; getAttribute: (name: string) => string | null };
+    const attr = (n: El | undefined, a: string) => n?.getAttribute(a) ?? null;
+    const classed = (n: El, c: string) => (attr(n, "class") ?? "").split(/\s+/u).includes(c);
+    const all = (n: El): El[] => {
+      const out: El[] = [];
+      const stack: El[] = [n];
+      while (stack.length) {
+        const cur = stack.pop()!;
+        out.push(cur);
+        for (let i = cur.childNodes.length - 1; i >= 0; i--) stack.push(cur.childNodes[i]!);
+      }
+      return out;
+    };
+    const someDescendant = (root: El, pred: (el: El) => boolean): boolean => {
+      const stack: El[] = [];
+      for (let i = root.childNodes.length - 1; i >= 0; i--) stack.push(root.childNodes[i]!);
+      while (stack.length) {
+        const cur = stack.pop()!;
+        if (pred(cur)) return true;
+        for (let i = cur.childNodes.length - 1; i >= 0; i--) stack.push(cur.childNodes[i]!);
+      }
+      return false;
+    };
+    const VOID_TAGS = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
+    const parseHtml = (markup: string): El => {
+      const mk = (tagName: string, attrs = new Map<string, string>()): El => ({
+        tagName: tagName.toUpperCase(), attrs, childNodes: [], parentNode: null, getAttribute: name => attrs.get(name) ?? null,
+      });
+      const root = mk("html");
+      const body = mk("body");
+      body.parentNode = root;
+      root.childNodes.push(body);
+      const stack: El[] = [root, body];
+      const cleaned = markup.replace(/<!--[\s\S]*?-->/gu, "");
+      for (const m of cleaned.matchAll(/<(\/?)([A-Za-z0-9-]+)([^>]*)>/gu)) {
+        const isClose = m[1] === "/";
+        const tag = m[2]!.toLowerCase();
+        if (isClose) {
+          while (stack.length > 2 && stack.at(-1)!.tagName.toLowerCase() !== tag) stack.pop();
+          if (stack.length > 2) stack.pop();
+          continue;
+        }
+        const rawAttrs = m[3] ?? "";
+        const selfClose = rawAttrs.trimEnd().endsWith("/");
+        const attrs = new Map<string, string>();
+        const attrSrc = selfClose ? rawAttrs.replace(/\/\s*$/u, "") : rawAttrs;
+        for (const a of attrSrc.matchAll(/([A-Za-z_:][\w:.-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/gu)) {
+          attrs.set(a[1]!, a[2] ?? a[3] ?? a[4] ?? "");
+        }
+        const el = mk(tag, attrs);
+        const parent = stack.at(-1)!;
+        el.parentNode = parent;
+        parent.childNodes.push(el);
+        if (!selfClose && !VOID_TAGS.has(tag)) stack.push(el);
+      }
+      return root;
+    };
+
+    const stripCssComments = (src: string) => src.replace(/\/\*[\s\S]*?\*\//gu, "");
+    const findBalancedEnd = (s: string, openIdx: number, openCh = "{", closeCh = "}"): number => {
+      let depth = 0, quote: string | null = null;
+      for (let i = openIdx; i < s.length; i++) {
+        const ch = s[i]!;
+        if (quote) { if (ch === quote && s[i - 1] !== "\\") quote = null; continue; }
+        if (ch === '"' || ch === "'") { quote = ch; continue; }
+        if (ch === openCh) depth++;
+        else if (ch === closeCh && --depth === 0) return i;
+      }
+      return -1;
+    };
+    const splitTopLevel = (s: string, sep = ","): string[] => {
+      const out: string[] = [];
+      let p = 0, b = 0, q: string | null = null, start = 0;
+      for (let i = 0; i < s.length; i++) {
+        const ch = s[i]!;
+        if (q) { if (ch === q && s[i - 1] !== "\\") q = null; continue; }
+        if (ch === '"' || ch === "'") { q = ch; continue; }
+        if (ch === "(") p++;
+        else if (ch === ")" && p > 0) p--;
+        else if (ch === "[") b++;
+        else if (ch === "]" && b > 0) b--;
+        else if (ch === sep && p === 0 && b === 0) { out.push(s.slice(start, i).trim()); start = i + 1; }
+      }
+      const tail = s.slice(start).trim();
+      if (tail) out.push(tail);
+      return out;
+    };
+    interface CssRule { selector: string; body: string; media: string }
+    const parseCss = (src: string, media = ""): CssRule[] => {
+      const clean = stripCssComments(src);
+      const out: CssRule[] = [];
+      let i = 0;
+      while (i < clean.length) {
+        while (i < clean.length && /\s/u.test(clean[i]!)) i++;
+        if (i >= clean.length) break;
+        const brace = clean.indexOf("{", i);
+        if (brace < 0) break;
+        const header = clean.slice(i, brace).trim();
+        const end = findBalancedEnd(clean, brace);
+        if (end < 0) break;
+        const inner = clean.slice(brace + 1, end);
+        if (header.startsWith("@media")) {
+          const cond = header.replace(/^@media\s*/u, "").trim();
+          out.push(...parseCss(inner, media ? `${media} and ${cond}` : cond));
+        } else if (!header.startsWith("@")) {
+          for (const sel of splitTopLevel(header, ",")) out.push({ selector: sel, body: inner, media });
+        }
+        i = end + 1;
+      }
+      return out;
+    };
+    const decl = (body: string, prop: string) => {
+      const matches = [...body.matchAll(new RegExp(`(?:^|;)\\s*${prop}\\s*:\\s*([^;]+)`, "giu"))];
+      return matches.at(-1)?.[1]?.trim() ?? null;
+    };
+    type Spec = readonly [number, number, number];
+    const maxSpec = (a: Spec, b: Spec): Spec => (a[0] - b[0] || a[1] - b[1] || a[2] - b[2]) >= 0 ? a : b;
+    const addSpec = (a: Spec, b: Spec): Spec => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+    const cmpSpec = (a: Spec, b: Spec) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+    const specificity = (sel: string): Spec => {
+      let out: Spec = [0, 0, 0];
+      let i = 0, stripped = "";
+      while (i < sel.length) {
+        if (sel.startsWith(":not(", i) || sel.startsWith(":is(", i) || sel.startsWith(":has(", i) || sel.startsWith(":where(", i)) {
+          const open = sel.indexOf("(", i);
+          const close = findBalancedEnd(sel, open, "(", ")");
+          if (close > open) {
+            const fn = sel.slice(i, open);
+            const args = splitTopLevel(sel.slice(open + 1, close), ",");
+            if (fn !== ":where") {
+              let best: Spec = [0, 0, 0];
+              for (const a of args) best = maxSpec(best, specificity(a.replace(/^[>+~]\s*/u, "")));
+              out = addSpec(out, best);
+            }
+            i = close + 1;
+            continue;
+          }
+        }
+        stripped += sel[i++];
+      }
+      const pseudoEls = (stripped.match(/::[\w-]+/gu) ?? []).length;
+      const withoutPseudoEls = stripped.replace(/::[\w-]+/gu, "");
+      const ids = (withoutPseudoEls.match(/#[\w-]+/gu) ?? []).length;
+      const classes = (withoutPseudoEls.match(/\.[\w-]+|\[[^\]]+\]|:[\w-]+(?:\([^)]*\))?/gu) ?? []).length;
+      const types = (withoutPseudoEls.replace(/#[\w-]+|\.[\w-]+|\[[^\]]+\]|:[\w-]+(?:\([^)]*\))?/gu, "").match(/\b[a-z][\w-]*/giu) ?? []).length;
+      return addSpec(out, [ids, classes, types + pseudoEls]);
+    };
+    const tokenizeSelector = (sel: string): string[] => {
+      const tokens: string[] = [];
+      let cur = "", p = 0, b = 0, q: string | null = null;
+      const flush = () => { if (cur.trim()) tokens.push(cur.trim()); cur = ""; };
+      for (let i = 0; i < sel.length; i++) {
+        const ch = sel[i]!;
+        if (q) { cur += ch; if (ch === q && sel[i - 1] !== "\\") q = null; continue; }
+        if (ch === '"' || ch === "'") { q = ch; cur += ch; continue; }
+        if (ch === "(") { p++; cur += ch; continue; }
+        if (ch === ")" && p > 0) { p--; cur += ch; continue; }
+        if (ch === "[") { b++; cur += ch; continue; }
+        if (ch === "]" && b > 0) { b--; cur += ch; continue; }
+        if (p === 0 && b === 0) {
+          if (ch === ">" || ch === "+" || ch === "~") { flush(); if (tokens.at(-1) === " ") tokens.pop(); tokens.push(ch); continue; }
+          if (/\s/u.test(ch)) { flush(); if (tokens.at(-1) !== ">" && tokens.at(-1) !== "+" && tokens.at(-1) !== "~" && tokens.at(-1) !== " ") tokens.push(" "); continue; }
+        }
+        cur += ch;
+      }
+      flush();
+      while (tokens[0] === " ") tokens.shift();
+      while (tokens.at(-1) === " ") tokens.pop();
+      return tokens;
+    };
+    const splitCompound = (compound: string): string[] => {
+      const parts: string[] = [];
+      let i = 0;
+      while (i < compound.length) {
+        const ch = compound[i]!;
+        if (ch === "*") { parts.push("*"); i++; continue; }
+        if (ch === "[") { const end = findBalancedEnd(compound, i, "[", "]"); if (end < 0) break; parts.push(compound.slice(i, end + 1)); i = end + 1; continue; }
+        if (ch === ":") {
+          const start = i++;
+          if (compound[i] === ":") i++;
+          while (i < compound.length && /[\w-]/u.test(compound[i]!)) i++;
+          if (compound[i] === "(") { const end = findBalancedEnd(compound, i, "(", ")"); if (end < 0) break; i = end + 1; }
+          parts.push(compound.slice(start, i));
+          continue;
+        }
+        if (ch === "." || ch === "#") {
+          const start = i++;
+          while (i < compound.length && /[\w-]/u.test(compound[i]!)) i++;
+          parts.push(compound.slice(start, i));
+          continue;
+        }
+        const start = i;
+        while (i < compound.length && /[\w-]/u.test(compound[i]!)) i++;
+        if (i > start) parts.push(compound.slice(start, i)); else i++;
+      }
+      return parts;
+    };
+    interface MatchOpts { pseudo?: string; hover?: boolean }
+    const hasAncestorMatch = (el: El, relSel: string, scopeRoot: El): boolean => {
+      const toks = tokenizeSelector(relSel);
+      if (toks.length <= 1) return true;
+      const matchFrom = (node: El, idx: number): boolean => {
+        if (!matchesCompound(node, toks[idx]!)) return false;
+        if (idx === 0) return true;
+        const comb = toks[idx - 1]!;
+        if (comb === ">") return Boolean(node.parentNode && node.parentNode !== scopeRoot && matchFrom(node.parentNode, idx - 2))
+          || Boolean(idx - 2 === 0 && node.parentNode === scopeRoot && matchesCompound(scopeRoot, toks[0]!));
+        if (comb === " ") {
+          for (let at = node.parentNode; at; at = at.parentNode) {
+            if (at === scopeRoot) break;
+            if (matchFrom(at, idx - 2)) return true;
+          }
+          return false;
+        }
+        return false;
+      };
+      return matchFrom(el, toks.length - 1);
+    };
+    const matchesCompound = (el: El, compound: string, opts: MatchOpts = {}): boolean => {
+      for (const part of splitCompound(compound)) {
+        if (part === "*") continue;
+        if (part.startsWith("::")) { if (opts.pseudo !== part) return false; continue; }
+        if (part.startsWith("#")) { if (attr(el, "id") !== part.slice(1)) return false; continue; }
+        if (part.startsWith(".")) { if (!classed(el, part.slice(1))) return false; continue; }
+        if (part.startsWith("[")) {
+          const inner = part.slice(1, -1);
+          const m = inner.match(/^([\w-]+)\s*(\^=|\$=|\*=|=)?\s*(?:"([^"]*)"|'([^']*)'|([^\s]*))?$/u);
+          if (!m) return false;
+          const val = attr(el, m[1]!);
+          if (val === null) return false;
+          const op = m[2], want = m[3] ?? m[4] ?? m[5] ?? "";
+          if (op === "=" && val !== want) return false;
+          if (op === "^=" && !val.startsWith(want)) return false;
+          if (op === "$=" && !val.endsWith(want)) return false;
+          if (op === "*=" && !val.includes(want)) return false;
+          continue;
+        }
+        if (part === ":disabled") { if (attr(el, "disabled") === null) return false; continue; }
+        if (part === ":hover") { if (!opts.hover) return false; continue; }
+        if (part.startsWith(":focus") || part === ":active" || part === ":checked") return false;
+        if (part.startsWith(":not(")) {
+          const args = splitTopLevel(part.slice(5, -1), ",");
+          if (args.some(a => matchesSelector(el, a, opts))) return false;
+          continue;
+        }
+        if (part.startsWith(":is(") || part.startsWith(":where(")) {
+          const open = part.indexOf("(");
+          const args = splitTopLevel(part.slice(open + 1, -1), ",");
+          if (!args.some(a => matchesSelector(el, a, opts))) return false;
+          continue;
+        }
+        if (part.startsWith(":has(")) {
+          const args = splitTopLevel(part.slice(5, -1), ",");
+          const matched = args.some(raw => {
+            const rel = raw.trim();
+            if (rel.startsWith(">")) {
+              const rest = rel.slice(1).trim();
+              return el.childNodes.some(c => matchesSelector(c, rest) && hasAncestorMatch(c, rest, el));
+            }
+            return someDescendant(el, d => matchesSelector(d, rel) && hasAncestorMatch(d, rel, el));
+          });
+          if (!matched) return false;
+          continue;
+        }
+        if (el.tagName.toLowerCase() !== part.toLowerCase()) return false;
+      }
+      return true;
+    };
+    const matchesSelector = (el: El, sel: string, opts: MatchOpts = {}): boolean => {
+      const toks = tokenizeSelector(sel);
+      if (!toks.length) return false;
+      const requiresPseudo = splitCompound(toks.at(-1)!).some(p => p.startsWith("::"));
+      if (opts.pseudo && !requiresPseudo) return false;
+      if (!opts.pseudo && requiresPseudo) return false;
+      const matchAt = (node: El, idx: number, isSubject: boolean): boolean => {
+        if (!matchesCompound(node, toks[idx]!, isSubject ? opts : {})) return false;
+        if (idx === 0) return true;
+        const comb = toks[idx - 1]!;
+        if (comb === ">") return Boolean(node.parentNode && matchAt(node.parentNode, idx - 2, false));
+        if (comb === " ") {
+          for (let at = node.parentNode; at; at = at.parentNode) if (matchAt(at, idx - 2, false)) return true;
+          return false;
+        }
+        if (comb === "+") {
+          const sibs = node.parentNode?.childNodes ?? [];
+          const pos = sibs.indexOf(node);
+          return pos > 0 && matchAt(sibs[pos - 1]!, idx - 2, false);
+        }
+        return false;
+      };
+      return matchAt(el, toks.length - 1, true);
+    };
+
+    const parsed = parseCss(`${hearth}\n${styles}`).flatMap((r, order) => {
+      const raw = decl(r.body, "text-decoration");
+      if (raw === null) return [];
+      const important = /\s*!important\s*$/iu.test(raw);
+      const value = raw.replace(/\s*!important\s*$/iu, "").trim();
+      return [{ media: r.media, selector: r.selector, spec: specificity(r.selector), order, important, value }];
+    });
+
+    const textDecoration = (el: El, contrastMore: boolean): string | null => {
+      const winner = parsed
+        .filter(r => !r.media || (contrastMore && /prefers-contrast:\s*more/u.test(r.media)))
+        .filter(r => matchesSelector(el, r.selector))
+        .sort((a, b) => Number(a.important) - Number(b.important) || cmpSpec(a.spec, b.spec) || a.order - b.order)
+        .at(-1);
+      return winner?.value ?? null;
+    };
+
+    const settings = { clientId: "fictional-client", organization: "1001", serviceTypeId: "1500", planId: "92902197" };
+    const status = {
+      state: "connected" as const, organization: "1001", checked_at_ms: 0, source: "test", problem: null,
+      in_use: { organization: "1001", client_id: "", name: "Test Church" }, organization_name: "Test Church",
+      scopes: "services-and-operations" as const, revision: 1,
+    };
+    const renderSettingsTree = (dark: boolean) => parseHtml(renderToStaticMarkup(
+      React.createElement("div", { className: dark ? "oz app dark" : "oz app" },
+        React.createElement("div", { className: "shell shell-2" },
+          React.createElement("main", { className: "main" },
+            React.createElement(ConnectionPage, {
+              status, settings, onSettings: () => {}, onStatus: () => {}, prefs: DEFAULT_PREFS,
+              onAutomatic: () => {}, onSetup: () => {}, onLists: () => {}, operationsReads: true, oneClick: true,
+              phone: null, calendars: null, sharing: { on: false, onChange: () => {} },
+            }),
+            React.createElement("a", { className: "back", href: "#back" }, "Back")))),
+    ));
+
+    for (const [mode, tree] of [["light", renderSettingsTree(false)], ["dark", renderSettingsTree(true)]] as const) {
+      const nodes = all(tree);
+      const indexLinks = nodes.filter(n => matchesSelector(n, ".settings-index a"));
+      const quietButtons = nodes.filter(n => matchesSelector(n, ".btn-quiet"));
+      const backLinks = nodes.filter(n => matchesSelector(n, ".back"));
+      const listenMoreSummaries = nodes.filter(n => matchesSelector(n, ".listen-more > summary"));
+      const pickerHandSummaries = nodes.filter(n => matchesSelector(n, ".picker-hand > summary"));
+
+      expect(indexLinks.length, `${mode} .settings-index a`).toBeGreaterThan(0);
+      expect(quietButtons.length, `${mode} .btn-quiet`).toBeGreaterThan(0);
+      expect(quietButtons.every(b => matchesSelector(b, ".btn")), `${mode} quiet buttons include .btn`).toBe(true);
+      expect(backLinks.length, `${mode} .back`).toBeGreaterThan(0);
+      expect(listenMoreSummaries.length, `${mode} .listen-more > summary`).toBeGreaterThan(0);
+      expect(pickerHandSummaries.length, `${mode} .picker-hand > summary`).toBeGreaterThan(0);
+
+      for (const el of indexLinks) expect(textDecoration(el, false), `${mode} normal .settings-index a`).toBe("none");
+      for (const el of quietButtons) expect(textDecoration(el, false), `${mode} normal .btn.btn-quiet`).toBe("none");
+      for (const el of backLinks) expect(textDecoration(el, false), `${mode} normal .back`).toBe("none");
+
+      for (const [name, matched] of [
+        [".settings-index a", indexLinks],
+        [".btn.btn-quiet", quietButtons],
+        [".back", backLinks],
+        [".listen-more > summary", listenMoreSummaries],
+        [".picker-hand > summary", pickerHandSummaries],
+      ] as const) {
+        for (const el of matched) expect(textDecoration(el, true), `${mode} contrast ${name}`).toBe("underline");
+      }
+    }
   });
 });

@@ -2,6 +2,7 @@
 // no network): a brand-new Mac's first run through "What does your church use?", B1 Church's key and address, the plan
 // Ozzie picks, the time zone question, and the first result; then a relaunch that reads the service once on opening;
 // and every page a pastor on another system reaches, said in that system's words, with nothing of Planning Center's.
+import { readFileSync } from "node:fs";
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installFakeDom } from "./fake-dom.js";
@@ -11,7 +12,7 @@ import { nov22Capture } from "../../../core/src/fictional-sunday.js";
 import { withFictionalOperations } from "../../../core/src/fictional-operations.js";
 import { promise } from "../src/promises.js";
 
-const native = vi.hoisted(() => ({ calls: [] as [string, Record<string, unknown>][], connect: [] as string[], capture: "" as string, keyGone: false,
+const native = vi.hoisted(() => ({ calls: [] as [string, Record<string, unknown>][], connect: [] as string[], capture: "" as string, keyGone: false, failForget: false, forgetting: null as Promise<void> | null,
   choices: null as unknown, pcSaved: null as unknown, pcStatus: null as unknown, saved: "" as string, savedList: null as unknown, loadDelay: 0 }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (command: string, args: Record<string, unknown> = {}) => {
@@ -52,7 +53,9 @@ vi.mock("@tauri-apps/api/core", () => ({
         return { outcome: "ok", capture: given ? JSON.stringify(given) : JSON.stringify(b1Capture({ church: { id: "CHU0000cedar", time_zone: zone ?? "America/Chicago" } })) };
       }
       case "church_system_verify": return { outcome: "works", church: { id: "CHU0000cedar", name: "Cedar Hollow Fellowship" } };
-      case "church_system_forget": return null;
+      case "church_system_forget": await native.forgetting; return native.failForget ? "locked" : null;
+      case "prepare_card_reader": return "not-available";
+      case "choose_card_photos": return new Uint8Array([1, 0, 0, 0, 12, 137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]);
       case "church_system_saved": return [];
       // A check kept on this Mac (native's saved checks), when the case sets one.
       case "church_system_saved_checks": return native.savedList ?? (native.saved ? [{ path_id: "b1.CHU0000cedar.PLA0000nov22.1795014004000.json", service_id: "PLA0000nov22", completed_at: "2026-11-19T15:00:04Z" }] : []);
@@ -60,6 +63,8 @@ vi.mock("@tauri-apps/api/core", () => ({
       case "church_system_delete_checks": { const had = native.saved ? 1 : 0; native.saved = ""; return had; }
       // The coverage notice: native shows its own fixed words.
       case "notify_sunday_attention": return null;
+      // Ozzie is on screen, as when a person opens it: what an iPhone or iPad waits for before it checks (on-screen-first.ts).
+      case "phone_on_screen": return true;
       default: return new Promise(() => {});
     }
   }),
@@ -67,6 +72,8 @@ vi.mock("@tauri-apps/api/core", () => ({
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 
 const dom = installFakeDom();
+// The page is on screen, as an iPhone's or iPad's waits for before it checks (on-screen-first.ts).
+Object.assign(globalThis.document as object, { visibilityState: "visible" });
 const kept = new Map<string, string>();
 const storage = { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => { kept.set(k, String(v)); },
   removeItem: (k: string) => { kept.delete(k); }, clear: () => kept.clear(), key: (i: number) => [...kept.keys()][i] ?? null, get length() { return kept.size; } };
@@ -96,7 +103,7 @@ const misnamed = (text: string) => {
 let unmount: (() => Promise<void>) | null = null;
 // The fixtures' checks were read at 15:00 UTC on November 20: the app's clock is just after.
 // Each case is a fresh app: the page's module-level schedulers (proactive.ts, the jobs' runner) never carry over.
-beforeEach(() => { vi.resetModules(); vi.useFakeTimers({ shouldAdvanceTime: true }); vi.setSystemTime(new Date("2026-11-20T15:05:00Z")); kept.clear(); native.calls = []; native.connect = []; native.capture = ""; native.keyGone = false;
+beforeEach(() => { vi.resetModules(); vi.useFakeTimers({ shouldAdvanceTime: true }); vi.setSystemTime(new Date("2026-11-20T15:05:00Z")); kept.clear(); native.calls = []; native.connect = []; native.capture = ""; native.keyGone = false; native.failForget = false; native.forgetting = null;
   native.choices = null; native.pcSaved = null; native.pcStatus = null; native.saved = ""; native.savedList = null; native.loadDelay = 0; });
 afterEach(async () => { await unmount?.(); unmount = null; vi.useRealTimers(); });
 
@@ -120,10 +127,19 @@ async function launch() {
     for (let i = 0; i < 40 && !dom.seen().includes(text); i++) { await act(async () => { await vi.advanceTimersByTimeAsync(250); }); await settle(5); }
     if (!dom.seen().includes(text)) throw new Error(`never saw "${text}" in: ${dom.seen().slice(0, 900)}`);
   };
-  const go = async (label: string) => {
-    const a = all(dom.root as unknown as { childNodes: unknown[] }).find(n => (n as { tagName?: string }).tagName === "A" && (n as { textContent: string }).textContent.startsWith(label));
+  const link = (label: string) => all(dom.root as unknown as { childNodes: unknown[] }).find(n => (n as { tagName?: string }).tagName === "A" && (n as { textContent: string }).textContent.startsWith(label));
+  const follow = async (a: unknown) => {
     await act(async () => { propsOf(a)?.onClick?.({ preventDefault() {} }); await tick(); });
     await settle();
+  };
+  /** The sidebar's link; on a phone its tab, or More's tab and then More's row (owner decision 2026-12-09). */
+  const go = async (label: string) => {
+    if (!link(label)) {
+      const more = all(dom.root as unknown as { childNodes: unknown[] }).find(n => (n as { tagName?: string }).tagName === "A" && (n as { getAttribute?: (a: string) => string | null }).getAttribute?.("class") === "phone-tab"
+        && (n as { textContent: string }).textContent.startsWith("More"));
+      if (more) await follow(more);
+    }
+    await follow(link(label));
   };
   return { press, type, waitFor, go, settle };
 }
@@ -405,6 +421,8 @@ describe("each system's fictional example church", () => {
     expect(t).toContain("Example church, not real.");
     expect(misnamed(t)).toEqual([]);
     expect(native.calls.map(([c]) => c)).not.toContain("church_system_check");
+    await app.go("Visitor cards");
+    expect(dom.seen()).toContain("You switch to another church system in Settings. Ozzie asks first.");
   }, 60_000);
 });
 
@@ -417,6 +435,101 @@ describe("a Mac set up on B1 Church, opened again", () => {
       : { system, church_id: "juniperstreet", church_name: "Juniper Street Church", address: "juniperstreet", service_id: "88120031", service_day: "2026-11-22",
         service_name: null, zone: null, result_seen: true },
   }));
+
+  const withCard = async (phone = false, deferLoad?: (load: () => void) => void) => {
+    Object.assign(document, { hasFocus: () => true });
+    vi.stubGlobal("Image", class {
+      naturalWidth = 1; naturalHeight = 1;
+      onload?: () => void;
+      set src(_url: string) { (deferLoad ?? queueMicrotask)(() => this.onload?.()); }
+      removeAttribute() {}
+    });
+    if (phone) (await import("../src/phone.js")).markPhone({ classList: { add: () => {} } }, { userAgent: "Android 16 Mobile", maxTouchPoints: 5 });
+    const app = await launch();
+    await app.go("Visitor cards");
+    expect(dom.seen()).toContain("Ozzie switches to another church or church system, or you disconnect the one you use. Ozzie asks first.");
+    await app.press(phone ? "Take or choose card photos" : "Choose card photos");
+    if (!deferLoad) await app.type("card-1-name", "Jordan Fictional");
+    await app.go("Settings");
+    return app;
+  };
+  afterEach(() => vi.unstubAllGlobals());
+
+  const seedCards = (system: "b1" | "breeze" | "genesis" | "also") => {
+    seed(system === "breeze" ? "breeze" : "b1");
+    if (system === "genesis" || system === "also") {
+      const main = system === "genesis" ? { main: "genesis", connection: null } : JSON.parse(kept.get("ozzie.church-system.v1")!);
+      kept.set("ozzie.church-system.v1", JSON.stringify({ ...main,
+        genesis: { system: "genesis", church_id: "CHU0000cedar", church_name: "Cedar Hollow Fellowship", zone: "America/Denver", result_seen: true } }));
+    }
+  };
+
+  it.each(["photo", "disconnect"])("ends pending cards when secondary Genesis is removed, %s finishes first", async first => {
+    seedCards("also");
+    let load!: () => void;
+    let forget!: () => void;
+    native.forgetting = new Promise(resolve => { forget = resolve; });
+    const app = await withCard(false, ready => { load = ready; });
+    expect(load).toBeTypeOf("function");
+    await app.press("Stop reading Genesis and forget its key");
+    expect(native.calls.map(([command]) => command)).toContain("church_system_forget");
+    const { act } = await import("react");
+    if (first === "photo") {
+      await act(async () => load());
+      expect(byId("card-1-name")).toBeDefined();
+    }
+    await act(async () => forget());
+    await app.waitFor("Also read Genesis: groups, events and forms");
+    if (first === "disconnect") await act(async () => load());
+    await app.go("Visitor cards");
+    expect(Boolean(byId("card-1-name"))).toBe(false);
+  }, 60_000);
+
+  it.each(["b1", "breeze", "genesis", "also"] as const)("keeps an edited visitor card until %s disconnect is confirmed and succeeds", async system => {
+    seedCards(system);
+    if (system === "genesis") native.capture = JSON.stringify(fictionalGenesis());
+    if (system === "breeze") native.capture = JSON.stringify(breezeCapture());
+    const app = await withCard(system === "breeze");
+    if (system === "b1" || system === "breeze") await app.press(system === "b1" ? "Disconnect B1 Church" : "Disconnect Breeze");
+    const label = system === "genesis" ? "Disconnect Genesis and forget its key" : system === "also" ? "Stop reading Genesis and forget its key" : "Disconnect and forget the key";
+    const forgets = () => native.calls.filter(([command]) => command === "church_system_forget");
+    await app.press(label);
+    expect(forgets()).toHaveLength(0);
+    expect(dom.seen()).toContain("You have 1 visitor card open. Disconnecting discards it.");
+    await app.press("Keep the cards and stay connected");
+    expect(forgets()).toHaveLength(0);
+    native.failForget = true;
+    await app.press(label);
+    await app.press("Disconnect and discard the card");
+    expect(forgets()).toHaveLength(1);
+    expect(propsOf(byId("card-1-name"))).toMatchObject({ value: "Jordan Fictional" });
+    native.failForget = false;
+    await app.press(label);
+    await app.press("Disconnect and discard the card");
+    expect(forgets()).toHaveLength(2);
+    expect(byId("card-1-name")).toBeUndefined();
+  }, 60_000);
+
+  it("discards an edited visitor card only after a confirmed new key works, even for the same church", async () => {
+    seed("b1");
+    const app = await withCard();
+    await app.press("Connect again with a new key");
+    await app.type("fr-system-address", "cedarhollow.b1.church");
+    await app.press("Paste my key");
+    expect(native.calls.map(([command]) => command)).not.toContain("church_system_connect");
+    expect(dom.seen()).toContain("You have 1 visitor card open. If the new key works, Ozzie discards it, even if it's for the same church.");
+    await app.press("Keep the cards and stay connected");
+    expect(native.calls.map(([command]) => command)).not.toContain("church_system_connect");
+    native.connect = ["not-found"];
+    await app.press("Type or paste it in a window");
+    await app.press("Yes, discard it");
+    expect(dom.seen()).toContain("B1 Church doesn't know a church at cedarhollow.b1.church.");
+    expect(propsOf(byId("card-1-name"))).toMatchObject({ value: "Jordan Fictional" });
+    await app.press("Paste my key");
+    await app.press("Yes, discard it");
+    expect(native.calls.filter(([command]) => command === "church_system_connect")).toHaveLength(2);
+    expect(byId("card-1-name")).toBeUndefined();
+  }, 60_000);
 
   it("updating from 0.13 (no resultSeen kept): a connected B1 Mac keeps that a result was seen, and after its church goes, no three first screens (issue 64, L12)", async () => {
     // 0.13's own shape, from a Mac whose AI screen was never offered (so nothing is read into the old aiOffered).
@@ -1242,4 +1355,109 @@ describe("the kids rule on B1 Church and Breeze, through the whole app (0.10.0)"
     expect(misnamed(dom.seen())).toEqual([]);
     expect(native.calls.filter(([c]) => c === "church_system_check")).toHaveLength(1);
   }, 60_000);
+});
+
+// Ozzie on a phone (issue 76): the app's own wiring says on Today and in Settings how a phone really checks, which pauses
+// Ozzie soon after it is left (review 3, L4: these fail if App.tsx stops telling its checks it is on a phone).
+describe("on a phone", () => {
+  const PIXEL = { userAgent: "Mozilla/5.0 (Linux; Android 16; Pixel 10) AppleWebKit/537.36 Chrome/140.0 Mobile Safari/537.36", maxTouchPoints: 5 };
+  // An iPhone. Its notices came with its checks while Ozzie is closed (slice 5 of docs/planning/mobile-checks-while-closed.md,
+  // as Android's in slice 4), so its Keeping watch and Settings also say notices and quiet hours.
+  const IPHONE = { userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148", maxTouchPoints: 5 };
+  /** Marks this app's page a phone's, as main.tsx does before the first render (the module App will import). */
+  const asPhone = async (nav: { userAgent: string; maxTouchPoints: number } = IPHONE) => {
+    const { markPhone } = await import("../src/phone.js");
+    markPhone({ classList: { add: () => {} } }, nav);
+  };
+  // What only a Mac does: a phone that shows notices (an iPhone or Android phone) says nothing of these.
+  const MAC_WORDS = /window|quit|this Mac|while Ozzie is open|while it is running|at least every|at most/u;
+  /** Keeping watch as shown, from its heading to the Ask panel beside it. */
+  const keepingWatch = (heading = "What Ozzie does on its own") => { const t = dom.seen(); const from = t.indexOf(heading); return from < 0 ? "" : t.slice(from, t.indexOf("Ask Ozzie", from)); };
+
+  it("B1 Church: Today, Settings and Keeping watch say a check runs when Ozzie is opened or brought back, about every hour, with its notices and quiet hours (slice 5), and nothing a phone doesn't do", async () => {
+    native.capture = JSON.stringify(b1Capture());
+    kept.set("ozzie.church-system.v1", JSON.stringify({ main: "b1", genesis: null, connection: { system: "b1", church_id: "CHU0000cedar", church_name: "Cedar Hollow Fellowship",
+      address: "cedarhollow", service_id: "PLA0000nov22", service_day: "2026-11-22", service_name: "Sunday Gathering", zone: "America/Chicago", result_seen: true } }));
+    await asPhone();
+    const app = await launch();
+    // Today's line is the phone's: no check on every opening (runOnLaunch && !onPhone()), the phone's words (phone: onPhone()).
+    await app.waitFor("Checks B1 Church when you open Ozzie and while it is on your screen, about every hour.");
+    expect(dom.seen()).not.toContain("Checks B1 Church at least every hour while Ozzie is open");
+    expect(dom.seen()).not.toContain("Checks B1 Church when Ozzie opens");
+    await app.go("Settings");
+    expect(dom.seen()).toContain(": when you open Ozzie and while it is on your screen, about every hour. Checks wait while you are away from Ozzie. Quiet hours 9:00 PM to 7:00 AM. Notices wait until they end.");
+    expect(dom.seen()).not.toContain("Nothing runs after you quit Ozzie.");
+    // Never a check while closed for a church on B1 Church: only Planning Center's are (closed_check.rs).
+    expect(dom.seen()).not.toContain("while it is closed");
+    // No section about closing a window, which a phone doesn't have (its login item answers unavailable).
+    expect(dom.seen()).not.toContain("When the window is closed");
+    expect(/Ozzie keeps an eye on [^:]*: when you open Ozzie and while it is on your screen, .*?Change these in Keeping watch/u.exec(dom.seen())?.[0]).not.toMatch(MAC_WORDS);
+    // Keeping watch itself, as the app shows it with its list (final review, F).
+    await app.go("Keeping watch");
+    await app.waitFor("Runs when you open Ozzie or come back to it, and while it is on your screen.");
+    const watch = keepingWatch();
+    expect(watch).toContain("Ozzie checks B1 Church for you and tells you privately when something needs you.");
+    expect(watch).toContain("Ozzie only reads.");
+    expect(watch).toContain("How oftenWhen you open Ozzie or come back to it, and while it is on your screen, about every hour. Checks wait while you are away from Ozzie.");
+    // "this iPhone" wherever the phone's words say this phone (owner decision 2026-12-09, item 2).
+    expect(watch).toContain("Telling youWhen something gets worse, a private notice on this iPhone:");
+    for (const row of ["Schedule and quiet hoursCheck your services about every", "Quiet hours start", "Let urgent changes through during quiet hours"]) expect(watch).toContain(row);
+    expect(watch).toContain("couldn't be read on this iPhone right now.");
+    expect(watch).not.toMatch(MAC_WORDS);
+    // None of an iPhone's words for checks while Ozzie is closed (Planning Center's only), and never "this phone".
+    expect(watch).not.toMatch(/Ozzie keeps checking|while it is closed|iPhone decides|app switcher|Low Power Mode|Background App Refresh/u);
+    expect(watch).not.toMatch(/\b([Tt]his|[Yy]our|[Tt]he) phone\b/u);
+
+  }, 60_000);
+
+  it("B1 Church on Android: the same, with its notices and quiet hours (slice 4), and still nothing only a Mac does", async () => {
+    native.capture = JSON.stringify(b1Capture());
+    kept.set("ozzie.church-system.v1", JSON.stringify({ main: "b1", genesis: null, connection: { system: "b1", church_id: "CHU0000cedar", church_name: "Cedar Hollow Fellowship",
+      address: "cedarhollow", service_id: "PLA0000nov22", service_day: "2026-11-22", service_name: "Sunday Gathering", zone: "America/Chicago", result_seen: true } }));
+    await asPhone(PIXEL);
+    const app = await launch();
+    await app.waitFor("Checks B1 Church when you open Ozzie and while it is on your screen, about every hour.");
+    await app.go("Settings");
+    expect(dom.seen()).toContain(": when you open Ozzie and while it is on your screen, about every hour. Checks wait while you are away from Ozzie. Quiet hours 9:00 PM to 7:00 AM. Notices wait until they end.");
+    // Never a check while closed for a church on B1 Church: only Planning Center's are (closed_check.rs).
+    expect(dom.seen()).not.toContain("while it is closed");
+    await app.go("Keeping watch");
+    await app.waitFor("Runs when you open Ozzie or come back to it, and while it is on your screen.");
+    const watch = keepingWatch();
+    expect(watch).toContain("Ozzie checks B1 Church for you and tells you privately when something needs you.");
+    expect(watch).toContain("Telling youWhen something gets worse, a private notice on this phone:");
+    for (const row of ["Schedule and quiet hours", "Quiet hours start", "Let urgent changes through during quiet hours"]) expect(watch).toContain(row);
+    expect(watch).not.toMatch(MAC_WORDS);
+    expect(watch).not.toContain("while it is closed");
+  }, 60_000);
+
+  it("Genesis: Today and Settings both say it reads when Ozzie opens, as it does, and on the interval while on screen (review 3, L2)", async () => {
+    native.capture = JSON.stringify(fictionalGenesis());
+    kept.set("ozzie.church-system.v1", JSON.stringify({ main: "genesis", connection: null,
+      genesis: { system: "genesis", church_id: "CHU0000cedar", church_name: "Cedar Hollow Fellowship", zone: "America/Denver", result_seen: true } }));
+    await asPhone();
+    const app = await launch();
+    await app.waitFor("From Genesis: 3 events in the next four weeks, 2 forms, 3 groups.");
+    await app.waitFor("Checks Genesis when Ozzie opens, and every hour while it is on your screen.");
+    // It did read on opening, as both lines say.
+    expect(native.calls.filter(([c]) => c === "church_system_check")).toHaveLength(1);
+    await app.go("Settings");
+    expect(dom.seen()).toContain("Ozzie reads Genesis on its own: when Ozzie opens, and every hour while it is on your screen. Quiet hours 9:00 PM to 7:00 AM. Notices wait until they end.Keep services covered");
+    expect(dom.seen()).not.toContain("Checks wait while you are away from Ozzie.");
+    // Settings' Keeping watch card (its other sections, such as when the window is closed, are the Mac's for now: mobile-basics.md).
+    expect(/Ozzie reads Genesis on its own: .*?Change these in Keeping watch/u.exec(dom.seen())?.[0]).not.toMatch(MAC_WORDS);
+    await app.go("Keeping watch");
+    await app.waitFor("Ozzie reads Genesis when it opens and every hour while it is on your screen, and says on Today when a form has been filled in again.");
+    expect(keepingWatch("What Ozzie keeps an eye on")).not.toMatch(MAC_WORDS);
+    expect(keepingWatch("What Ozzie keeps an eye on")).toContain("Keep services covered and the morning briefing work with Planning Center, B1 Church and Breeze.");
+
+  }, 60_000);
+
+  it("never reads again only because the window has been on screen a while: both stale reads are told it is a phone", () => {
+    // The stale re-read's inputs (stale-refresh.ts `phone`) can't be reached through this fake page without a live Planning
+    // Center check, so they are pinned by text, with Today's two lines above checked through the app itself.
+    const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
+    expect(app).toMatch(/const refreshInput = \{[^}]*\bphone: onPhone\(\) \};/u);
+    expect(app).toMatch(/const maySystemRefresh = shouldRefreshStale\(\{[^}]*\bphone: onPhone\(\), nowMs/u);
+  });
 });

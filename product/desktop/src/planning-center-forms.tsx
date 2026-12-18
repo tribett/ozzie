@@ -1,20 +1,30 @@
 // The Planning Center sign-in and "which Sunday" fields, shared by Settings and guided setup so both
 // use the same connection calls and say connected only after Planning Center confirmed the organization; and the copy
 // button beside every refusal that says an administrator can give access.
-import { useContext, useEffect, useId, useState } from "react";
+import { useContext, useEffect, useId, useRef, useState } from "react";
 import { jobsAtStake, JobsAtStakeContext } from "./jobs-at-stake.js";
 import {
   againFor, attemptCopy, churchShort, connectOneClick, connection, connectionProblem, connectionStatusProblem, declinedCopy, leftBehindActions, leftBehindCopy,
   missingCopy, parseDeclined, parseInUse, parseLastAttempt, parseSwitchQuestion, parseUnretired, signInInstead, switchCopy, switchProblem,
-  switchSettings, disconnectNote, type ConnectionStatus, type MoreProducts, type RulesAtStake, type SignInPurpose,
+  switchSettings, disconnectNote, MAC_RETURN_ADDRESS, type ConnectionStatus, type MoreProducts, type RulesAtStake, type SignInPurpose,
   type SwitchDecision, type SwitchQuestion, type Unretired,
 } from "./connection.js";
 import { ADMIN_COPIED, ADMIN_COPY, adminMessage, loadRules, type Settings } from "./sunday-source.js";
 import { loadRulesByChurch, rulesAtStake } from "./church-in-use.js";
 import { Icon } from "./icons.js";
+import { onPhone } from "./phone.js";
+import { onDevice, onThisDevice, thisDevice } from "./phone-words.js";
 
 const numeric = (v: string) => /^[1-9]\d{0,31}$/.test(v);
 const at = (ms: number) => new Date(ms).toLocaleString("en-US", { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+/** The one-click form's line (Ozzie's own registration built in). */
+export const SIGN_IN_FIND = "Sign in to Planning Center in your browser and choose Allow. Ozzie finds your church itself; there's nothing to copy or paste.";
+/**
+ * The same, and a sign-in waiting, on a phone (the sign-in sheet, 2026-12-10): Planning Center's page opens in a sheet
+ * over Ozzie, or in the phone's browser where there is no sheet, so it is named for what it is.
+ */
+export const SIGN_IN_FIND_PHONE = "Sign in on Planning Center's sign-in page and choose Allow. Ozzie finds your church itself; there's nothing to copy or paste.";
+export const WAITING_PHONE = "Finish signing in on Planning Center's sign-in page. This attempt lasts five minutes.";
 const stateCopy: Record<Exclude<ConnectionStatus["state"], "connected">, string> = {
   disconnected: "Planning Center is disconnected.", waiting: "Finish signing in in your browser. This attempt lasts five minutes.",
   // Which church, as first run says it (spec §6: never "organization" outside the fold for a copy you built yourself).
@@ -57,6 +67,8 @@ export function planFromAddress(text: string): { serviceTypeId?: string; planId?
 export function useConnectionControl(settings: Settings, onStatus: (s: ConnectionStatus) => void, status: ConnectionStatus | null, oneClick?: boolean) {
   const [registered, setRegistered] = useState(Boolean(settings.clientId));
   const [working, setWorking] = useState(false);
+  const [opening, setOpening] = useState(false);
+  const openingAttempt = useRef(0);
   const [problem, setProblem] = useState<{ text: string; from: "sign-in" | "operations" | "more" } | null>(null);
   const [builtIn, setBuiltIn] = useState(oneClick ?? false);
   useEffect(() => {
@@ -78,13 +90,44 @@ export function useConnectionControl(settings: Settings, onStatus: (s: Connectio
     ? connection.connect(settings.clientId, settings.organization, registered, operations, more, purpose)
     : connection.connectApp(operations, more, purpose);
   const checkSaved = () => connection.refresh(ownIds ? settings.clientId : "", settings.organization, ownIds ? registered : true);
+  const invalidateOpening = () => { ++openingAttempt.current; setOpening(false); };
   const run = async (operation: () => Promise<ConnectionStatus | void>, from: "sign-in" | "operations" | "more" = "sign-in") => {
     setWorking(true); setProblem(null);
     try { const result = await operation(); if (result) onStatus(result); }
     catch (error) { setProblem({ text: connectionProblem(error), from }); }
     finally { setWorking(false); }
   };
-  return { registered, setRegistered, working, problem, pending, asking, ready, builtIn, ownIds, canSignIn, canCheck, signIn, checkSaved, run };
+  /** Starts an opening request; a later `cancelOpening` or `invalidateOpening` makes its late answer or error a no-op. */
+  const openSignIn = async (
+    operation: (current: () => boolean) => Promise<ConnectionStatus | void>,
+    onError?: (error: unknown) => void,
+  ) => {
+    const mine = ++openingAttempt.current;
+    const current = () => openingAttempt.current === mine;
+    setOpening(true); setProblem(null);
+    try {
+      const result = await operation(current);
+      if (current() && result) onStatus(result);
+    } catch (error) {
+      if (!current()) return;
+      if (onError) onError(error);
+      else setProblem({ text: connectionProblem(error), from: "sign-in" });
+    } finally {
+      if (current()) setOpening(false);
+    }
+  };
+  /** Cancels an in-flight opening request (or active Waiting sign-in) without waiting for the native open call. */
+  const cancelOpening = async () => {
+    invalidateOpening();
+    setWorking(true);
+    try { await connection.cancel(); const now = await connection.status(); if (now) onStatus(now); }
+    catch { /* the next status poll says where it stands */ }
+    finally { setWorking(false); }
+  };
+  return {
+    registered, setRegistered, working, opening, problem, pending, asking, ready, builtIn, ownIds, canSignIn, canCheck,
+    signIn, checkSaved, run, openSignIn, cancelOpening, invalidateOpening,
+  };
 }
 export type ConnectionControl = ReturnType<typeof useConnectionControl>;
 
@@ -95,9 +138,25 @@ function OwnRegistration({ settings, onSettings, control, connected, checkingKep
   checkingKept?: boolean;
 }) {
   const id = useId();
-  const { registered, setRegistered, pending, asking, ready, builtIn, run } = control;
+  // The address this build's sign-in returns to, from native code. The Mac shows its own until native answers, as
+  // before. A phone shows none until native answers, never the Mac's, and offers to ask again if it couldn't
+  // (issue 76, review 2026-12-02).
+  const phone = onPhone();
+  const [returnAddress, setReturnAddress] = useState<string | null>(phone ? null : MAC_RETURN_ADDRESS);
+  const [addressFailed, setAddressFailed] = useState(false);
+  const [addressAsked, setAddressAsked] = useState(0);
+  useEffect(() => {
+    let live = true;
+    void connection.nativeReturnAddress().then(address => {
+      if (!live) return;
+      if (address) setReturnAddress(address);
+      else if (phone) setAddressFailed(true);
+    });
+    return () => { live = false; };
+  }, [phone, addressAsked]);
+  const { registered, setRegistered, opening, pending, asking, ready, builtIn, openSignIn } = control;
   const working = control.working || checkingKept;
-  const locked = working || pending || asking;
+  const locked = working || opening || pending || asking;
   const set = (k: keyof Settings) => (e: React.ChangeEvent<HTMLInputElement>) => onSettings({ ...settings, [k]: e.target.value.trim() });
   return <>
     <div className="field-two">
@@ -110,11 +169,16 @@ function OwnRegistration({ settings, onSettings, control, connected, checkingKep
         <input id={`${id}-org`} value={settings.organization} onChange={set("organization")} inputMode="numeric" autoComplete="off" spellCheck={false} disabled={locked} />
       </div>
     </div>
-    <p className="small">Return address registered in Planning Center: <code>http://127.0.0.1:42819/oauth/callback</code></p>
-    <label className="confirmation"><input type="checkbox" checked={registered} onChange={e => setRegistered(e.target.checked)} disabled={locked} /><span>This Public registration uses that exact return address.</span></label>
+    {returnAddress !== null
+      ? <p className="small">Return address registered in Planning Center: <code>{returnAddress}</code></p>
+      : addressFailed
+        ? <p className="small">Ozzie couldn't find the return address {thisDevice()} uses.{" "}
+          <button type="button" className="btn btn-quiet" onClick={() => { setAddressFailed(false); setAddressAsked(n => n + 1); }}>Try again</button></p>
+        : <p className="small">Finding the return address {thisDevice()} uses…</p>}
+    <label className="confirmation"><input type="checkbox" checked={registered} onChange={e => setRegistered(e.target.checked)} disabled={locked || returnAddress === null} /><span>This Public registration uses that exact return address.</span></label>
     <div className="row form-actions">
-      <button className={`btn ${connected || builtIn ? "btn-secondary" : "btn-primary"}`} disabled={!ready || locked}
-        onClick={() => { void run(() => connection.connectAgain(settings.clientId, settings.organization, registered)); }}>{builtIn ? "Connect with these IDs" : "Connect Planning Center"}</button>
+      <button className={`btn ${connected || builtIn ? "btn-secondary" : "btn-primary"}`} disabled={!ready || locked || returnAddress === null}
+        onClick={() => { void openSignIn(() => connection.connectAgain(settings.clientId, settings.organization, registered)); }}>{builtIn ? "Connect with these IDs" : "Connect Planning Center"}</button>
     </div>
     {/* Says why Connect is off, rather than leaving a grey button to guess at. */}
     {!ready && !connected && !pending && <p className="input-help">To connect, enter both IDs and tick the box confirming the return address.</p>}
@@ -142,7 +206,7 @@ export function ConnectForm({ status, kept = null, checkingKept = false, setting
   checkingKept?: boolean;
   /** Visitor cards open (a count only): "Switch Ozzie to this church?" and Disconnect say first that they discard them. */
   cards?: number;
-  /** Disconnect was chosen with cards open: App ends them (cards-page.tsx `KeptCards`). */
+  /** After a successful disconnect App ends even a pending review (cards-page.tsx `KeptCards`). */
   onDiscardCards?: (() => void) | undefined;
   /** Tests only: the Church rules at stake in a switch, instead of reading this Mac's. */
   stake?: RulesAtStake;
@@ -152,8 +216,9 @@ export function ConnectForm({ status, kept = null, checkingKept = false, setting
    */
   onDisconnectTried?: (() => void) | undefined;
 }) {
-  const { pending, asking, builtIn, ownIds, canCheck, registered, run } = control;
+  const { pending, opening, asking, builtIn, ownIds, canCheck, registered, run, openSignIn, invalidateOpening } = control;
   const working = control.working || checkingKept;
+  const busy = working || opening;
   const problem = control.problem?.from === "sign-in" ? control.problem.text : "";
   const connected = status?.state === "connected";
   // Ozzie still uses the church: connected, or kept through a sign-in for it (`kept`).
@@ -175,7 +240,8 @@ export function ConnectForm({ status, kept = null, checkingKept = false, setting
     : problem || (status?.state === "failed" && status.problem ? connectionStatusProblem(status) : "");
   const state = attemptLine && attempt?.state !== "failed" ? attemptLine
     : !status || status.state === "disconnected" ? firstRun ? "Not connected yet." : stateCopy.disconnected
-    : status.state === "connected" ? "" : stateCopy[status.state];
+    : status.state === "connected" ? "" : status.state === "waiting" ? onDevice(stateCopy.waiting, WAITING_PHONE)
+    : onThisDevice(stateCopy[status.state]);
   // The answer names the question it answers and comes back with the church Ozzie now uses, which Settings then show.
   // If it changed nothing, the page says why in words about that church, and reads native state again (review S, L5).
   // Native code records the church in use before it signs anything out, so a quit mid-answer needs nothing kept here.
@@ -213,29 +279,29 @@ export function ConnectForm({ status, kept = null, checkingKept = false, setting
   const missingLine = missing && inUse && missing !== inUse.organization ? missingCopy(missing, inUse) : "";
   const leftTo = (organization: string) => Boolean(unretired?.left.some(l => l.organization === organization));
   return <div className="form connect-form">
-    {question && atStake && <SwitchQuestionPanel question={question} stake={atStake} working={working} onAnswer={answer} cards={cards} />}
+    {question && atStake && <SwitchQuestionPanel question={question} stake={atStake} working={busy} onAnswer={answer} cards={cards} />}
     {answerProblem && question && <p role="alert" className="problem">{answerProblem}</p>}
     {answered && !question && <p className="panel-ok" role="status"><Icon name="check" small /><span>{answeredCopy(answered, leftTo(answered.question.to))}</span></p>}
     {declinedLine && <p className="panel-info" role="status">{declinedLine}</p>}
     {missingLine && <p className="panel-info" role="status">{missingLine}</p>}
-    {unretired && <StillSignedIn unretired={unretired} working={working} asking={asking}
+    {unretired && <StillSignedIn unretired={unretired} working={busy} asking={asking}
       onRetry={() => { void run(() => connection.retrySignOut()); }} onRemove={() => { void run(() => connection.removeRefused()); }} />}
     {builtIn
       ? <>
-        <p className="find-body">Sign in to Planning Center in your browser and choose Allow. Ozzie finds your church itself; there's nothing to copy or paste.</p>
+        <p className="find-body">{onDevice(SIGN_IN_FIND, SIGN_IN_FIND_PHONE)}</p>
         <div className="row form-actions">
-          <button className={`btn ${confirmed || asking ? "btn-secondary" : "btn-primary"}`} disabled={working || pending || asking}
-            onClick={() => { void run(() => connectOneClick(againFor(confirmed ?? status, settings))); }}>{confirmed ? "Connect again" : "Connect Planning Center"}</button>
-          {saved && <button className="btn btn-secondary" disabled={!canCheck || working} onClick={() => { void run(control.checkSaved); }}>{CHECK_CONNECTION}</button>}
+          <button className={`btn ${confirmed || asking ? "btn-secondary" : "btn-primary"}`} disabled={busy || pending || asking}
+            onClick={() => { void openSignIn(() => connectOneClick(againFor(confirmed ?? status, settings))); }}>{confirmed ? "Connect again" : "Connect Planning Center"}</button>
+          {saved && <button className="btn btn-secondary" disabled={!canCheck || busy} onClick={() => { void run(control.checkSaved); }}>{CHECK_CONNECTION}</button>}
           {/* While the question is open a check of the church still in use may run; it isn't a sign-in to cancel. */}
-          {pending && !asking && <button className="btn btn-quiet" onClick={() => { void run(() => connection.cancel()); }}>Cancel sign-in</button>}
+          {pending && !asking && <button className="btn btn-quiet" onClick={() => { invalidateOpening(); void run(() => connection.cancel()); }}>Cancel sign-in</button>}
         </div>
       </>
       : <>
         <OwnRegistration settings={settings} onSettings={onSettings} control={control} connected={connected} checkingKept={checkingKept} />
         {(saved || pending) && <div className="row form-actions">
-          {saved && <button className="btn btn-secondary" disabled={!canCheck || working} onClick={() => { void run(control.checkSaved); }}>{CHECK_CONNECTION}</button>}
-          {pending && !asking && <button className="btn btn-quiet" onClick={() => { void run(() => connection.cancel()); }}>Cancel sign-in</button>}
+          {saved && <button className="btn btn-secondary" disabled={!canCheck || busy} onClick={() => { void run(control.checkSaved); }}>{CHECK_CONNECTION}</button>}
+          {pending && !asking && <button className="btn btn-quiet" onClick={() => { invalidateOpening(); void run(() => connection.cancel()); }}>Cancel sign-in</button>}
         </div>}
       </>}
     {/* While a sign-in is under way its own line says what is happening; once it ended, how, beside the church still in use,
@@ -244,7 +310,7 @@ export function ConnectForm({ status, kept = null, checkingKept = false, setting
     {(!connected || attemptLine) && <p aria-live="polite">{confirmed && !pending ? attempt?.state !== "failed" ? attemptLine : "" : state}</p>}
     {shownProblem && <p role="alert" className="problem">{shownProblem}</p>}
     {disconnectNote(status) && <p className="small">{disconnectNote(status)}</p>}
-    {saved && !asking && <DisconnectButton cards={cards} working={working} onDiscardCards={onDiscardCards} onDisconnect={async () => {
+    {saved && !asking && <DisconnectButton cards={cards} working={busy} onDiscardCards={onDiscardCards} onDisconnect={async () => {
       // What the disconnect came back with, or null when it failed (its problem is shown, like not-revoked).
       const after: { status: ConnectionStatus | null } = { status: null };
       try { await run(async () => { after.status = await connection.disconnect(); return after.status; }); }
@@ -267,6 +333,8 @@ export const CHECK_CONNECTION = "Check the connection";
 export const DISCONNECT = "Disconnect Planning Center";
 export const DISCONNECT_CARDS_ASK = (n: number) =>
   `You have ${n === 1 ? "1 visitor card" : `${n} visitor cards`} open. Disconnecting discards ${n === 1 ? "it" : "them"}.`;
+const REPLACE_CARDS_ASK = (n: number) =>
+  `You have ${n === 1 ? "1 visitor card" : `${n} visitor cards`} open. If the new key works, Ozzie discards ${n === 1 ? "it" : "them"}, even if it's for the same church.`;
 export const DISCONNECT_KEEP = "Keep the cards and stay connected";
 export const DISCONNECT_DISCARD = (n: number) => `Disconnect and discard ${n === 1 ? "the card" : "the cards"}`;
 export const DISCONNECT_FAILED = "Planning Center is still connected, so your visitor cards are still open.";
@@ -282,25 +350,48 @@ export function DisconnectButton({ cards, working, onDisconnect, onDiscardCards 
   onDisconnect: () => Promise<ConnectionStatus | null>;
   onDiscardCards?: (() => void) | undefined;
 }) {
+  return <DisconnectWithCards cards={cards} working={working} label={DISCONNECT} className="btn btn-forget btn-sm"
+    onDisconnect={async () => {
+      const after = await onDisconnect();
+      if (after?.state !== "disconnected") return false;
+      onDiscardCards?.();
+      return true;
+    }} />;
+}
+
+/** Ask before any system forgets its key. Only a successful disconnect ends the review. */
+export function DisconnectWithCards({ cards, working, label, className, onDisconnect }: {
+  cards: number; working: boolean; label: string; className: string;
+  /** Planning Center reports failure here. The other systems show their own key errors. */
+  onDisconnect: () => void | Promise<boolean>;
+}) {
   const id = useId();
   const [asked, setAsked] = useState(false);
   const [kept, setKept] = useState(false);
   const disconnectAndDiscard = async () => {
     setAsked(false); setKept(false);
-    const after = await onDisconnect();
-    if (after?.state === "disconnected") onDiscardCards?.(); else setKept(true);
+    if (await onDisconnect() === false) setKept(true);
   };
-  if (cards <= 0) return <div><button className="btn btn-forget btn-sm" disabled={working} onClick={() => { void onDisconnect(); }}>{DISCONNECT}</button></div>;
+  if (cards <= 0) {
+    const button = <button className={className} disabled={working} onClick={() => { void onDisconnect(); }}>{label}</button>;
+    return label === DISCONNECT ? <div>{button}</div> : button;
+  }
   return <div className="stack-tight">
-    <div><button className="btn btn-forget btn-sm" disabled={working} aria-expanded={asked} aria-controls={id} onClick={() => { setKept(false); setAsked(!asked); }}>{DISCONNECT}</button></div>
+    <div><button className={className} disabled={working} aria-expanded={asked} aria-controls={id} onClick={() => { setKept(false); setAsked(!asked); }}>{label}</button></div>
     {kept && <p className="small" role="status">{DISCONNECT_FAILED}</p>}
-    {asked && <div id={id} className="decide" role="group" aria-labelledby={`${id}-q`}>
-      <p id={`${id}-q`} className="find-body">{DISCONNECT_CARDS_ASK(cards)}</p>
-      <div className="find-next">
-        <button className="btn btn-secondary btn-sm" onClick={() => setAsked(false)}>{DISCONNECT_KEEP}</button>
-        <button className="btn btn-quiet btn-sm" disabled={working} onClick={() => { void disconnectAndDiscard(); }}>{DISCONNECT_DISCARD(cards)}</button>
-      </div>
-    </div>}
+    {asked && <DiscardCardsQuestion id={id} cards={cards} working={working} onKeep={() => setAsked(false)} onDiscard={disconnectAndDiscard} />}
+  </div>;
+}
+
+export function DiscardCardsQuestion({ id, cards, working, replacing = false, onKeep, onDiscard }: {
+  id: string; cards: number; working: boolean; replacing?: boolean; onKeep: () => void; onDiscard: () => void;
+}) {
+  return <div id={id} className="decide" role="group" aria-labelledby={`${id}-q`}>
+    <p id={`${id}-q`} className="find-body">{replacing ? REPLACE_CARDS_ASK(cards) : DISCONNECT_CARDS_ASK(cards)}</p>
+    <div className="find-next">
+      <button className="btn btn-secondary btn-sm" onClick={onKeep}>{DISCONNECT_KEEP}</button>
+      <button className="btn btn-quiet btn-sm" disabled={working} onClick={onDiscard}>{replacing ? `Yes, discard ${cards === 1 ? "it" : "them"}` : DISCONNECT_DISCARD(cards)}</button>
+    </div>
   </div>;
 }
 
@@ -309,7 +400,7 @@ export function answeredCopy(answered: { decision: SwitchDecision; question: Swi
   const { to, to_name, from, from_name } = answered.question;
   const toShort = churchShort(to, to_name, from_name), fromShort = churchShort(from, from_name, to_name);
   if (answered.decision === "stay") {
-    return `Ozzie still uses ${fromShort}.${leftTo ? "" : ` Planning Center no longer accepts the sign-in for ${toShort}, and it's removed from this Mac.`}`;
+    return `Ozzie still uses ${fromShort}.${leftTo ? "" : ` Planning Center no longer accepts the sign-in for ${toShort}, and it's removed from ${thisDevice()}.`}`;
   }
   if (answered.decision === "sign-in") {
     return `Ozzie still uses ${fromShort}. Sign in to ${toShort}; once you have, Ozzie asks before it stops using ${fromShort}.`;

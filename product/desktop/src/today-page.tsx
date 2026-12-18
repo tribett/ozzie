@@ -12,13 +12,14 @@ import { partKey, withOthers } from "./services-merge.js";
 import type { SundayOperations } from "../../../core/src/operations-capture.js";
 import { applyDecisions, type SundayDecision } from "../../../core/src/sunday-decisions.js";
 import { Icon } from "./icons.js";
+import { onPhone, phoneKind } from "./phone.js";
 import { BriefingPanel } from "./briefing.js";
 import type { Runner, RunnerView } from "./responsibility-runner.js";
 import { NoticedCard, SwitchQuestionCard, watchLine, WriteUpBlock } from "./responsibility-views.js";
 import { jobTitle, noticedChanges, noticedTitle, switchQuestionText, whenText } from "./responsibility-words.js";
 import { browserStore, type KeyValueStore } from "./proactive.js";
 import {
-  ageText, backText, CAN_SET_ASIDE, countText, decisionLines, GROUP_OF, groupToday, ledeText, notesReadyText, pageNotes, progressEmptyText, regularLine, regularMissedText, setAsideChoices,
+  ageText, backText, CAN_SET_ASIDE, countText, decisionLines, DECISIONS_NAMED, GROUP_OF, groupToday, ledeText, notesReadyText, pageNotes, progressEmptyText, regularLine, regularMissedText, setAsideChoices,
   sundayCountText, todayItems, todayMemory, type GroupId, type RegularCheck, type TodayItem, type TodaySunday,
 } from "./today-groups.js";
 import { correctionFor, type FeedbackEntry, type FeedbackTarget } from "../../../core/src/finding-feedback.js";
@@ -33,6 +34,7 @@ import { SERVICES_PAGE } from "../../../core/src/service-day.js";
 import { promise } from "./promises.js";
 import { systemWords, useSystemWords, type SystemWords } from "./church-system.js";
 import { useAnnounce } from "./announce.js";
+import { NOT_YOUR_CHURCH, PHONE_ANSWER_TEXT, PhoneAnswer, type PhoneSkips } from "./phone-today.js";
 
 /** Keeping watch, for Today: it comes to the person here first. */
 export interface TodayWatch {
@@ -72,7 +74,9 @@ function EmailCard({ finding, sources, titleId, age, feedback = null, children }
   return <article className="find" aria-labelledby={titleId}>
     <div className="find-top">
       <span className="badge b-attn" aria-hidden="true"><Icon name="flag" small />Needs a decision</span>
-      {event && <span className="find-where">{event.title} · {clock(event.start_at, tz)} tonight · {event.location}</span>}
+      {/* One run of words, here and wherever a " · " joins some: TalkBack stops at each piece of a split one, and says
+          "middle dot" on its own (issue 132). */}
+      {event && <span className="find-where">{`${event.title} · ${clock(event.start_at, tz)} tonight · ${event.location}`}</span>}
       {age && <span className="find-age">{age}</span>}
     </div>
     <h3 id={titleId} className="find-title">{finding.title}<HeadStatus words="Needs a decision" /></h3>
@@ -81,7 +85,7 @@ function EmailCard({ finding, sources, titleId, age, feedback = null, children }
     <div className="find-next"><span className="find-next-l">Next step</span><span>{finding.next_step}</span></div>
     <div className="find-src">
       <button type="button" className="btn btn-quiet btn-sm" aria-expanded={open} onClick={() => setOpen(!open)}><Icon name="info" small /> Why I flagged this</button>
-      <span>Fictional import · {stamp(finding.imported_at)}</span>
+      <span>{`Fictional import · ${stamp(finding.imported_at)}`}</span>
       {open && <ul className="list why">
         <li><Icon name="dot" small />Rule: when a message and the calendar disagree about something happening soon, a person decides.</li>
         {finding.evidence.map(e => {
@@ -105,6 +109,9 @@ export const connectTitle = (d: DayWords, system = "Planning Center") => `Connec
 /** Its body: what connecting is, then the promise (promises.ts, never retyped). Another system connects with its own key. */
 export const connectBody = (w?: SystemWords) => w?.unchosen
   ? `Nothing on this page is about your church yet. ${promise("systemsRead")}`
+  // A phone's Planning Center sign-in page opens in a sheet over Ozzie, or in the browser where there is none (2026-12-10).
+  : onPhone() && (!w || w.system === "planning-center")
+  ? `Nothing on this page is about your church yet. Connecting is a sign-in to Planning Center, and ${promise("connectAnd")}`
   : w && w.system !== "planning-center"
   ? `Nothing on this page is about your church yet. Connecting takes a key from your church's ${w.name}, and Ozzie only reads it: it never changes anything in ${w.name}.`
   : `Nothing on this page is about your church yet. Connecting is a sign-in in your browser, and ${promise("connectAnd")}`;
@@ -153,7 +160,26 @@ export const START_BODY = "Ozzie can only check Planning Center while it is runn
 
 export function TodayPage({ brief, onSunday, names = NO_NAMES, sundayDecisions = NO_DECISIONS, operations = null, watch = null, now: nowProp, zone: zoneProp, store = browserStore,
   feedback = null, example = false, church = null, calendar = null, regular = null, notConnected = null, asked = NO_ASKED, onSundayCard,
-  startQuestion = null, finish = null, moment = null, waiting = null, checking = false, stuck = null, services = 1, serviceLess = null, choosePlan = null }: {
+  startQuestion = null, finish = null, moment = null, waiting = null, checking = false, stuck = null, services = 1, serviceLess = null, choosePlan = null,
+  churchName = null, onFinding, skips = null, firstRead = null, notYours = null, startCards }: {
+  /** A phone's title line: the church in use, beside today's date (phone-native design 2). Null when none is known. */
+  churchName?: string | null;
+  /**
+   * A phone's first read (getting started on a phone, 8; phone-start.tsx): the answer card while it reads, or what stopped
+   * it, in the answer's place, and the "hasn't been checked yet" card it stands for left out. Null otherwise.
+   */
+  firstRead?: ReactNode;
+  /** Phone-only cards go immediately under the real answer, before its finding lists. */
+  startCards?: ((home: React.RefObject<HTMLHeadingElement | null>) => ReactNode) | undefined;
+  /** While a phone's first answer is on screen: a quiet "Not your church?" under the church's name (plan T). */
+  notYours?: (() => void) | null;
+  /** A phone's row pressed: its finding as a sheet (App, phone-sheet.tsx), else the Services page at its card. */
+  onFinding?: ((key: string) => void) | undefined;
+  /**
+   * "Skip it" on a phone (owner decision 2026-12-09): the findings skipped there, which its answer counts apart and lists
+   * on its Skipped line with Undo (phone-today.tsx). The Sunday card's count and the folded report are as before.
+   */
+  skips?: PhoneSkips | null;
   /** Ozzie can't tell which of a day's B1 plans is the watched service: its sentence, and the way to Settings where the person chooses. */
   choosePlan?: { line: string; onSettings: () => void } | null;
   /**
@@ -216,6 +242,8 @@ export function TodayPage({ brief, onSunday, names = NO_NAMES, sundayDecisions =
 }) {
   const words = useDay();
   const w = useSystemWords();
+  // A phone shows the service's answer and its rows in place of the Sunday card (phone-today.tsx); the Mac is unchanged.
+  const phone = onPhone();
   const now = nowProp ?? watch?.now ?? new Date().toISOString();
   const zone = zoneProp ?? macZone();
   const { controls, notice } = useFeedback(feedback, names);
@@ -247,6 +275,8 @@ export function TodayPage({ brief, onSunday, names = NO_NAMES, sundayDecisions =
   const setAnnouncement = useAnnounce();
   const headings = useRef<Partial<Record<GroupId, HTMLHeadingElement | null>>>({});
   const [focusGroup, setFocusGroup] = useState<GroupId | null>(null);
+  /** A phone's "Today": where its answer sends the keyboard when nothing nearer is left (phone-today.tsx). */
+  const phoneTitle = useRef<HTMLHeadingElement | null>(null);
 
   // A church system that doesn't share how many people each role needs (Breeze): who is on each role is what is known.
   const roster = unnumberedRoster(brief);
@@ -268,10 +298,11 @@ export function TodayPage({ brief, onSunday, names = NO_NAMES, sundayDecisions =
     // Each service's rooms on a line of its own, with its service, opening its own part of the Services page.
     const rooms = also ? [{ key: "rooms", service: also.first, count: confirmed(operations) },
       ...also.also.map(o => ({ key: partKey(o.plan_id, "rooms"), service: o.service, count: confirmed(o.operations) }))] : undefined;
+    // A phone lists every one as a row (phone-today.tsx); the Mac's Sunday card names the first few.
     const lines = decisionLines(decided.items, { rooms: confirmed(operations), followUps: ops.filter(f => f.kind !== "room-overlap").length },
-      brief?.time_zone ?? zone, words, teamServices, rooms);
+      brief?.time_zone ?? zone, words, teamServices, rooms, phone ? Infinity : DECISIONS_NAMED);
     return { ...lines, looks: withOthers(sundayShownCount(decided, operations), also?.also ?? []).looks };
-  }, [decided, operations, brief?.time_zone, zone, words, teamServices, also]);
+  }, [decided, operations, brief?.time_zone, zone, words, teamServices, also, phone]);
   const toCard = onSundayCard ?? (() => onSunday());
   const items = useMemo(() => todayItems({
     now, sunday, watch: watch?.view ?? null, firstSeen, regular, notConnected: Boolean(notConnected) && !example, noService: Boolean(serviceLess) && !notConnected, choosePlan: example ? null : choosePlan?.line ?? null,
@@ -311,13 +342,15 @@ export function TodayPage({ brief, onSunday, names = NO_NAMES, sundayDecisions =
   // Thursday's briefing carries the full Sunday Ready brief from the Sunday on screen (NoticedCard shows it only there).
   const sundayReady = <SundayReadyBrief brief={brief} decisions={sundayDecisions} operations={operations} names={names} onSunday={onSunday} />;
 
+  /** Setting an item aside, for one that waits on the person: its choices, each described by the item's title. */
+  const laterFor = (item: TodayItem, titleId: string) => CAN_SET_ASIDE[GROUP_OF[item.state]] && choices.length > 0 && <div className="today-later" role="group" aria-label="Set aside">
+    {choices.map(c => <button key={c.label} type="button" className="btn btn-quiet btn-sm" aria-describedby={titleId} onClick={() => putAside(item, c.until)}>
+      <Icon name="clock" small />{c.label}</button>)}
+  </div>;
   const card = (item: TodayItem) => {
     const titleId = `today-${item.id.replace(/[^\w-]/gu, "-")}`;
     const age = item.clock ? ageText(item, item.clock.now, item.clock.zone) : ageText(item, now, zone);
-    const later = CAN_SET_ASIDE[GROUP_OF[item.state]] && choices.length > 0 && <div className="today-later" role="group" aria-label="Set aside">
-      {choices.map(c => <button key={c.label} type="button" className="btn btn-quiet btn-sm" aria-describedby={titleId} onClick={() => putAside(item, c.until)}>
-        <Icon name="clock" small />{c.label}</button>)}
-    </div>;
+    const later = laterFor(item, titleId);
     const s = item.subject;
     switch (s.type) {
       case "email": return <EmailCard key={item.id} finding={s.finding} sources={report.ok ? report.sources : []} titleId={titleId} age={age} feedback={controls}>
@@ -428,7 +461,10 @@ export function TodayPage({ brief, onSunday, names = NO_NAMES, sundayDecisions =
   };
 
   const group = (id: GroupId, extra?: ReactNode) => {
-    const shown = grouped[id];
+    // On a phone the Sunday card's answer and rows lead the page, so the card isn't drawn again, nor an empty group; while
+    // the first read fills the answer in, neither is the card saying the service hasn't been checked yet.
+    const shown = grouped[id].filter(i => !(phoneAnswer && i.subject.type === "sunday") && !(phone && firstRead && i.subject.type === "sunday-unchecked"));
+    if (phone && shown.length === 0 && !extra) return null;
     return <section key={id} className={`today-group today-${id}`} aria-labelledby={`today-group-${id}`}>
       <h2 id={`today-group-${id}`} className="h3 today-group-h" tabIndex={-1} ref={el => { headings.current[id] = el; }}>
         {GROUPS[id].title}<span className="today-count">{countText(shown.length)}</span></h2>
@@ -445,18 +481,46 @@ export function TodayPage({ brief, onSunday, names = NO_NAMES, sundayDecisions =
       : services > 1 ? "Nothing in your services needs a decision." : `Nothing on ${dayName(words)} needs a decision.`}</span><button type="button" className="btn btn-quiet btn-sm" onClick={onSunday}>{OPEN_SERVICES}</button></p>
     {/* With no Sunday card, what the leader said they'd send is said here instead. */}
     {asked.length > 0 && <div className="stack-tight">{asked.map(l => <AskedNote key={l.key + l.person_id} line={l} onUndone={() => setFocusGroup("attention")} />)}</div>}</>;
+  // On a phone the Sunday card isn't drawn (its answer and rows lead the page), so the Keep Sunday covered report folded
+  // into it (today-groups.ts) is said in the answer instead, in the card's own words: its write-up, when Ozzie noticed it,
+  // what changed, notes ready, and setting it aside, which takes the report to the set-aside list (the answer stays).
+  const sundayItem = phone ? grouped.attention.find(i => i.subject.type === "sunday") : undefined;
+  const phoneReport = sundayItem?.subject.type === "sunday" && sundayItem.subject.noticed ? (() => {
+    const s = sundayItem.subject, noticed = sundayItem.subject.noticed!;
+    const changes = noticedChanges(noticed, names, words);
+    const notes = pageNotes(noticed);
+    return <div className="phone-report">
+      {noticed.overnight && <span className="badge b-muted"><Icon name="clock" small />Overnight</span>}
+      <WriteUpBlock item={noticed} writeup={s.writeup} names={names} now={now} />
+      <p className="find-body">Ozzie noticed this at {whenText(noticed.at, now)} while keeping an eye on {SERVICES}.</p>
+      {changes.length > 0 && <ul className="list">{changes.map(c => <li key={c}><Icon name="dot" small />{c}</li>)}</ul>}
+      {notes > 0 && <p className="today-notes"><span className="badge b-ok"><Icon name="check" small />Notes ready</span><span>{notesReadyText(notes)}</span></p>}
+      {laterFor(sundayItem, PHONE_ANSWER_TEXT)}
+    </div>;
+  })() : null;
+  // A phone's answer: for a checked service whose roles say how many they need (a roster's card stays as it is).
+  const phoneAnswer = phone && brief && decided && sunday && named && !roster ? <PhoneAnswer brief={brief} items={decided.items} lines={named.named}
+    decisions={sunday.decisions} looks={named.looks} names={names} words={words} w={w} zone={brief.time_zone ?? zone} many={services > 1}
+    source={brief.mode === "recording" ? savedLine(brief.completed_at)
+      : `${brief.source ?? w.name} · Checked ${new Date(brief.completed_at).toLocaleString("en-US", { weekday: "short", hour: "numeric", minute: "2-digit" })}`}
+    onRow={onFinding ?? toCard} onServices={onSunday} asked={asked} report={phoneReport} skips={skips} title={phoneTitle} afterAnswer={startCards?.(phoneTitle)} /> : null;
   const progressMore = watch && <div className="today-more">
     <button type="button" className="btn btn-quiet btn-sm" onClick={watch.onAutomatic}>
       {grouped.progress.some(i => i.subject.type === "watching") ? "Change what Ozzie keeps an eye on" : "See what Ozzie can keep an eye on"}</button></div>;
 
-  return <div className="col today">
-    <p className="eyebrow">{day(now, zone)} · {clock(now, zone)}</p>
-    <h1 className="h1">What needs you today</h1>
-    <p className="lede">{ledeText(grouped, Boolean(sunday?.unknownNeed))}</p>
+  return <div className={`col today${phone ? " phone-today" : ""}`}>
+    {phone ? <div className="phone-title"><h1 className="h1" ref={phoneTitle} tabIndex={-1}>Today</h1><p className="phone-sub">{[churchName, day(now, zone)].filter(Boolean).join(" · ")}</p>
+      {notYours && <button type="button" className="btn btn-quiet btn-sm phone-not-yours" onClick={notYours}>{NOT_YOUR_CHURCH}</button>}</div>
+      : <><p className="eyebrow">{`${day(now, zone)} · ${clock(now, zone)}`}</p>
+        <h1 className="h1">What needs you today</h1>
+        <p className="lede">{ledeText(grouped, Boolean(sunday?.unknownNeed))}</p></>}
+    {/* A phone's answer comes first, under the title (owner decision 2026-12-09, design 2); the Mac never draws it. */}
+    {phone && firstRead ? firstRead : phoneAnswer}
     {serviceLess}
-    {/* A saved check on screen says so, with its real time; while the launch's check is under way, a quiet line says that. */}
-    {(checking || stuck || brief?.mode === "recording") && <p className="small today-checking">
-      {brief?.mode === "recording" && <span>{savedLine(brief.completed_at)} </span>}
+    {/* A saved check on screen says so, with its real time (on a phone, the answer's own source line says it); while the
+        launch's check is under way, a quiet line says that. */}
+    {(checking || stuck || (brief?.mode === "recording" && !phoneAnswer)) && <p className="small today-checking">
+      {brief?.mode === "recording" && !phoneAnswer && <span>{savedLine(brief.completed_at)} </span>}
       {checking && <span role="status" aria-live="polite">{CHECKING_LINE}</span>}
       {!checking && stuck && <><span role="status" aria-live="polite">{STUCK_LINE} </span>
         <button type="button" className="btn btn-quiet btn-sm" onClick={stuck}>{CHECK_CONNECTION}</button></>}</p>}
@@ -474,11 +538,11 @@ export function TodayPage({ brief, onSunday, names = NO_NAMES, sundayDecisions =
     </section>}
     {notice}
     {example && !report.ok && <p role="alert" className="problem">The fictional import couldn't be read.</p>}
-    {group("attention", sundayCalm)}
+    {group("attention", phoneAnswer ? null : sundayCalm)}
     {group("review")}
     {group("progress", progressMore)}
     {church}
-    {calendar && <CalendarGroup reads={calendar.reads} now={now} zone={zone} reading={calendar.reading} onSettings={calendar.onSettings} />}
+    {calendar && <CalendarGroup reads={calendar.reads} now={now} zone={zone} reading={calendar.reading} onSettings={calendar.onSettings} phone={phoneKind()} />}
 
     {grouped.setAside.length > 0 && <SetAsideList entries={grouped.setAside} now={now} zone={zone} title={i => itemTitle(i, now, words, w, null, services > 1)} onBack={bringBack} />}
 
@@ -486,7 +550,8 @@ export function TodayPage({ brief, onSunday, names = NO_NAMES, sundayDecisions =
         Planning Center is connected. */}
     {/* The service's times on the church's own clock, as the cards above say them (round 3: they differed when the
         church's zone isn't this Mac's). */}
-    {spoken && !serviceLess && !(notConnected && !example && !brief) && <BriefingPanel input={spoken} names={names} attentionTimeZone={tz}
+    {/* On a phone the written briefing only (issue 76): the voice is the Mac's own (local_tools.rs `/usr/bin/say`). */}
+    {spoken && !serviceLess && !(notConnected && !example && !brief) && <BriefingPanel input={spoken} names={names} attentionTimeZone={tz} phone={onPhone()}
       {...(brief?.time_zone && isTimeZone(brief.time_zone) ? { timeZone: brief.time_zone } : {})} />}
 
     {example && injected.length > 0 && <section className="find guarded" aria-labelledby="today-ignored">

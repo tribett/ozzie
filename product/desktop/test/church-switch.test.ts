@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { ConnectionPage } from "../src/connection-page.js";
 import { FirstRun } from "../src/setup-flow.js";
 import { FAILURE_TEXT } from "../src/first-run-state.js";
-import { SwitchQuestionPanel, SwitchWaiting, StillSignedIn, answeredCopy } from "../src/planning-center-forms.js";
+import { DiscardCardsQuestion, SwitchQuestionPanel, SwitchWaiting, StillSignedIn, answeredCopy } from "../src/planning-center-forms.js";
 import {
   attemptCopy, churchLabel, churchList, churchName, churchShort, connectionProblem, declinedCopy, followInUse, leftBehindActions, leftBehindCopy,
   missingCopy, parseDeclined, parseInUse, parseLastAttempt, parseSwitchQuestion, parseUnretired, pendingSettings, seenInUse, signInInstead, switchCopy,
@@ -64,6 +64,13 @@ describe("Switch Ozzie to this church?", () => {
     expect(switchProblem("sign-in-instead", found)).toBe("Ozzie doesn't switch to a sign-in it found. To use organization 6006, choose Sign in to organization 6006 instead.");
     expect(answeredCopy({ decision: "sign-in", question: found, stake: { from: false, to: false } }, false)).toBe(
       "Ozzie still uses Fictional Grace Church. Sign in to organization 6006; once you have, Ozzie asks before it stops using Fictional Grace Church.");
+  });
+  it("warns that even a new key for the same church discards open cards if it works", () => {
+    const shown = text(renderToStaticMarkup(React.createElement(DiscardCardsQuestion, {
+      id: "replace-cards", cards: 2, working: false, replacing: true, onKeep() {}, onDiscard() {},
+    })));
+    expect(shown).toContain("You have 2 visitor cards open. If the new key works, Ozzie discards them, even if it's for the same church.");
+    expect(shown).toContain("Yes, discard them");
   });
   it("with visitor cards open, says first that switching discards them, on the page and in setup (review P, L4)", () => {
     // The cards are kept per church (cards-page.tsx `workspace`): a switch ends them, so the question says so first.

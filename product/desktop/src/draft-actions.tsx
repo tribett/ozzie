@@ -22,6 +22,8 @@ import { cleanYourName, yourName, YOUR_NAME_MAX } from "./connection.js";
 import { Icon } from "./icons.js";
 import { moments as thisMac, nameMomentDue, peopleQuestionDue, type MomentsStore } from "./moments.js";
 import { PeopleQuestion, type PeopleAccess } from "./people-question.js";
+import { onPhone } from "./phone.js";
+import { NAME_KEYBOARD, onThisPhone } from "./phone-words.js";
 
 export type DraftApp = "mail" | "messages";
 export const DRAFT_APPS: readonly DraftApp[] = ["mail", "messages"];
@@ -81,6 +83,8 @@ export const FILL_IN = "Fill in who it's to";
 /** The name question above a note's buttons (spec §4.2). */
 export const NAME_LABEL = "Your name for the end of notes";
 export const NAME_HELP = "It goes in on this Mac after any AI rewording, so the AI never sees it.";
+/** A phone has no AI and no rewording yet (issue 76), so its help says only where the name goes. */
+export const NAME_HELP_PHONE = "It goes into the note on this phone, and Ozzie never sends it to an AI.";
 export const USE_NAME = "Use this name";
 export const LEAVE_NAME = "Leave [Your name] for now";
 
@@ -231,20 +235,23 @@ export function DraftActions({ text, copy, after, small = false, split = false, 
     setNameDone(true);
   };
   const describe = describedBy ? `${noteId} ${describedBy}` : noteId;
-  const opens = DRAFT_APPS.map(app => <button key={app} type="button" className={`btn btn-secondary${small ? " btn-sm" : ""}`} aria-describedby={describe}
+  // A phone can't open a draft in another app yet (draft_apps.rs `open_url`: macOS only), so it offers Copy draft alone
+  // (issue 76, phone pass).
+  const phone = onPhone();
+  const opens = phone ? null : DRAFT_APPS.map(app => <button key={app} type="button" className={`btn btn-secondary${small ? " btn-sm" : ""}`} aria-describedby={describe}
     onClick={() => go(app)}>{openLabel(app)}</button>);
   return <div className="draft-actions">
     {askName && <form className="name-moment" onSubmit={e => { e.preventDefault(); useName(); }}>
       <label className="field-l" htmlFor={nameId}>{NAME_LABEL}</label>
       <input id={nameId} className="input" value={typed} maxLength={YOUR_NAME_MAX} autoComplete="name" spellCheck={false} placeholder="Your name"
-        aria-describedby={`${nameId}-help`} onChange={e => setTyped(e.target.value)} />
-      <p id={`${nameId}-help`} className="input-help">{NAME_HELP}</p>
+        {...(phone ? NAME_KEYBOARD : {})} aria-describedby={`${nameId}-help`} onChange={e => setTyped(e.target.value)} />
+      <p id={`${nameId}-help`} className="input-help">{phone ? onThisPhone(NAME_HELP_PHONE) : NAME_HELP}</p>
       <div className="finish-acts">
         <button type="submit" className="btn btn-secondary btn-sm" disabled={!cleanYourName(typed)}>{USE_NAME}</button>
         <button type="button" className="btn btn-quiet btn-sm" onClick={() => { memory.leaveName(); setNameDone(true); }}>{LEAVE_NAME}</button>
       </div>
     </form>}
-    {split
+    {split && opens
       ? <><div className="find-next">{copy}{after}</div><div className="find-next draft-open">{opens}</div></>
       : <div className="find-next">{copy}{opens}{after}</div>}
     <p className="small draft-opened" role="status" aria-live="polite">{!shown ? "" : shown.result === "opened" ? handOffText(shown)
@@ -256,7 +263,7 @@ export function DraftActions({ text, copy, after, small = false, split = false, 
       onClose={() => setAsking(null)}
       onWithout={() => { memory.declinePeople(); setAsking(null); void send(asking, false); }}
       onAddressed={() => { setPeopleNow(true); setAsking(null); void send(asking, true); }} />}
-    <p className="small draft-note" id={noteId}>{to ? HAND_OFF_TO_SHORT : HAND_OFF_NOTE}</p>
-    {to && <details className="listen-more draft-how"><summary><Icon name="chev" small />{HOW_OPEN}</summary><p className="small">{handOffToNote(to.name)}</p></details>}
+    {!phone && <p className="small draft-note" id={noteId}>{to ? HAND_OFF_TO_SHORT : HAND_OFF_NOTE}</p>}
+    {to && !phone && <details className="listen-more draft-how"><summary><Icon name="chev" small />{HOW_OPEN}</summary><p className="small">{handOffToNote(to.name)}</p></details>}
   </div>;
 }

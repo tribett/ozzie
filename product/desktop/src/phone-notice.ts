@@ -12,7 +12,7 @@
 // the notice commands may add is "this Mac only" (`THIS_MAC_ONLY`), for a notice only about a background check: it can
 // keep a line off the phone, never add one.
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
-import type { Finding } from "../../../core/src/sunday-brief.js";
+import { thisMacOnly } from "./check-compare.js";
 import type { NoticeDay } from "./onboarding-bridge.js";
 
 export type Invoke = <T>(command: string) => Promise<T>;
@@ -27,21 +27,18 @@ export interface PhoneView { on: boolean; channel: string | null; last?: LastNot
 
 // ---- A notice only about a background check stays on this Mac (review N, L6) ------------------------------------
 
-/** The finding kind of a background check (core/src/kids-rules.ts). */
-export const BACKGROUND_CHECK: Finding["kind"] = "background-check";
+// The finding kind of a background check, and whether a notice stays on this Mac (`thisMacOnly`): one copy, with the
+// comparison a check while Ozzie is closed runs too (check-compare.ts).
+export { BACKGROUND_CHECK, thisMacOnly } from "./check-compare.js";
 /**
  * What a notice command may say besides its kind: that the notice stays on this Mac, and, for the coverage notice only,
  * which fixed line names the watched service's day (`notify_sunday_attention`'s `day`, native contract N8). Both are
- * closed codes; neither is ever text.
+ * closed codes; neither is ever text. `held`, on a phone only: the notice releases one held for quiet hours, named by when
+ * it was held (an ISO time), so native code shows it once whether this page or a check while Ozzie is closed releases it
+ * (held_notice.rs; review 3, M). Compared natively, never shown.
  */
-export interface NoticeOptions { localOnly?: true; day?: NoticeDay }
+export interface NoticeOptions { localOnly?: true; day?: NoticeDay; held?: string }
 export const THIS_MAC_ONLY: NoticeOptions = Object.freeze({ localOnly: true });
-/**
- * Whether a notice stays on this Mac: every finding that brought it is a background check. `kinds`: the finding kind
- * of each thing that brought it; null for one that isn't a finding of a known kind. A mix, or nothing known, goes to
- * the phone as before (the line carries no fact).
- */
-export const thisMacOnly = (kinds: readonly (string | null | undefined)[]): boolean => kinds.length > 0 && kinds.every(k => k === BACKGROUND_CHECK);
 /**
  * Whether a notice held for quiet hours stays on this Mac when it goes out (review N re-check, N2). `held`: whether only
  * background checks brought it when it was held (undefined on one held before this was kept). `now`: the finding kinds

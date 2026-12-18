@@ -10,6 +10,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(() => new Promise(() => {
 import { FinishSettingUp, finishItems, HIDDEN_LINE, openItem, START_FAILED_LINE, type FinishFacts } from "../src/finish-list.js";
 import { finishStore, type KeyValue } from "../src/moments.js";
 import { DayProvider, dayWords } from "../src/day-words.js";
+import { markPhone } from "../src/phone.js";
 
 const dom = installFakeDom();
 const storage = (seed: Record<string, string> = {}) => {
@@ -31,10 +32,64 @@ const props = (facts: FinishFacts, store = storage().store) => ({ facts, store, 
 const render = (facts: FinishFacts, extra: Partial<ReturnType<typeof props>> & { startFailed?: boolean } = {}) =>
   renderToStaticMarkup(React.createElement(FinishSettingUp, { ...props(facts), ...extra }));
 
+describe("the service item on a phone, which reads the soonest service itself (review of bfa50888)", () => {
+  const PIXEL = { userAgent: "Mozilla/5.0 (Linux; Android 17; Pixel 10) AppleWebKit/537.36", maxTouchPoints: 5 };
+  const MAC = { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15", maxTouchPoints: 0 };
+  const OPEN: FinishFacts = { ...SETTLED, service: { deferred: true, watching: false } };
+  const PHONE_TITLE = "Ozzie hasn't checked a service yet";
+  const PHONE_BODY = "It starts with whichever service has the soonest plan in Planning Center.";
+  it("promises no choice: its title and sentence say what's true, and its button is Check Planning Center now", () => {
+    markPhone({ classList: { add: () => {} } }, PIXEL);
+    try {
+      expect(finishItems(OPEN, false, true).find(i => i.id === "service")?.title).toBe(PHONE_TITLE);
+      const shown = text(render(OPEN));
+      expect(shown).toContain(PHONE_TITLE);
+      expect(shown).toContain(PHONE_BODY);
+      expect(render(OPEN)).toMatch(/<button[^>]*>Check Planning Center now<\/button>/u);
+      for (const choice of ["Choose which service Ozzie watches", "Choose a service", "Until you choose one"]) expect(shown, choice).not.toContain(choice);
+    } finally { markPhone({ classList: { add: () => {} } }, MAC); }
+  });
+  it("where Ozzie couldn't read every service and so asks (past the first 20, or one not read), the choice is real: the words stay", () => {
+    markPhone({ classList: { add: () => {} } }, PIXEL);
+    try {
+      const asks: FinishFacts = { ...SETTLED, service: { deferred: true, watching: false, asks: true } };
+      expect(finishItems(asks, false, true).find(i => i.id === "service")?.title).toBe("Choose which service Ozzie watches");
+      const shown = text(render(asks));
+      expect(shown).toContain("Ozzie watches one service from your church's Planning Center. Until you choose one, there's nothing for it to keep an eye on.");
+      expect(render(asks)).toMatch(/<button[^>]*>Choose a service<\/button>/u);
+      expect(shown).not.toContain(PHONE_TITLE);
+    } finally { markPhone({ classList: { add: () => {} } }, MAC); }
+  });
+  it("on a Mac, as it was", () => {
+    expect(finishItems(OPEN, false, false).find(i => i.id === "service")?.title).toBe("Choose which service Ozzie watches");
+    const shown = text(render(OPEN));
+    expect(shown).toContain("Ozzie watches one service from your church's Planning Center. Until you choose one, there's nothing for it to keep an eye on.");
+    expect(render(OPEN)).toMatch(/<button[^>]*>Choose a service<\/button>/u);
+    expect(shown).not.toContain(PHONE_TITLE);
+  });
+});
+
 describe("which items, in which order", () => {
   it("the test copy never asks to start with this Mac: it has no login item", () => {
     expect(finishItems({ ...SETTLED, start: { asked: false, on: false } }, true)).toEqual([]);
     expect(finishItems({ ...SETTLED, start: { asked: false, on: false }, ai: { left: true, chosen: false } }, true).map(i => i.id)).toEqual(["ai"]);
+  });
+
+  it("a phone never asks to start with this Mac either: it has no login item (issue 76)", () => {
+    expect(finishItems({ ...SETTLED, start: { asked: false, on: false } }, false, true)).toEqual([]);
+    // Nor to choose AI, which can't be set up on a phone yet (coordinator, 2026-12-03); the Mac still asks (above, below).
+    expect(finishItems({ ...SETTLED, start: { asked: false, on: null }, ai: { left: true, chosen: false } }, false, true).map(i => i.id)).toEqual([]);
+    expect(finishItems({ ...SETTLED, start: { asked: true, on: null }, ai: { left: true, chosen: false } }, false, false).map(i => i.id)).toEqual(["start", "ai"]);
+    // Asked of the page itself: a page marked as a phone's leaves the item out, and Today's card never shows it.
+    markPhone({ classList: { add: () => {} } }, { userAgent: "Mozilla/5.0 (Linux; Android 16; Pixel 10) AppleWebKit/537.36", maxTouchPoints: 5 });
+    try {
+      expect(finishItems({ ...SETTLED, start: { asked: false, on: false } })).toEqual([]);
+      expect(render({ ...SETTLED, start: { asked: false, on: false }, ai: { left: true, chosen: false } })).not.toContain("this Mac");
+    } finally {
+      markPhone({ classList: { add: () => {} } }, { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15", maxTouchPoints: 0 });
+    }
+    // The Mac, as before.
+    expect(finishItems({ ...SETTLED, start: { asked: false, on: false } }).map(i => i.id)).toEqual(["start"]);
   });
 
   it("lists the spec's items in order, each only when it applies", () => {
@@ -112,6 +167,16 @@ describe("the card", () => {
     const waiting = render({ ...SETTLED, plan: { waiting: true, found: false, service: "Youth Night" } });
     expect(text(waiting)).toContain("When someone at your church makes the next Youth Night plan in Planning Center Services, Ozzie finds it by itself. It looks again every hour while it's open. If it's the only service with a plan, Ozzie starts watching it by itself; otherwise it asks you on Today.");
     expect(waiting).not.toContain("btn-primary");
+    // On a phone, when a phone looks (Pixel, 2026-12-03; issue 76).
+    markPhone({ classList: { add: () => {} } }, { userAgent: "Mozilla/5.0 (Linux; Android 17; Pixel 10) AppleWebKit/537.36", maxTouchPoints: 5 });
+    try {
+      const onPhone = text(render({ ...SETTLED, plan: { waiting: true, found: false, service: "Youth Night" } }));
+      expect(onPhone).toContain("Ozzie finds it by itself. It looks again when you open Ozzie and while it is on your screen, about every hour. If more than one service has a plan, Ozzie starts with the one that comes soonest.");
+      expect(onPhone).not.toContain("it asks you on Today");
+      expect(onPhone).not.toContain("while it's open");
+    } finally {
+      markPhone({ classList: { add: () => {} } }, { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15", maxTouchPoints: 0 });
+    }
   });
 
   it("isn't shown when nothing is left, or once hidden", () => {

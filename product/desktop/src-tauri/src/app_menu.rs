@@ -13,10 +13,14 @@
 //!
 //! No crate imports: tests/app_menu.rs installs this same menu through `install`, as always_on::manage does, on the
 //! main thread, where AppKit menus can be made, and reads back the menu AppKit uses for Command-Q.
+// No menus on a phone (spike, issue 76): only the ids and words below, which always_on.rs names, are kept there.
+#![cfg_attr(mobile, allow(dead_code))]
+#[cfg(desktop)]
 use tauri::menu::{
     AboutMetadata, HELP_SUBMENU_ID, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu,
     WINDOW_SUBMENU_ID,
 };
+#[cfg(desktop)]
 use tauri::{AppHandle, Builder, Runtime};
 
 /// "Quit Ozzie", in this menu and in the menu bar icon's menu: one id, one handler (always_on `on_menu_event`).
@@ -47,6 +51,7 @@ pub const FIND_KEYS: &str = "CmdOrCtrl+K";
 /// Installs the app menu in place of the framework's default (macOS) and `on_click` as the one handler for every
 /// menu's clicks, this menu's and the menu bar icon's (Tauri gives each handler all of them, so there must be exactly
 /// one). always_on::manage calls it once; nothing else in the app sets a menu or a menu handler (review F, L-7).
+#[cfg(desktop)]
 pub fn install<R: Runtime, F: Fn(&AppHandle<R>, MenuEvent) + Send + Sync + 'static>(
     builder: Builder<R>,
     on_click: F,
@@ -58,6 +63,7 @@ pub fn install<R: Runtime, F: Fn(&AppHandle<R>, MenuEvent) + Send + Sync + 'stat
 
 /// The app menu: Ozzie (About, Services, Hide, Hide Others, Show All, Quit Ozzie), File, Edit (the system's items, then
 /// Find…), View (Bigger Text, Smaller Text, Actual Size, Full Screen), Window, Help.
+#[cfg(desktop)]
 pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let info = app.package_info();
     let config = app.config();

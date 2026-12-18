@@ -14,6 +14,7 @@ import { AiLine } from "./ai-line.js";
 import { accountOk, holdsOzzie, OzzieAiState, statusHoldsAi } from "./ai-ozzie.js";
 import { managedProblem, model, noPlan, type ModelStatus } from "./model.js";
 import { COMPANIES, onboarding, type KeyProvider } from "./onboarding-bridge.js";
+import { onPhone } from "./phone.js";
 
 const ownProvider = (s: ModelStatus): KeyProvider => s.provider && (COMPANIES as readonly string[]).includes(s.provider) ? s.provider : "other";
 const when = (ms: number) => new Intl.DateTimeFormat("en-US", { month: "long", day: "numeric", hour: "numeric", minute: "2-digit" }).format(new Date(ms));
@@ -162,6 +163,8 @@ function AiSection({ onChange, onAnswer, labelledBy, onCheckSetup, genesisOnly =
   const holds = !status ? false : statusHoldsAi(status) || (!keyGone && kept !== 0) || ollamaAt !== null
     // What was just done here is still said (disconnected, with See my plan; a key removed) until the section opens again.
     || note !== "" || keyStays || planLink || problem !== "";
+  // A phone can't set AI up yet (issue 76): Settings says so, with nothing to choose or change.
+  if (onPhone()) return <div className="ai ai-now ai-settings" role="group" aria-labelledby={labelledBy}><p className="ai-body">{CHOICE.phone}</p></div>;
   if (genesisOnly && read && !holds) return <div className="ai ai-now ai-settings" role="group" aria-labelledby={labelledBy}><p className="ai-body">{CHOICE.genesis}</p></div>;
   const manage = genesisOnly;
   return <AiPlaceContext.Provider value={place}><div className="ai ai-now ai-settings" role="group" aria-labelledby={labelledBy}>

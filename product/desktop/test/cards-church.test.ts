@@ -17,29 +17,85 @@ const dom = installFakeDom();
 const PNG = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]);
 const NAME = "Riley Thornbury";
 
-async function readCards() {
-  const controller = new CardReviewController("fictional-test", { foreground: () => true, createURL: () => "blob:fictional", revokeURL() {}, decode: async () => true });
+function choosingCards(decode = async () => true) {
+  const controller = new CardReviewController("fictional-test", { foreground: () => true, createURL: () => "blob:fictional", revokeURL() {}, decode });
   const ticket = controller.choose(() => {})!;
+  return { controller, ticket };
+}
+
+async function readCards() {
+  const { controller, ticket } = choosingCards();
   expect(await controller.select(ticket, [new File([PNG], "fictional.png", { type: "image/png" })])).toBe("ok");
   expect(controller.edit(ticket, { card: 1, field: "name", text: NAME, state: readingFor(NAME, false) })).toBe("ok");
   return { controller, ticket };
 }
 
-/** Mounts the kept cards with two read cards and returns a way to change the church in use and the discards. */
-async function mount(inUse: string | null) {
+/** Mounts the kept cards and returns a way to change the church in use and the discards. */
+async function mount(inUse: string | null, pending = false, decode?: () => Promise<boolean>) {
   const { act } = await import("react");
   const { createRoot } = await import("react-dom/client");
-  const review = await readCards();
+  const review = pending ? choosingCards(decode) : await readCards();
   const root = createRoot(dom.root as unknown as Element);
   const open: number[] = [];
-  const show = async (church: string | null, discarded = 0) => {
-    await act(async () => { root.render(React.createElement(KeptCards, { check: null, example: false, inUse: church, disconnected: false, discarded, onOpenCards: n => open.push(n), review })); });
+  const show = async (church: string | null, discarded = 0, disconnected = false) => {
+    await act(async () => { root.render(React.createElement(KeptCards, { check: null, example: false, inUse: church, disconnected, discarded, onOpenCards: n => open.push(n), review })); });
   };
   await show(inUse);
   return { review, show, open, unmount: () => act(async () => { root.unmount(); }) };
 }
 
 describe("visitor cards and the church Ozzie uses", () => {
+  it("ends cards that finished loading while Disconnect was waiting with a zero count", async () => {
+    const m = await mount("1001", true);
+    try {
+      const { controller, ticket } = m.review;
+      expect(m.open.at(-1)).toBe(0);
+      const { act } = await import("react");
+      await act(async () => {
+        expect(await controller.select(ticket, [new File([PNG], "fictional.png", { type: "image/png" })])).toBe("ok");
+      });
+      expect(controller.status).toBe("active");
+      expect(m.open.at(-1)).toBe(1);
+      await m.show(null, 0, true);
+      expect(controller.status).toBe("closed");
+      expect(m.open.at(-1)).toBe(0);
+    } finally { await m.unmount(); }
+  });
+
+  it.each(["disconnect", "switch", "same church"])("handles %s while a photo is decoding", async change => {
+    let finishDecode!: (ok: boolean) => void;
+    const decoded = new Promise<boolean>(resolve => { finishDecode = resolve; });
+    const m = await mount("1001", true, () => decoded);
+    try {
+      const { controller, ticket } = m.review;
+      const { act } = await import("react");
+      let selected!: ReturnType<typeof controller.select>;
+      await act(async () => { selected = controller.select(ticket, [new File([PNG], "fictional.png", { type: "image/png" })]); });
+      expect(controller.status).toBe("loading");
+      await m.show(null);
+      expect(controller.status).toBe("loading");
+      await m.show(change === "switch" ? "2002" : change === "same church" ? "1001" : null, 0, change === "disconnect");
+      await act(async () => {
+        finishDecode(true);
+        expect(await selected).toBe(change === "same church" ? "ok" : "closed");
+      });
+      expect(controller.status).toBe(change === "same church" ? "active" : "closed");
+    } finally { await m.unmount(); }
+  });
+
+  it.each(["switch", "disconnect"])("rejects a camera reply after a %s even before any cards are counted", async change => {
+    const m = await mount("1001", true);
+    try {
+      const { controller, ticket } = m.review;
+      await m.show(null);
+      expect(controller.status).toBe("choosing");
+      expect(m.open.at(-1)).toBe(0);
+      await m.show(change === "switch" ? "2002" : null, 0, change === "disconnect");
+      expect(controller.status).toBe("closed");
+      expect(await controller.select(ticket, [new File([PNG], "fictional.png", { type: "image/png" })])).toBe("closed");
+    } finally { await m.unmount(); }
+  });
+
   it("read with no church in use: kept when the first church is signed in to, and theirs from then on", async () => {
     const m = await mount(null);
     expect(dom.seen()).toContain(NAME);
@@ -97,10 +153,10 @@ describe("visitor cards and the church Ozzie uses", () => {
   it("is keyed in App by the church in use and Disconnect, never by the Organization ID in Settings", () => {
     const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
     // For Planning Center, the check on screen and the church native uses; for a church on B1 Church or Breeze, its own
-    // check under one name for the whole system, so connecting again never ends open cards unasked (decision 21).
-    expect(app).toContain("<KeptCards check={onSystem ? sys.capture && { organization: SYSTEM_CARDS, names: sys.capture.names } : capture && { organization: capture.organization, names: capture.names }}");
-    // Genesis as the main system keeps its cards under the same one name (review of e9cbd97d, H2).
-    expect(app).toContain("inUse={onSystem ? (sys.connection ? SYSTEM_CARDS : null) : onGenesis ? (sys.state.genesis ? SYSTEM_CARDS : null) : inUseOrg ?? null}");
+    // check and its own church key, including when a different church connects on the same system.
+    expect(app).toContain("<KeptCards check={onSystem ? sys.capture && { organization: placeholderScope(sys.capture), names: sys.capture.names } : capture && { organization: capture.organization, names: capture.names }}");
+    // Genesis as the main system also identifies the connected church.
+    expect(app).toContain("inUse={onSystem ? systemChurchKey : onGenesis ? (sys.state.genesis ? `genesis:${sys.state.genesis.church_id}` : null) : inUseOrg ?? null}");
     // "Connect Planning Center" only when the native status says it is disconnected (review K, L5).
     expect(app).toMatch(/<KeptCards [^>]*disconnected=\{onSystem \? !systemConnected : onGenesis \? !sys\.state\.genesis : status\?\.state === "disconnected"\}/su);
     expect(app).not.toMatch(/<CardsPage /u);
@@ -162,10 +218,10 @@ describe("names offered beside visitor cards as possible matches (review G)", ()
     // Checked: the church is in use again, and its names are offered.
     await m.show("1001", A);
     expect(dom.seen()).toContain(RILEY);
-    // Disconnected: then, and only then, it asks to connect.
+    // A confirmed disconnect ends the review that now belongs to that church.
     await m.show(null, A, false, true);
     expect(dom.seen()).not.toContain(RILEY);
-    expect(dom.seen()).toContain(MATCHES_NEED_CHURCH);
+    expect(dom.seen()).not.toContain(NAME);
     await m.unmount();
   });
 
@@ -265,10 +321,10 @@ describe("Disconnect with visitor cards open", () => {
     }
   });
 
-  it("with no cards open, disconnects at once, as before", async () => {
+  it("with zero cards counted, disconnects at once and ends any pending review", async () => {
     const b = await button(0);
     await b.press("Disconnect Planning Center");
-    expect(b.calls).toEqual(["disconnect"]);
+    expect(b.calls).toEqual(["disconnect", "discard"]);
     expect(dom.seen()).not.toContain("visitor card");
     await b.unmount();
   });

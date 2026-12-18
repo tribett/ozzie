@@ -1,0 +1,1161 @@
+{
+ "about": "Whether a check is due on a phone, how it ends and a retry's wait, as the page decides them (core/src/schedule.ts); written by core/test/phone-schedule.test.ts with OZZIE_WRITE_SCHEDULE_CASES=1, read by core/native-auth/src/phone_schedule.rs.",
+ "ticks": [
+  {
+   "name": "never scheduled",
+   "state": {
+    "version": 1,
+    "paused": false,
+    "next_run_at": null,
+    "next_trigger": "launch",
+    "waiting_since": null,
+    "running": null,
+    "last_run": null,
+    "failures": 0,
+    "held": null
+   },
+   "now": "2026-11-20T15:00:00.000Z",
+   "ready": true,
+   "settings": {
+    "intervalMinutes": 60,
+    "runOnLaunch": true
+   },
+   "step": {
+    "state": {
+     "version": 1,
+     "paused": false,
+     "next_run_at": null,
+     "next_trigger": "launch",
+     "waiting_since": null,
+     "running": null,
+     "last_run": null,
+     "failures": 0,
+     "held": null
+    }
+   }
+  },
+  {
+   "name": "not yet",
+   "state": {
+    "version": 1,
+    "paused": false,
+    "next_run_at": "2026-11-20T15:10:00.000Z",
+    "next_trigger": "scheduled",
+    "waiting_since": null,
+    "running": null,
+    "last_run": null,
+    "failures": 0,
+    "held": null
+   },
+   "now": "2026-11-20T15:00:00.000Z",
+   "ready": true,
+   "settings": {
+    "intervalMinutes": 60,
+    "runOnLaunch": true
+   },
+   "step": {
+    "state": {
+     "version": 1,
+     "paused": false,
+     "next_run_at": "2026-11-20T15:10:00.000Z",
+     "next_trigger": "scheduled",
+     "waiting_since": null,
+     "running": null,
+     "last_run": null,
+     "failures": 0,
+     "held": null
+    }
+   }
+  },
+  {
+   "name": "due now",
+   "state": {
+    "version": 1,
+    "paused": false,
+    "next_run_at": "2026-11-20T15:00:00.000Z",
+    "next_trigger": "scheduled",
+    "waiting_since": null,
+    "running": null,
+    "last_run": null,
+    "failures": 0,
+    "held": null
+   },
+   "now": "2026-11-20T15:00:00.000Z",
+   "ready": true,
+   "settings": {
+    "intervalMinutes": 60,
+    "runOnLaunch": true
+   },
+   "step": {
+    "state": {
+     "version": 1,
+     "paused": false,
+     "next_run_at": "2026-11-20T15:00:00.000Z",
+     "next_trigger": "scheduled",
+     "waiting_since": null,
+     "running": {
+      "trigger": "scheduled",
+      "started_at": "2026-11-20T15:00:00.000Z"
+     },
+     "last_run": null,
+     "failures": 0,
+     "held": null
+    },
+    "start": "scheduled"
+   }
+  },
+  {
+   "name": "due a little late",
+   "state": {
+    "version": 1,
+    "paused": false,
+    "next_run_at": "2026-11-20T14:57:00.000Z",
+    "next_trigger": "scheduled",
+    "waiting_since": null,
+    "running": null,
+    "last_run": null,
+    "failures": 0,
+    "held": null
+   },
+   "now": "2026-11-20T15:00:00.000Z",
+   "ready": true,
+   "settings": {
+    "intervalMinutes": 60,
+    "runOnLaunch": true
+   },
+   "step": {
+    "state": {
+     "version": 1,
+     "paused": false,
+     "next_run_at": "2026-11-20T14:57:00.000Z",
+     "next_trigger": "scheduled",
+     "waiting_since": null,
+     "running": {
+      "trigger": "scheduled",
+      "started_at": "2026-11-20T15:00:00.000Z"
+     },
+     "last_run": null,
+     "failures": 0,
+     "held": null
+    },
+    "start": "scheduled"
+   }
+  },
+  {
+   "name": "long overdue: Ozzie opening's",
+   "state": {
+    "version": 1,
+    "paused": false,
+    "next_run_at": "2026-11-20T13:30:00.000Z",
+    "next_trigger": "scheduled",
+    "waiting_since": null,
+    "running": null,
+    "last_run": null,
+    "failures": 0,
+    "held": null
+   },
+   "now": "2026-11-20T15:00:00.000Z",
+   "ready": true,
+   "settings": {
+    "intervalMinutes": 60,
+    "runOnLaunch": true
+   },
+   "step": {
+    "state": {
+     "version": 1,
+     "paused": false,
+     "next_run_at": "2026-11-20T13:30:00.000Z",
+     "next_trigger": "scheduled",
+     "waiting_since": null,
+     "running": {
+      "trigger": "launch",
+      "started_at": "2026-11-20T15:00:00.000Z"
+     },
+     "last_run": null,
+     "failures": 0,
+     "held": null
+    },
+    "start": "launch"
+   }
+  },
+  {
+   "name": "a retry long overdue stays a retry",
+   "state": {
+    "version": 1,
+    "paused": false,
+    "next_run_at": "2026-11-20T13:30:00.000Z",
+    "next_trigger": "retry",
+    "waiting_since": null,
+    "running": null,
+    "last_run": null,
+    "failures": 2,
+    "held": null
+   },
+   "now": "2026-11-20T15:00:00.000Z",
+   "ready": true,
+   "settings": {
+    "intervalMinutes": 60,
+    "runOnLaunch": true
+   },
+   "step": {
+    "state": {
+     "version": 1,
+     "paused": false,
+     "next_run_at": "2026-11-20T13:30:00.000Z",
+     "next_trigger": "retry",
+     "waiting_since": null,
+     "running": {
+      "trigger": "retry",
+      "started_at": "2026-11-20T15:00:00.000Z"
+     },
+     "last_run": null,
+     "failures": 2,
+     "held": null
+    },
+    "start": "retry"
+   }
+  },
+  {
+   "name": "paused",
+   "state": {
+    "version": 1,
+    "paused": true,
+    "next_run_at": "2026-11-20T14:50:00.000Z",
+    "next_trigger": "scheduled",
+    "waiting_since": null,
+    "running": null,
+    "last_run": null,
+    "failures": 0,
+    "held": null
+   },
+   "now": "2026-11-20T15:00:00.000Z",
+   "ready": true,
+   "settings": {
+    "intervalMinutes": 60,
+    "runOnLaunch": true
+   },
+   "step": {
+    "state": {
+     "version": 1,
+     "paused": true,
+     "next_run_at": "2026-11-20T14:50:00.000Z",
+     "next_trigger": "scheduled",
+     "waiting_since": null,
+     "running": null,
+     "last_run": null,
+     "failures": 0,
+     "held": null
+    }
+   }
+  },
+  {
+   "name": "already running",
+   "state": {
+    "version": 1,
+    "paused": false,
+    "next_run_at": "2026-11-20T14:50:00.000Z",
+    "next_trigger": "scheduled",
+    "waiting_since": null,
+    "running": {
+     "trigger": "scheduled",
+     "started_at": "2026-11-20T14:59:00.000Z"
+    },
+    "last_run": null,
+    "failures": 0,
+    "held": null
+   },
+   "now": "2026-11-20T15:00:00.000Z",
+   "ready": true,
+   "settings": {
+    "intervalMinutes": 60,
+    "runOnLaunch": true
+   },
+   "step": {
+    "state": {
+     "version": 1,
+     "paused": false,
+     "next_run_at": "2026-11-20T14:50:00.000Z",
+     "next_trigger": "scheduled",
+     "waiting_since": null,
+     "running": {
+      "trigger": "scheduled",
+      "started_at": "2026-11-20T14:59:00.000Z"
+     },
+     "last_run": null,
+     "failures": 0,
+     "held": null
+    }
+   }
+  },
+  {
+   "name": "not ready: waits",
+   "state": {
+    "version": 1,
+    "paused": false,
+    "next_run_at": "2026-11-20T14:50:00.000Z",
+    "next_trigger": "scheduled",
+    "waiting_since": null,
+    "running": null,
+    "last_run": null,
+    "failures": 0,
+    "held": null
+   },
+   "now": "2026-11-20T15:00:00.000Z",
+   "ready": false,
+   "settings": {
+    "intervalMinutes": 60,
+    "runOnLaunch": true
+   },
+   "step": {
+    "state": {
+     "version": 1,
+     "paused": false,
+     "next_run_at": "2026-11-20T14:50:00.000Z",
+     "next_trigger": "scheduled",
+     "waiting_since": "2026-11-20T15:00:00.000Z",
+     "running": null,
+     "last_run": null,
+     "failures": 0,
+     "held": null
+    }
+   }
+  },
+  {
+   "name": "not ready, already waiting",
+   "state": {
+    "version": 1,
+    "paused": false,
+    "next_run_at": "2026-11-20T14:50:00.000Z",
+    "next_trigger": "scheduled",
+    "waiting_since": "2026-11-20T14:55:00.000Z",
+    "running": null,
+    "last_run": null,
+    "failures": 0,
+    "held": null
+   },
+   "now": "2026-11-20T15:00:00.000Z",
+   "ready": false,
+   "settings": {
+    "intervalMinutes": 60,
+    "runOnLaunch": true
+   },
+   "step": {
+    "state": {
+     "version": 1,
+     "paused": false,
+     "next_run_at": "2026-11-20T14:50:00.000Z",
+     "next_trigger": "scheduled",
+     "waiting_since": "2026-11-20T14:55:00.000Z",
+     "running": null,
+     "last_run": null,
+     "failures": 0,
+     "held": null
+    }
+   }
+  },
+  {
+   "name": "ready after waiting: not missed",
+   "state": {
+    "version": 1,
+    "paused": false,
+    "next_run_at": "2026-11-20T14:30:00.000Z",
+    "next_trigger": "scheduled",
+    "waiting_since": "2026-11-20T14:35:00.000Z",
+    "running": null,
+    "last_run": null,
+    "failures": 0,
+    "held": null
+   },
+   "now": "2026-11-20T15:00:00.000Z",
+   "ready": true,
+   "settings": {
+    "intervalMinutes": 60,
+    "runOnLaunch": true
+   },
+   "step": {
+    "state": {
+     "version": 1,
+     "paused": false,
+     "next_run_at": "2026-11-20T14:30:00.000Z",
+     "next_trigger": "scheduled",
+     "waiting_since": null,
+     "running": {
+      "trigger": "scheduled",
+      "started_at": "2026-11-20T15:00:00.000Z"
+     },
+     "last_run": null,
+     "failures": 0,
+     "held": null
+    },
+    "start": "scheduled"
+   }
+  },
+  {
+   "name": "clock set back: the last check ends later",
+   "state": {
+    "version": 1,
+    "paused": false,
+    "next_run_at": "2026-11-20T18:20:00.000Z",
+    "next_trigger": "scheduled",
+    "waiting_since": null,
+    "running": null,
+    "last_run": {
+     "trigger": "scheduled",
+     "started_at": "2026-11-20T17:00:00.000Z",
+     "finished_at": "2026-11-20T17:00:00.000Z",
+     "outcome": "ok"
+    },
+    "failures": 0,
+    "held": null
+   },
+   "now": "2026-11-20T15:00:00.000Z",
+   "ready": true,
+   "settings": {
+    "intervalMinutes": 60,
+    "runOnLaunch": true
+   },
+   "step": {
+    "state": {
+     "version": 1,
+     "paused": false,
+     "next_run_at": "2026-11-20T15:00:00.000Z",
+     "next_trigger": "launch",
+     "waiting_since": null,
+     "running": {
+      "trigger": "launch",
+      "started_at": "2026-11-20T15:00:00.000Z"
+     },
+     "last_run": {
+      "trigger": "scheduled",
+      "started_at": "2026-11-20T17:00:00.000Z",
+      "finished_at": "2026-11-20T17:00:00.000Z",
+      "outcome": "ok"
+     },
+     "failures": 0,
+     "held": null
+    },
+    "start": "launch"
+   }
+  },
+  {
+   "name": "clock set back: next check too far off",
+   "state": {
+    "version": 1,
+    "paused": false,
+    "next_run_at": "2026-11-20T18:20:00.000Z",
+    "next_trigger": "scheduled",
+    "waiting_since": null,
+    "running": null,
+    "last_run": null,
+    "failures": 0,
+    "held": null
+   },
+   "now": "2026-11-20T15:00:00.000Z",
+   "ready": true,
+   "settings": {
+    "intervalMinutes": 60,
+    "runOnLaunch": true
+   },
+   "step": {
+    "state": {
+     "version": 1,
+     "paused": false,
+     "next_run_at": "2026-11-20T15:00:00.000Z",
+     "next_trigger": "launch",
+     "waiting_since": null,
+     "running": {
+      "trigger": "launch",
+      "started_at": "2026-11-20T15:00:00.000Z"
+     },
+     "last_run": null,
+     "failures": 0,
+     "held": null
+    },
+    "start": "launch"
+   }
+  },
+  {
+   "name": "a little clock drift: not set back",
+   "state": {
+    "version": 1,
+    "paused": false,
+    "next_run_at": "2026-11-20T16:10:00.000Z",
+    "next_trigger": "scheduled",
+    "waiting_since": null,
+    "running": null,
+    "last_run": {
+     "trigger": "scheduled",
+     "started_at": "2026-11-20T15:10:00.000Z",
+     "finished_at": "2026-11-20T15:10:00.000Z",
+     "outcome": "ok"
+    },
+    "failures": 0,
+    "held": null
+   },
+   "now": "2026-11-20T15:00:00.000Z",
+   "ready": true,
+   "settings": {
+    "intervalMinutes": 60,
+    "runOnLaunch": true
+   },
+   "step": {
+    "state": {
+     "version": 1,
+     "paused": false,
+     "next_run_at": "2026-11-20T16:10:00.000Z",
+     "next_trigger": "scheduled",
+     "waiting_since": null,
+     "running": null,
+     "last_run": {
+      "trigger": "scheduled",
+      "started_at": "2026-11-20T15:10:00.000Z",
+      "finished_at": "2026-11-20T15:10:00.000Z",
+      "outcome": "ok"
+     },
+     "failures": 0,
+     "held": null
+    }
+   }
+  },
+  {
+   "name": "a retry's long wait is possible",
+   "state": {
+    "version": 1,
+    "paused": false,
+    "next_run_at": "2026-11-20T18:20:00.000Z",
+    "next_trigger": "retry",
+    "waiting_since": null,
+    "running": null,
+    "last_run": null,
+    "failures": 6,
+    "held": null
+   },
+   "now": "2026-11-20T15:00:00.000Z",
+   "ready": true,
+   "settings": {
+    "intervalMinutes": 60,
+    "runOnLaunch": true
+   },
+   "step": {
+    "state": {
+     "version": 1,
+     "paused": false,
+     "next_run_at": "2026-11-20T18:20:00.000Z",
+     "next_trigger": "retry",
+     "waiting_since": null,
+     "running": null,
+     "last_run": null,
+     "failures": 6,
+     "held": null
+    }
+   }
+  },
+  {
+   "name": "every 15 minutes",
+   "state": {
+    "version": 1,
+    "paused": false,
+    "next_run_at": "2026-11-20T14:59:00.000Z",
+    "next_trigger": "scheduled",
+    "waiting_since": null,
+    "running": null,
+    "last_run": null,
+    "failures": 0,
+    "held": null
+   },
+   "now": "2026-11-20T15:00:00.000Z",
+   "ready": true,
+   "settings": {
+    "intervalMinutes": 15,
+    "runOnLaunch": false
+   },
+   "step": {
+    "state": {
+     "version": 1,
+     "paused": false,
+     "next_run_at": "2026-11-20T14:59:00.000Z",
+     "next_trigger": "scheduled",
+     "waiting_since": null,
+     "running": {
+      "trigger": "scheduled",
+      "started_at": "2026-11-20T15:00:00.000Z"
+     },
+     "last_run": null,
+     "failures": 0,
+     "held": null
+    },
+    "start": "scheduled"
+   }
+  },
+  {
+   "name": "a launch check due",
+   "state": {
+    "version": 1,
+    "paused": false,
+    "next_run_at": "2026-11-20T14:58:00.000Z",
+    "next_trigger": "launch",
+    "waiting_since": null,
+    "running": null,
+    "last_run": null,
+    "failures": 0,
+    "held": null
+   },
+   "now": "2026-11-20T15:00:00.000Z",
+   "ready": true,
+   "settings": {
+    "intervalMinutes": 60,
+    "runOnLaunch": true
+   },
+   "step": {
+    "state": {
+     "version": 1,
+     "paused": false,
+     "next_run_at": "2026-11-20T14:58:00.000Z",
+     "next_trigger": "launch",
+     "waiting_since": null,
+     "running": {
+      "trigger": "launch",
+      "started_at": "2026-11-20T15:00:00.000Z"
+     },
+     "last_run": null,
+     "failures": 0,
+     "held": null
+    },
+    "start": "launch"
+   }
+  },
+  {
+   "name": "a next check time that isn't one",
+   "state": {
+    "version": 1,
+    "paused": false,
+    "next_run_at": "2026-11-20T15:00:00+0é00",
+    "next_trigger": "scheduled",
+    "waiting_since": null,
+    "running": null,
+    "last_run": null,
+    "failures": 0,
+    "held": null
+   },
+   "now": "2026-11-20T15:00:00.000Z",
+   "ready": true,
+   "settings": {
+    "intervalMinutes": 60,
+    "runOnLaunch": true
+   },
+   "step": {
+    "state": {
+     "version": 1,
+     "paused": false,
+     "next_run_at": "2026-11-20T15:00:00+0é00",
+     "next_trigger": "scheduled",
+     "waiting_since": null,
+     "running": {
+      "trigger": "scheduled",
+      "started_at": "2026-11-20T15:00:00.000Z"
+     },
+     "last_run": null,
+     "failures": 0,
+     "held": null
+    },
+    "start": "scheduled"
+   }
+  },
+  {
+   "name": "a last check that ended at a time that isn't one",
+   "state": {
+    "version": 1,
+    "paused": false,
+    "next_run_at": "2026-11-20T15:10:00.000Z",
+    "next_trigger": "scheduled",
+    "waiting_since": null,
+    "running": null,
+    "last_run": {
+     "trigger": "scheduled",
+     "started_at": "2026-11-20T14:10:00.000Z",
+     "finished_at": "2026-11-20T15:00:00é",
+     "outcome": "ok"
+    },
+    "failures": 0,
+    "held": null
+   },
+   "now": "2026-11-20T15:00:00.000Z",
+   "ready": true,
+   "settings": {
+    "intervalMinutes": 60,
+    "runOnLaunch": true
+   },
+   "step": {
+    "state": {
+     "version": 1,
+     "paused": false,
+     "next_run_at": "2026-11-20T15:10:00.000Z",
+     "next_trigger": "scheduled",
+     "waiting_since": null,
+     "running": null,
+     "last_run": {
+      "trigger": "scheduled",
+      "started_at": "2026-11-20T14:10:00.000Z",
+      "finished_at": "2026-11-20T15:00:00é",
+      "outcome": "ok"
+     },
+     "failures": 0,
+     "held": null
+    }
+   }
+  }
+ ],
+ "finishes": [
+  {
+   "name": "finished",
+   "state": {
+    "version": 1,
+    "paused": false,
+    "next_run_at": null,
+    "next_trigger": "scheduled",
+    "waiting_since": null,
+    "running": {
+     "trigger": "closed",
+     "started_at": "2026-11-20T14:58:00.000Z"
+    },
+    "last_run": null,
+    "failures": 0,
+    "held": null
+   },
+   "now": "2026-11-20T15:00:00.000Z",
+   "settings": {
+    "intervalMinutes": 60,
+    "runOnLaunch": true
+   },
+   "result": {
+    "ok": true
+   },
+   "state_after": {
+    "version": 1,
+    "paused": false,
+    "next_run_at": "2026-11-20T16:00:00.000Z",
+    "next_trigger": "scheduled",
+    "waiting_since": null,
+    "running": null,
+    "last_run": {
+     "trigger": "closed",
+     "started_at": "2026-11-20T14:58:00.000Z",
+     "finished_at": "2026-11-20T15:00:00.000Z",
+     "outcome": "ok"
+    },
+    "failures": 0,
+    "held": null
+   }
+  },
+  {
+   "name": "failed once",
+   "state": {
+    "version": 1,
+    "paused": false,
+    "next_run_at": null,
+    "next_trigger": "scheduled",
+    "waiting_since": null,
+    "running": {
+     "trigger": "closed",
+     "started_at": "2026-11-20T14:58:00.000Z"
+    },
+    "last_run": null,
+    "failures": 0,
+    "held": null
+   },
+   "now": "2026-11-20T15:00:00.000Z",
+   "settings": {
+    "intervalMinutes": 60,
+    "runOnLaunch": true
+   },
+   "result": {
+    "ok": false,
+    "problem": "Planning Center couldn't be read."
+   },
+   "state_after": {
+    "version": 1,
+    "paused": false,
+    "next_run_at": "2026-11-20T15:05:00.000Z",
+    "next_trigger": "retry",
+    "waiting_since": null,
+    "running": null,
+    "last_run": {
+     "trigger": "closed",
+     "started_at": "2026-11-20T14:58:00.000Z",
+     "finished_at": "2026-11-20T15:00:00.000Z",
+     "outcome": "failed",
+     "problem": "Planning Center couldn't be read."
+    },
+    "failures": 1,
+    "held": null
+   }
+  },
+  {
+   "name": "failed a fourth time",
+   "state": {
+    "version": 1,
+    "paused": false,
+    "next_run_at": null,
+    "next_trigger": "scheduled",
+    "waiting_since": null,
+    "running": {
+     "trigger": "retry",
+     "started_at": "2026-11-20T14:58:00.000Z"
+    },
+    "last_run": null,
+    "failures": 3,
+    "held": null
+   },
+   "now": "2026-11-20T15:00:00.000Z",
+   "settings": {
+    "intervalMinutes": 60,
+    "runOnLaunch": true
+   },
+   "result": {
+    "ok": false,
+    "problem": "x"
+   },
+   "state_after": {
+    "version": 1,
+    "paused": false,
+    "next_run_at": "2026-11-20T15:40:00.000Z",
+    "next_trigger": "retry",
+    "waiting_since": null,
+    "running": null,
+    "last_run": {
+     "trigger": "retry",
+     "started_at": "2026-11-20T14:58:00.000Z",
+     "finished_at": "2026-11-20T15:00:00.000Z",
+     "outcome": "failed",
+     "problem": "x"
+    },
+    "failures": 4,
+    "held": null
+   }
+  },
+  {
+   "name": "finished while paused",
+   "state": {
+    "version": 1,
+    "paused": true,
+    "next_run_at": null,
+    "next_trigger": "scheduled",
+    "waiting_since": null,
+    "running": {
+     "trigger": "manual",
+     "started_at": "2026-11-20T14:58:00.000Z",
+     "by": "person"
+    },
+    "last_run": null,
+    "failures": 0,
+    "held": null
+   },
+   "now": "2026-11-20T15:00:00.000Z",
+   "settings": {
+    "intervalMinutes": 60,
+    "runOnLaunch": true
+   },
+   "result": {
+    "ok": true
+   },
+   "state_after": {
+    "version": 1,
+    "paused": true,
+    "next_run_at": null,
+    "next_trigger": "scheduled",
+    "waiting_since": null,
+    "running": null,
+    "last_run": {
+     "trigger": "manual",
+     "started_at": "2026-11-20T14:58:00.000Z",
+     "by": "person",
+     "finished_at": "2026-11-20T15:00:00.000Z",
+     "outcome": "ok"
+    },
+    "failures": 0,
+    "held": null
+   }
+  },
+  {
+   "name": "nothing running",
+   "state": {
+    "version": 1,
+    "paused": false,
+    "next_run_at": null,
+    "next_trigger": "scheduled",
+    "waiting_since": null,
+    "running": null,
+    "last_run": null,
+    "failures": 0,
+    "held": null
+   },
+   "now": "2026-11-20T15:00:00.000Z",
+   "settings": {
+    "intervalMinutes": 60,
+    "runOnLaunch": true
+   },
+   "result": {
+    "ok": true
+   },
+   "state_after": {
+    "version": 1,
+    "paused": false,
+    "next_run_at": null,
+    "next_trigger": "scheduled",
+    "waiting_since": null,
+    "running": null,
+    "last_run": null,
+    "failures": 0,
+    "held": null
+   }
+  }
+ ],
+ "retries": [
+  {
+   "failures": 0,
+   "interval_minutes": 60,
+   "delay_ms": 300000
+  },
+  {
+   "failures": 1,
+   "interval_minutes": 60,
+   "delay_ms": 300000
+  },
+  {
+   "failures": 2,
+   "interval_minutes": 60,
+   "delay_ms": 600000
+  },
+  {
+   "failures": 3,
+   "interval_minutes": 60,
+   "delay_ms": 1200000
+  },
+  {
+   "failures": 6,
+   "interval_minutes": 60,
+   "delay_ms": 9600000
+  },
+  {
+   "failures": 12,
+   "interval_minutes": 60,
+   "delay_ms": 14400000
+  },
+  {
+   "failures": 7,
+   "interval_minutes": 600,
+   "delay_ms": 19200000
+  },
+  {
+   "failures": 40,
+   "interval_minutes": 600,
+   "delay_ms": 36000000
+  }
+ ],
+ "closed": [
+  {
+   "name": "due",
+   "state": {
+    "version": 1,
+    "paused": false,
+    "next_run_at": "2026-11-20T14:50:00.000Z",
+    "next_trigger": "scheduled",
+    "waiting_since": null,
+    "running": null,
+    "last_run": null,
+    "failures": 0,
+    "held": null
+   },
+   "now": "2026-11-20T15:00:00.000Z",
+   "ready": true,
+   "settings": {
+    "intervalMinutes": 60,
+    "runOnLaunch": true
+   },
+   "due": true
+  },
+  {
+   "name": "not set up",
+   "state": {
+    "version": 1,
+    "paused": false,
+    "next_run_at": "2026-11-20T14:50:00.000Z",
+    "next_trigger": "scheduled",
+    "waiting_since": null,
+    "running": null,
+    "last_run": null,
+    "failures": 0,
+    "held": null
+   },
+   "now": "2026-11-20T15:00:00.000Z",
+   "ready": false,
+   "settings": {
+    "intervalMinutes": 60,
+    "runOnLaunch": true
+   },
+   "due": false
+  },
+  {
+   "name": "paused",
+   "state": {
+    "version": 1,
+    "paused": true,
+    "next_run_at": "2026-11-20T14:50:00.000Z",
+    "next_trigger": "scheduled",
+    "waiting_since": null,
+    "running": null,
+    "last_run": null,
+    "failures": 0,
+    "held": null
+   },
+   "now": "2026-11-20T15:00:00.000Z",
+   "ready": true,
+   "settings": {
+    "intervalMinutes": 60,
+    "runOnLaunch": true
+   },
+   "due": false
+  },
+  {
+   "name": "a check under way",
+   "state": {
+    "version": 1,
+    "paused": false,
+    "next_run_at": "2026-11-20T14:50:00.000Z",
+    "next_trigger": "scheduled",
+    "waiting_since": null,
+    "running": {
+     "trigger": "closed",
+     "started_at": "2026-11-20T14:55:00.000Z"
+    },
+    "last_run": null,
+    "failures": 0,
+    "held": null
+   },
+   "now": "2026-11-20T15:00:00.000Z",
+   "ready": true,
+   "settings": {
+    "intervalMinutes": 60,
+    "runOnLaunch": true
+   },
+   "due": false
+  },
+  {
+   "name": "a check cut off long ago",
+   "state": {
+    "version": 1,
+    "paused": false,
+    "next_run_at": "2026-11-20T14:50:00.000Z",
+    "next_trigger": "scheduled",
+    "waiting_since": null,
+    "running": {
+     "trigger": "closed",
+     "started_at": "2026-11-20T14:49:00.000Z"
+    },
+    "last_run": null,
+    "failures": 0,
+    "held": null
+   },
+   "now": "2026-11-20T15:00:00.000Z",
+   "ready": true,
+   "settings": {
+    "intervalMinutes": 60,
+    "runOnLaunch": true
+   },
+   "due": true
+  },
+  {
+   "name": "a check that began a little later than now: drift",
+   "state": {
+    "version": 1,
+    "paused": false,
+    "next_run_at": "2026-11-20T14:50:00.000Z",
+    "next_trigger": "scheduled",
+    "waiting_since": null,
+    "running": {
+     "trigger": "closed",
+     "started_at": "2026-11-20T15:10:00.000Z"
+    },
+    "last_run": null,
+    "failures": 0,
+    "held": null
+   },
+   "now": "2026-11-20T15:00:00.000Z",
+   "ready": true,
+   "settings": {
+    "intervalMinutes": 60,
+    "runOnLaunch": true
+   },
+   "due": false
+  },
+  {
+   "name": "a check that begins hours from now: the clock was set back",
+   "state": {
+    "version": 1,
+    "paused": false,
+    "next_run_at": "2026-11-20T14:50:00.000Z",
+    "next_trigger": "scheduled",
+    "waiting_since": null,
+    "running": {
+     "trigger": "closed",
+     "started_at": "2026-11-20T18:00:00.000Z"
+    },
+    "last_run": null,
+    "failures": 0,
+    "held": null
+   },
+   "now": "2026-11-20T15:00:00.000Z",
+   "ready": true,
+   "settings": {
+    "intervalMinutes": 60,
+    "runOnLaunch": true
+   },
+   "due": true
+  },
+  {
+   "name": "a check whose start isn't a time",
+   "state": {
+    "version": 1,
+    "paused": false,
+    "next_run_at": "2026-11-20T14:50:00.000Z",
+    "next_trigger": "scheduled",
+    "waiting_since": null,
+    "running": {
+     "trigger": "closed",
+     "started_at": "2026-11-20T15:00:00+0é00"
+    },
+    "last_run": null,
+    "failures": 0,
+    "held": null
+   },
+   "now": "2026-11-20T15:00:00.000Z",
+   "ready": true,
+   "settings": {
+    "intervalMinutes": 60,
+    "runOnLaunch": true
+   },
+   "due": false
+  },
+  {
+   "name": "a next check time that isn't one",
+   "state": {
+    "version": 1,
+    "paused": false,
+    "next_run_at": "2026-11-20T15:00:00+0é00",
+    "next_trigger": "scheduled",
+    "waiting_since": null,
+    "running": null,
+    "last_run": null,
+    "failures": 0,
+    "held": null
+   },
+   "now": "2026-11-20T15:00:00.000Z",
+   "ready": true,
+   "settings": {
+    "intervalMinutes": 60,
+    "runOnLaunch": true
+   },
+   "due": true
+  }
+ ]
+}

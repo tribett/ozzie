@@ -7,12 +7,17 @@ import { describe, expect, it, vi } from "vitest";
 import { installFakeDom } from "./fake-dom.js";
 
 type Status = { state: string; organization: string; checked_at_ms: number | null; source: string; problem: unknown; organization_name?: string };
-const native = vi.hoisted(() => ({ status: null as Status | null, calls: [] as string[] }));
+const native = vi.hoisted(() => ({ status: null as Status | null, calls: [] as string[], holdOpen: null as Promise<void> | null }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (command: string) => {
     native.calls.push(command);
     if (command === "planning_center_app") return true;
-    if (command === "connect_planning_center_app") { native.status = { state: "waiting", organization: "", checked_at_ms: null, source: "", problem: null }; return native.status; }
+    if (command === "connect_planning_center_app") {
+      if (native.holdOpen) await native.holdOpen;
+      if (native.status?.state === "connected") return native.status;
+      native.status = { state: "waiting", organization: "", checked_at_ms: null, source: "", problem: null };
+      return native.status;
+    }
     if (command === "connection_status") return native.status;
     if (command === "cancel_connection") { native.status = { state: "cancelled", organization: "", checked_at_ms: null, source: "", problem: null }; return null; }
     return new Promise(() => {});
@@ -45,10 +50,10 @@ const resultOf = (c: SundayCapture): ResultView => {
   return { brief, capture: c, counts: { decisions: counts.decisions, looks: counts.looks }, lines: decisionLines(decided.items, { rooms: 0, followUps: 0 }, "America/Chicago").named };
 };
 
-async function run(services: unknown[]) {
+async function run(services: unknown[], cards = 0) {
   const { act } = await import("react");
   const { createRoot } = await import("react-dom/client");
-  native.status = null; native.calls = [];
+  native.status = null; native.calls = []; native.holdOpen = null;
   const kept = new Map<string, string>();
   const memory = setupMemory({ getItem: k => kept.get(k) ?? null, setItem: (k, v) => { kept.set(k, v); } });
   const fake = fakeNative({ pick_service: pickReply(...services) });
@@ -61,7 +66,7 @@ async function run(services: unknown[]) {
     const [result, setResult] = React.useState<ResultView | null>(null);
     setStatusOutside = setStatus;
     return React.createElement(FirstRun, {
-      status, settings, onSettings: setSettings, onStatus: s => setStatus(s), start: "first", bridge: fake.bridge, memory, builtIn: true,
+      cards, status, settings, onSettings: setSettings, onStatus: s => setStatus(s), start: "first", bridge: fake.bridge, memory, builtIn: true,
       read: async () => { const c = { ...nov22Capture(), plan_id: settings.planId || "92902197" }; setResult(resultOf(c)); return c; },
       result, rules: false, intervalMinutes: 60, nowMs: Date.parse("2026-11-20T15:00:00Z"), onExample() {}, onLeave: left, onDeferred() {},
       renderAi: done => React.createElement("div", null, React.createElement("p", null, "Ozzie can do more with AI"),
@@ -167,6 +172,125 @@ describe("first run, end to end on a fake native side", () => {
     expect(r.seen()).toContain("Next, allow Ozzie to read your Planning Center");
     expect(r.seen()).toContain("Nothing was connected.");
     expect(r.left).not.toHaveBeenCalled();
+    await r.unmount();
+  });
+
+  it("while opening or reopening on this Mac, WaitingStep disables Open the page again and Cancel as on main (review round 11, finding 1)", async () => {
+    const r = await run([SUNDAY_MORNING]);
+    await r.click("Next"); await r.click("Next"); await r.click("Get started");
+    await r.click("Open Planning Center in my browser");
+    expect(r.seen()).toContain("Waiting for you to choose Allow in your browser");
+
+    const disabledOf = (label: string) => {
+      const b = dom.button(label) as unknown as { hasAttribute?: (name: string) => boolean } | null;
+      expect(b, label).not.toBeNull();
+      return Boolean(b?.hasAttribute?.("disabled"));
+    };
+    expect(disabledOf("Open the page again")).toBe(false);
+    expect(disabledOf("Cancel")).toBe(false);
+
+    let release!: () => void;
+    native.holdOpen = new Promise<void>(resolve => { release = resolve; });
+    const { act } = await import("react");
+    await act(async () => {
+      dom.press(dom.button("Open the page again")!);
+      await tick();
+    });
+
+    // While connect_planning_center_app has not answered yet, both waiting-screen buttons must disable on Mac.
+    expect(disabledOf("Open the page again")).toBe(true);
+    expect(disabledOf("Cancel")).toBe(true);
+
+    native.holdOpen = null;
+    await act(async () => { release(); await tick(); await tick(); });
+    expect(disabledOf("Open the page again")).toBe(false);
+    expect(disabledOf("Cancel")).toBe(false);
+
+    await r.click("Cancel");
+    expect(r.seen()).toContain("Nothing was connected.");
+    await r.unmount();
+  });
+
+  it("keeps open cards when declining to disconnect the wrong church", async () => {
+    const r = await run([SATURDAY_NIGHT, SUNDAY_MORNING], 1);
+    try {
+      await r.click("Next"); await r.click("Next"); await r.click("Get started");
+      await r.click("Open Planning Center in my browser");
+      await r.allow();
+      await r.click("This isn't my church");
+      await r.click("Disconnect and try again");
+      expect(native.calls).not.toContain("disconnect_planning_center");
+      await r.click("Keep the cards and stay connected");
+      expect(native.calls).not.toContain("disconnect_planning_center");
+    } finally { await r.unmount(); }
+  });
+
+  it("while opening on this Mac, NotMyChurchSheet disables Disconnect and try again until the opening command answers (review round 12, finding 1)", async () => {
+    const r = await run([SATURDAY_NIGHT, SUNDAY_MORNING]);
+    try {
+      await r.click("Next"); await r.click("Next"); await r.click("Get started");
+
+      let release!: () => void;
+      native.holdOpen = new Promise<void>(resolve => { release = resolve; });
+      const { act } = await import("react");
+      await act(async () => {
+        dom.press(dom.button("Open Planning Center in my browser")!);
+        await tick();
+      });
+
+      // Connected arrives before the opening command itself has resolved.
+      await r.allow();
+      await r.click("This isn't my church");
+      expect(r.seen()).toContain("Disconnect Fictional Grace Church?");
+
+      const disabledOf = (label: string) => {
+        const b = dom.button(label) as unknown as { hasAttribute?: (name: string) => boolean } | null;
+        expect(b, label).not.toBeNull();
+        return Boolean(b?.hasAttribute?.("disabled"));
+      };
+      expect(disabledOf("Disconnect and try again")).toBe(true);
+
+      native.holdOpen = null;
+      await act(async () => { release(); await tick(); await tick(); });
+      expect(disabledOf("Disconnect and try again")).toBe(false);
+    } finally {
+      native.holdOpen = null;
+      await r.unmount();
+    }
+  });
+
+  it("while opening on this Mac, going Back and Get started again keeps the open button disabled until the earlier open answers (review round 12, finding 2)", async () => {
+    const r = await run([SUNDAY_MORNING]);
+    await r.click("Next"); await r.click("Next"); await r.click("Get started");
+
+    let release!: () => void;
+    native.holdOpen = new Promise<void>(resolve => { release = resolve; });
+    const { act } = await import("react");
+    await act(async () => {
+      dom.press(dom.button("Open Planning Center in my browser")!);
+      await tick();
+    });
+
+    const disabledOf = (label: string) => {
+      const b = dom.button(label) as unknown as { hasAttribute?: (name: string) => boolean } | null;
+      expect(b, label).not.toBeNull();
+      return Boolean(b?.hasAttribute?.("disabled"));
+    };
+    expect(disabledOf("Open Planning Center in my browser")).toBe(true);
+
+    await r.click("Back");
+    expect(r.seen()).toContain("What happens next");
+    await r.click("Get started");
+    expect(r.seen()).toContain("Next, allow Ozzie to read your Planning Center");
+    expect(disabledOf("Open Planning Center in my browser")).toBe(true);
+
+    native.holdOpen = null;
+    await act(async () => { release(); await tick(); await tick(); });
+    expect(r.seen()).toContain("Waiting for you to choose Allow in your browser");
+    expect(disabledOf("Cancel")).toBe(false);
+    await r.click("Cancel");
+    expect(r.seen()).toContain("Next, allow Ozzie to read your Planning Center");
+    expect(native.calls).toContain("cancel_connection");
     await r.unmount();
   });
 });

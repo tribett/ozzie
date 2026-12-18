@@ -3,8 +3,10 @@
 // them (the same count as the sidebar and Today), one Check now for every service, then each service in date order, each
 // headed by its own name with its date, times and findings (sunday-page.tsx `part`). Names are Planning Center's own
 // service names and people's names resolve on this Mac only, as on the one-service page.
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import { SERVICES_QUESTION } from "../../../core/src/service-day.js";
+import { onPhone } from "./phone.js";
+import { SERVICE_UNNAMED } from "./sunday-page.js";
 
 const andList = (items: readonly string[]) => items.length <= 1 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)!}`;
 const things = (n: number) => n === 1 ? "1 thing needs" : `${n} things need`;
@@ -15,7 +17,7 @@ export function acrossText(c: { decisions: number; looks: number }, services: nu
 }
 
 /** One watched service's part of the page: its date to order by ("YYYY-MM-DD", null when not known), its day as said, and the part itself. */
-export interface ServicePart { key: string; date: string | null; dayText: string | null; node: ReactNode }
+export interface ServicePart { key: string; label?: string | null; date: string | null; dayText: string | null; node: ReactNode }
 
 /** Earliest first; a service whose date isn't known yet after the rest, in the order they were added. */
 export const inDateOrder = <T extends Pick<ServicePart, "date">>(parts: readonly T[]): T[] =>
@@ -33,14 +35,20 @@ export function ServicesPage({ parts, counts, controls, watch }: {
   /** Which services Ozzie watches, and Watch another service (watch-another.tsx). */
   watch?: ReactNode;
 }) {
+  const pillBase = useId();
+  const phone = onPhone();
   const ordered = inDateOrder(parts);
   const days = [...new Set(ordered.flatMap(p => p.dayText ? [p.dayText] : []))];
+  const pills = phone && ordered.length >= 2;
   return <div className="col services">
     {days.length > 0 && <p className="eyebrow">{andList(days)}</p>}
     <h1 className="h1">{SERVICES_QUESTION}</h1>
     {counts && <p className="lede">{acrossText(counts, parts.length)}</p>}
     {controls}
-    {ordered.map(p => <div key={p.key} className="service-part-wrap">{p.node}</div>)}
+    {pills && <nav className="phone-service-pills" aria-label="Services">
+      {ordered.map((p, i) => <a key={p.key} href={`#${pillBase}-${i}`} className="phone-service-pill">{p.label ?? SERVICE_UNNAMED}</a>)}
+    </nav>}
+    {ordered.map((p, i) => <div key={p.key} id={pills ? `${pillBase}-${i}` : undefined} className="service-part-wrap">{p.node}</div>)}
     {watch && <section className="stack" aria-labelledby="services-watch-title">
       <h2 id="services-watch-title" className="h3">Which services Ozzie watches</h2>
       {watch}

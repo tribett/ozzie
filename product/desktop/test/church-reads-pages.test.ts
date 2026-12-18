@@ -191,15 +191,45 @@ describe("Today, Sunday and Church rules", () => {
     // Whom a form is for is shown on this Mac, folded away; one whose person isn't named is only counted.
     expect(t).toContain("Who they're for Dana Fictional, Emery Fictional and 1 more not named here");
     // Review J H1: a child's name does arrive in Planning Center's answer and is dropped on arrival, so "never kept".
-    // (Shown once "Where this comes from" is opened, so read from the card's source.)
+    // Shown once "Where this comes from" is opened: pressed below, on a Mac and on a phone.
     const card = readFileSync(new URL("../src/church-reads-view.tsx", import.meta.url), "utf8");
-    expect(card).toContain("never the answers. A child's name is never kept. Names stay on this Mac.");
     expect(card).not.toContain("never read or kept");
     expect(t).not.toContain("Who sent them");
     // Worth a look can be stopped for a team, and never offers to interrupt.
     expect(t).toContain("Stop flagging this");
     expect(t).not.toContain("Always tell me right away");
     expect(t).not.toMatch(FORBIDDEN);
+  });
+
+  it("a form's “Where this comes from”, opened, says the names stay on this Mac, word for word, and on a phone this phone (rendered)", async () => {
+    const before = { window: (globalThis as { window?: unknown }).window, document: (globalThis as { document?: unknown }).document };
+    const { installFakeDom } = await import("./fake-dom.js");
+    const { markPhone } = await import("../src/phone.js");
+    const dom = installFakeDom();
+    const { act } = await import("react");
+    const { createRoot } = await import("react-dom/client");
+    const opened = async (nav: { userAgent: string; maxTouchPoints: number }) => {
+      markPhone({ classList: { add: () => {} } }, nav);
+      const root = createRoot(dom.root as unknown as Element);
+      await act(async () => { root.render(React.createElement(ChurchReadsToday, { capture: church(), rules: kids(), names: church().names ?? {}, now: NOW, feedback: { entries: [], onEntries: () => {} } })); });
+      const all = (n: { childNodes: unknown[] }): { tagName?: string; textContent: string; childNodes: unknown[] }[] =>
+        [n as never, ...n.childNodes.flatMap(c => all(c as never))];
+      for (const b of all(dom.root as never).filter(n => n.tagName === "BUTTON" && n.textContent.trim() === "Where this comes from")) {
+        await act(async () => { dom.press(b as never); });
+      }
+      const seen = dom.seen();
+      await act(async () => { root.unmount(); });
+      return seen;
+    };
+    try {
+      expect(await opened({ userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", maxTouchPoints: 0 }))
+        .toContain("Ozzie reads when each was sent and whom it's for, never the answers. A child's name is never kept. Names stay on this Mac.");
+      expect(await opened({ userAgent: "Mozilla/5.0 (Linux; Android 16; Pixel 10) Mobile", maxTouchPoints: 5 }))
+        .toContain("Ozzie reads when each was sent and whom it's for, never the answers. A child's name is never kept. Names stay on this phone.");
+    } finally {
+      markPhone({ classList: { add: () => {} } }, { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", maxTouchPoints: 0 });
+      Object.assign(globalThis, before);
+    }
   });
 
   it("Today shows nothing for a check without church reads, and what wasn't checked when a read failed", () => {

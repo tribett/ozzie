@@ -459,6 +459,7 @@ body { background: #FAF6EE; }
 .oz .cards-lines { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .oz .cards-line { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; padding: 6px 0; border-top: 1px solid var(--line); }
 .oz .cards-line-t { flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; font-size: var(--t-sm); }
+.oz .cards-line-use { flex: 0 0 auto; display: flex; }
 .oz .cards-line select.input { width: auto; flex: 0 0 auto; min-height: 44px; min-width: 44px; padding-top: 6px; padding-bottom: 6px; }
 .oz .cards-followup { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; border-radius: 10px; border-left: 3px solid var(--accent); background: var(--accent-tint); color: var(--ink); }
 .oz .cards-followup h3 { font-size: var(--t-md); line-height: 1.3; margin: 0; }
@@ -559,6 +560,7 @@ body { background: #FAF6EE; }
 .oz .settings-index ul { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr)); gap: 4px 16px; }
 .oz .settings-index a { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 8px; border-radius: 8px; color: var(--accent-ink); font-weight: 600; text-decoration: none; }
 .oz .settings-index a:hover { background: var(--accent-tint); text-decoration: underline; text-underline-offset: 3px; }
+@media (prefers-contrast: more) { .oz .settings-index a { text-decoration: underline; text-underline-offset: 3px; } }
 .oz .settings-index a .ic { color: var(--ink-3); }
 /* Sunday's "Live read from Planning Center…" line wraps its words beside its tick, not under it, at large text sizes. */
 .oz .checkline.evidence { flex-wrap: nowrap; align-items: flex-start; }
@@ -610,3 +612,27 @@ body { background: #FAF6EE; }
 .oz .change-card .change-more > p.small { margin-top: 4px; color: var(--ink-2); }
 .oz .change-part { white-space: nowrap; }
 .oz .change-recheck { margin-top: 12px; }
+/* Phones (issue 76; phone.ts, docs/planning/mobile-basics.md). Only under html.on-phone, which the Mac never gets, so the Mac
+   lays out as before. The page fills the whole screen (index.html's viewport-fit=cover) and keeps its own words out of
+   the status bar, the notch and the home indicator with the safe-area insets; the colour runs on under them. */
+html.on-phone .oz.app { height: 100vh; height: 100dvh; padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); }
+html.on-phone .oz .main { padding-bottom: calc(64px + env(safe-area-inset-bottom)); }
+html.on-phone .oz .ask-panel { padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
+html.on-phone .oz .ai-sheet-back, html.on-phone .oz .fr-sheet-back, html.on-phone .oz .people-scrim, html.on-phone .oz .quit-scrim {
+  padding: calc(16px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) calc(16px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left)); }
+@media (max-width: 760px) {
+  /* The bar across the top: Ozzie, Find and Menu on the first row; the church in use and Ask Ozzie under them. Find keeps
+     its word, as every sidebar item does at every width (readability.test.ts), and drops ⌘K, a Mac key. */
+  /* The bar's own colour runs up under the status bar. */
+  html.on-phone .oz.app { padding-top: 0; }
+  html.on-phone .oz .side { padding: calc(6px + env(safe-area-inset-top)) 12px 8px; gap: 6px 8px; }
+  html.on-phone .oz .side-find { order: 1; margin-left: auto; min-height: 44px; padding: 0 10px; }
+  html.on-phone .oz .side-find-key { display: none; }
+  html.on-phone .oz .side-menu { order: 2; }
+  html.on-phone .oz .side-bar-org { order: 3; flex: 1 1 55%; }
+  html.on-phone .oz .side .ask-entry { order: 4; }
+  html.on-phone .oz .side.is-menu .side-pages { max-height: calc(100vh - 120px - env(safe-area-inset-top)); }
+  @supports (height: 100dvh) { html.on-phone .oz .side.is-menu .side-pages { max-height: calc(100dvh - 120px - env(safe-area-inset-top)); } }
+  html.on-phone .oz .find-scrim { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  html.on-phone .oz .ask-panel { width: 100%; }
+}

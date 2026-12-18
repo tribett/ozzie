@@ -314,7 +314,7 @@ describe("App passes list state only to the Church lists page, the box beside a 
   it("App: the controller, reading when Sunday or Church lists is in front, the page, and the slot", () => {
     const allowed = [
       /^import \{ createChurchSources, useChurchSources \} from "\.\/church-sources\.js";$/u,
-      /^import \{ ChurchListsPage \} from "\.\/church-lists-page\.js";$/u,
+      /^import \{ ChurchListsPage, LISTS_STAYS_PHONE \} from "\.\/church-lists-page\.js";$/u,
       /^import \{ ChurchOwnWords \} from "\.\/church-own-words\.js";$/u,
       /^ {2}const \[churchSources\] = useState\(\(\) => createChurchSources\(\)\);$/u,
       /^ {2}const sourcesState = useChurchSources\(churchSources\);$/u,
@@ -323,7 +323,10 @@ describe("App passes list state only to the Church lists page, the box beside a 
       /^ {2}useEffect\(\(\) => \{ if \(\(page === "sunday" \|\| page === "lists"\) && visible\) void churchSources\.readIfOld\(\); \}, \[page, visible, churchSources\]\);$/u,
       // The box's Open (a section of notes, or the whole list) opens Church lists there.
       /^ {10}beside=\{card => <ChurchOwnWords state=\{sourcesState\} card=\{card\} onOpen=\{target => \{ churchSources\.focus\(target\); setPage\("lists"\); \}\} \/>\} \/>\)\}$/u,
-      /^ {8}\{page === "lists" && <ChurchListsPage sources=\{churchSources\} positions=\{positions\} \/>\}$/u,
+      // `phone`: whether Ozzie is on a phone, and an iPad's "iPad" (issue 76; review of 2026-12-04, M2), from phone.ts,
+      // nothing of a list. `phoneStays`: the page's own fixed sentence, with the iPhone's backups clause added (owner
+      // decision 2026-12-04), nothing of a list.
+      /^ {8}\{page === "lists" && <ChurchListsPage sources=\{churchSources\} positions=\{positions\} phone=\{phoneKind\(\)\} phoneStays=\{staysOnPhone\(LISTS_STAYS_PHONE, "them"\)\} \/>\}$/u,
       // Find (⌘K; owner decision 2026-11-24, item 3): each list's name and the people's names in it, and nothing else of a
       // list (find-items.ts listsForFind); Find hands them nowhere else (below).
       /^ {4}lists: listsForFind\(sourcesState\),$/u,

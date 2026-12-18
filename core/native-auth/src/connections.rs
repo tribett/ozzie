@@ -202,6 +202,10 @@ pub struct StatusView {
     /// check asked for was checked instead, as before Ozzie kept that record (review S4, L3).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub missing: Option<String>,
+    /// On the sign-in command's answer only: the number of the sign-in it began (`ConnectionStatus::began`), which
+    /// that sign-in's own statuses carry, so the page judges it from those alone (2026-12-10 review round 3, finding 4).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sign_in: Option<u64>,
 }
 /// After an answer: the church Ozzie now uses, for the page's settings (`client_id` empty for
 /// Ozzie's own registration).
@@ -318,6 +322,14 @@ impl State {
 pub const QUIT_REVOKE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 /// A controller stopped in a lock hold (`halt`), to be cancelled and its receiver joined after.
 type Stopped = Option<(Arc<AuthController>, Option<CallbackServer>)>;
+
+enum ControllerStatus {
+    Current {
+        status: ConnectionStatus,
+        cancelled: bool,
+    },
+    HandedOver(ConnectionStatus),
+}
 
 pub struct Connections {
     state: Mutex<State>,
@@ -495,6 +507,7 @@ impl Connections {
                 declined: None,
                 last_attempt: None,
                 missing: None,
+                sign_in: None,
             };
         };
         state.learn(&status);
@@ -525,6 +538,7 @@ impl Connections {
             declined: state.declined.clone(),
             last_attempt: state.last_attempt.clone(),
             missing: state.missing.clone(),
+            sign_in: None,
             status,
         }
     }
@@ -545,16 +559,22 @@ impl Connections {
     /// sign-in again for that church asks Planning Center for exactly this (the app's `again`), so it neither drops
     /// access the church has nor asks for more (review 2026-11-18, late).
     pub fn held(&self, organization: &str) -> Option<Scopes> {
+        self.held_known(organization).ok().flatten()
+    }
+    /// `held`, telling a record that couldn't be read just now (Err: an iPhone's Keychain while the phone is locked, a
+    /// dismissed prompt) from none saved (Ok(None)). An iPhone never cancels its wakes for the first (src-tauri
+    /// closed_ios.rs).
+    pub fn held_known(&self, organization: &str) -> Result<Option<Scopes>, ()> {
         if !numeric_id(organization) {
-            return None;
+            return Ok(None);
         }
         let bytes = read_private(
             self.store.as_ref(),
             &format!("{}{organization}", self.prefix),
             organization,
         )
-        .ok()??;
-        stored_scopes(&bytes)
+        .map_err(|_| ())?;
+        Ok(bytes.and_then(|bytes| stored_scopes(&bytes)))
     }
     /// The session's controller as installed now, without handing over.
     pub fn current(&self) -> Option<Arc<AuthController>> {
@@ -568,12 +588,106 @@ impl Connections {
     /// refused hand-over leaves the finder in place; its own status is reported. Never waits for a
     /// Keychain write in progress (`status_or_busy`).
     pub fn view(&self) -> Result<Option<StatusView>, ConnectionsError> {
-        let auth = match self.settle() {
+        self.view_with(|| {})
+    }
+    /// `view`, running `between` once the controller is found and before its status is read: where another status read
+    /// can hand a one-click sign-in over meanwhile. Tests force that order there (2026-12-10 review round 4, finding 2).
+    #[doc(hidden)]
+    pub fn view_with(&self, between: impl FnOnce()) -> Result<Option<StatusView>, ConnectionsError> {
+        let mut between = Some(between);
+        self.view_reading(|step| {
+            if step == 0
+                && let Some(f) = between.take()
+            {
+                f();
+            }
+        })
+    }
+    /// `view`, running `before_read(step)` before each selected controller's status is read
+    /// (`step == 0` for the initial controller, `step == 1` for its replacement, etc.;
+    /// 2026-12-10 review round 5, finding 2).
+    #[doc(hidden)]
+    pub fn view_reading(
+        &self,
+        mut before_read: impl FnMut(usize),
+    ) -> Result<Option<StatusView>, ConnectionsError> {
+        // Apply one rule to every controller selected by `settled` (initial and replacements):
+        // once a one-click finder hands over, never read it as cancelled/terminal — follow the
+        // replacement if one is installed, or report checking while hand-over finishes.
+        let mut handed_over: Option<(Arc<AuthController>, ConnectionStatus)> = None;
+        for step in 0..8 {
+            let Some(auth) = self.settled() else {
+                return Ok(None);
+            };
+            if handed_over
+                .as_ref()
+                .is_some_and(|(prev, _)| Arc::ptr_eq(prev, &auth))
+            {
+                break;
+            }
+            before_read(step);
+            match Self::read_controller(&auth)? {
+                ControllerStatus::Current { status, .. } => {
+                    return Ok(Some(self.decorate(status)));
+                }
+                ControllerStatus::HandedOver(status) => {
+                    handed_over = Some((auth, status));
+                }
+            }
+        }
+        let Some((_, status)) = handed_over else {
+            return Ok(None);
+        };
+        Ok(Some(self.decorate(ConnectionStatus {
+            state: ConnectionState::Checking,
+            checked_at_ms: None,
+            problem: None,
+            organization_diagnostic: None,
+            scopes: None,
+            ..status
+        })))
+    }
+    /// Single invariant helper for every status/cancellation read inside `Connections`: a finder
+    /// that handed its sign-in over (`adopt_found` sets `handed_over` monotonically before
+    /// `cancel`) is never reported as cancelled/terminal and is never abandoned.
+    fn read_controller(auth: &AuthController) -> Result<ControllerStatus, ConnectionsError> {
+        Self::read_controller_with(auth, || {})
+    }
+    fn read_controller_with(
+        auth: &AuthController,
+        between: impl FnOnce(),
+    ) -> Result<ControllerStatus, ConnectionsError> {
+        let mut status = auth.status_or_busy()?;
+        between();
+        let cancelled = auth.is_cancelled();
+        // Checked AFTER reading status and cancellation: `adopt_found` marks `handed_over`
+        // before calling `cancel`, so any hand-over that happened before or during those reads
+        // is observed here and treated as handed over, never cancelled.
+        if auth.handed_over() {
+            return Ok(ControllerStatus::HandedOver(status));
+        }
+        // `end_waiting` updates status (such as `Failed` with its problem) right beside raising
+        // the cancellation marker; re-read once when cancelled still met an earlier non-terminal
+        // snapshot so `abandoned` keeps a real failure instead of normalizing it to `Cancelled`.
+        if cancelled
+            && !matches!(
+                status.state,
+                ConnectionState::Cancelled | ConnectionState::Expired | ConnectionState::Failed
+            )
+        {
+            status = auth.status_or_busy()?;
+            if auth.handed_over() {
+                return Ok(ControllerStatus::HandedOver(status));
+            }
+        }
+        Ok(ControllerStatus::Current { status, cancelled })
+    }
+    /// The session's controller after any hand-over (`settle`), or as installed when that couldn't run.
+    fn settled(&self) -> Option<Arc<AuthController>> {
+        match self.settle() {
             Ok(auth) => auth.map(|(auth, _)| auth),
             Err(_) => self.current(),
-        };
-        auth.map(|auth| Ok(self.decorate(auth.status_or_busy()?)))
-            .transpose()
+        }
     }
     /// Stops the current controller in the caller's lock hold without waiting for it: interrupted
     /// atomically, so a sign-in it was running can no longer finish into a question afterwards.
@@ -839,6 +953,15 @@ impl Connections {
             .filter(|organization| !organization.is_empty())
     }
     pub fn settle(&self) -> Result<Option<(Arc<AuthController>, bool)>, ConnectionsError> {
+        self.settle_with(|| {})
+    }
+    /// `settle`, running `between` after reading the controller's status and checking `handed_over`, before deciding
+    /// whether the attempt was cancelled (2026-12-10 review round 5, finding 1).
+    #[doc(hidden)]
+    pub fn settle_with(
+        &self,
+        between: impl FnOnce(),
+    ) -> Result<Option<(Arc<AuthController>, bool)>, ConnectionsError> {
         let (auth, finding, previous) = {
             let state = self.lock()?;
             let Some(session) = state.session.as_ref() else {
@@ -853,9 +976,18 @@ impl Connections {
                 self.prior(&state, session),
             )
         };
-        let attempt = auth.status_or_busy()?;
+        let (attempt, cancelled) = match Self::read_controller_with(&auth, between)? {
+            ControllerStatus::HandedOver(_) => return Ok(Some((auth, finding))),
+            ControllerStatus::Current { status, cancelled } => (status, cancelled),
+        };
         let state = attempt.state.clone();
-        if auth.is_cancelled()
+        // When `Checking` persists across the reread (e.g. `end_waiting` recording a failure under
+        // its lock), leave the session in place so the next status read settles it instead of
+        // recording a premature `Cancelled`.
+        if state == ConnectionState::Checking {
+            return Ok(Some((auth, finding)));
+        }
+        if cancelled
             || matches!(
                 state,
                 ConnectionState::Cancelled | ConnectionState::Expired | ConnectionState::Failed
@@ -867,7 +999,14 @@ impl Connections {
             return Ok(Some((auth, finding)));
         }
         let new = if finding {
-            Arc::new(auth.adopt_found()?)
+            match auth.adopt_found() {
+                Ok(bound) => Arc::new(bound),
+                // Another status read handed this finder over right before `adopt_found` checked cancellation.
+                Err(AuthError::Cancelled) if auth.handed_over() => {
+                    return Ok(Some((auth, finding)));
+                }
+                Err(error) => return Err(error.into()),
+            }
         } else {
             auth.clone()
         };
@@ -945,6 +1084,9 @@ impl Connections {
         prior: Option<(String, String)>,
         mut attempt: ConnectionStatus,
     ) -> Result<Option<(Arc<AuthController>, bool)>, ConnectionsError> {
+        if auth.handed_over() {
+            return Ok(Some((auth.clone(), finding)));
+        }
         let restore = prior
             .filter(|(_, o)| self.saved(&[o]).contains(o))
             .and_then(|(client, organization)| {
@@ -954,6 +1096,7 @@ impl Connections {
             });
         let Some((restored, client, organization)) = restore else {
             if let Ok(mut state) = self.lock()
+                && !auth.handed_over()
                 && let Some(session) = state
                     .session
                     .as_mut()
@@ -975,10 +1118,11 @@ impl Connections {
         attempt.checked_at_ms = None;
         attempt.scopes = None;
         let mut state = self.lock()?;
-        let still = state
-            .session
-            .as_ref()
-            .is_some_and(|s| Arc::ptr_eq(&s.auth, auth) && (s.finding || s.signing));
+        let still = !auth.handed_over()
+            && state
+                .session
+                .as_ref()
+                .is_some_and(|s| Arc::ptr_eq(&s.auth, auth) && (s.finding || s.signing));
         if !still {
             return Ok(state.session.as_ref().map(|s| (s.auth.clone(), s.finding)));
         }

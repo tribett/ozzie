@@ -275,6 +275,7 @@ export function buildSystemBrief(capture: SystemCapture, rules: SystemBriefRules
     // Its one service time, named only on the church's own clock, and never for a service with no time of day or a plan
     // with several start times (only the earliest is known here, and naming it alone would read as the only one).
     time_zone: mapped.time_zone, times: rolesTimed && mapped.time_zone ? [service.starts_at] : [], day, checked_at, completed_at: capture.completed_at, status: result.status, stale,
+    ...(failed.length || held || unchecked ? { partial: true as const } : {}),
     sources: { reads: reads.length, failed },
     findings: kept.shown,
     ...(kept.hidden.length ? { hidden: kept.hidden.map(h => ({ finding: h.item, entry: h.entry })) } : {}),

@@ -12,9 +12,19 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 type Answer = (command: string, args: Record<string, unknown> | undefined) => unknown;
 const native = vi.hoisted(() => ({ calls: [] as { command: string; args: Record<string, unknown> | undefined }[],
   answer: (() => Promise.reject("unavailable")) as Answer }));
+/** What the page listens to native code for, by event. */
+const told = vi.hoisted(() => new Map<string, Set<() => void>>());
+vi.mock("@tauri-apps/api/event", () => ({ listen: async (event: string, heard: () => void) => {
+  told.set(event, (told.get(event) ?? new Set()).add(heard));
+  return () => { told.get(event)?.delete(heard); };
+} }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn((command: string, args?: Record<string, unknown>) => { native.calls.push({ command, args }); return native.answer(command, args); }),
 }));
+import { closeTop, holdBack, openCount } from "../src/back-button.js";
+import { Announcer } from "../src/announce.js";
+import { operationsGranted } from "../src/connection.js";
+import { fieldsSaying } from "./field-words.js";
 import { installFakeDom } from "./fake-dom.js";
 import { inZone, inZoneAsync, onZone } from "./zone.js";
 import { HIDDEN_WORDS, text } from "./harness-fakes.js";
@@ -22,15 +32,15 @@ import {
   ACTIVITY_LEDE_ON, addButton, BACKGROUND_CHECKS, backgroundFact, CHECKING, changes, CONFIRM_EXPIRED, confirmChecked, confirmPlace, confirmPlaceBack, confirmTitle, confirmUndo,
   confirmUndoEnds, confirmUntil,
   confirmWaiting, despiteChoice, despiteHelp, dontAdd, HISTORY_WHO, historyLine, KIDS_MARKED, KIDS_NOT_ADVISED, kidsAdvice, NO_PEOPLE_YET, notKnown,
-  outcomeSentence, PREPARE_FAILED, quitUndo, RECHECK_FAILED, RECHECKING, refusalOf, REFUSALS, refusalSentence, selectFirst, SETTINGS_BANNER_ON, SIDEBAR_ON,
+  outcomeSentence, PREPARE_FAILED, quitUndo, RECHECK_FAILED, RECHECKING, refusalOf, REFUSALS, refusalSentence, selectFirst, serviceSaid, alike, afterUndo, SETTINGS_BANNER_ON, SIDEBAR_ON,
   SWITCH_LABEL, SWITCH_TITLE, switchBody, switchOff, takeOff, UNDO_TOO_MANY, undoNotKnown, undoSentence, yesAdd,
   type BackgroundCheck, type ChangeRecord, type Outcome, type Proposed, type Refusal, type Undone,
 } from "../src/planning-center-changes.js";
 import { ConnectForm, DISCONNECT, useConnectionControl } from "../src/planning-center-forms.js";
 import type { ConnectionStatus } from "../src/connection.js";
-import { ChangeCard, ChangeHistory, ChangesSwitch, checkedClock, sundayChanges, useChanges, type ChangeResult, type ChangesControl, type OpenChange } from "../src/change-card.js";
+import { ChangeCard, ChangeHistory, ChangesSwitch, checkedClock, sundayChanges, useChanges, type ChangeResult, type ChangesControl, type OpenChange, addedName, LOOK_MS, STILL_MS, ChangeResults, LEFT_OZZIE } from "../src/change-card.js";
 import { mayTryUndoAgain } from "../src/planning-center-changes.js";
-import { SundayPage } from "../src/sunday-page.js";
+import { listedPeople, SundayPage } from "../src/sunday-page.js";
 import { ConnectionPage } from "../src/connection-page.js";
 import { ActivityPage } from "../src/activity-page.js";
 import { FIRST_RUN, IntroScreen, PromisesSheet } from "../src/first-run-screens.js";
@@ -76,8 +86,8 @@ const control = (over: Partial<ChangesControl> = {}): ChangesControl => ({
   ask: () => undefined, confirm: () => undefined, close: () => undefined, undo: () => undefined, hide: () => undefined,
   history: [], loadHistory: () => undefined, writes: 0, connected: true, ...over,
 });
-const slot = (c = control(), people = true) => sundayChanges({ control: c, zone: "America/New_York", openPc: async () => true, people, plan: "92902197", service: "Sunday Morning" });
-const greeterAsk = { key: "", plan: "92902197", service: "Sunday Morning", team: TEAMS.greeter, role: "Greeter", person: PEOPLE.riley, full: "Riley Thornbury", at: "9:30 AM" };
+const slot = (c = control(), people = true, roles: { team: string; name: string }[] = []) => sundayChanges({ control: c, zone: "America/New_York", openPc: async () => true, people, plan: "92902197", serviceTypeId: "1500", service: "Sunday Morning", roles });
+const greeterAsk = { key: "", plan: "92902197", serviceTypeId: "1500", service: "Sunday Morning", team: TEAMS.greeter, role: "Greeter", person: PEOPLE.riley, full: "Riley Thornbury", at: "9:30 AM" };
 const AT = checkedClock(CHECKED);
 
 describe("every sentence is true for its cause", () => {
@@ -333,6 +343,17 @@ describe("the button is offered only while changes are on, the check on screen i
 
 describe("the confirmation states the change in full", () => {
   const card = (open: OpenChange, c = control({ open })) => text(renderToStaticMarkup(React.createElement(ChangeCard, { open, control: c, zone: "America/New_York" })));
+  it("a confirmed change shown again while waiting keeps the choice made, and asks for nothing", () => {
+    const open: OpenChange = { ask: greeterAsk, stage: "confirming", proposed: kidsProposal("pending"), sentence: null };
+    const t = card(open);
+    expect(t).toContain("Adding Riley in Planning Center");
+    expect(t).toContain(despiteChoice("Riley"));
+    expect(t).not.toMatch(/If you wait past|Select the box above/u);
+    const box = /<input type="checkbox"[^>]*>/u.exec(renderToStaticMarkup(React.createElement(ChangeCard, { open, control: control({ open }), zone: "America/New_York" })))?.[0];
+    expect(box).toMatch(/checked/u);
+    expect(box).toMatch(/disabled/u);
+  });
+
   it("who, which role, which Sunday and time, unconfirmed with the request waiting, what Ozzie sends, the open place, what was checked, and undo", () => {
     const p = proposal();
     const t = card({ ask: greeterAsk, stage: "proposed", proposed: p, sentence: null });
@@ -402,14 +423,174 @@ describe("the confirmation states the change in full", () => {
 
 describe("what came back: Hide only once Take … off again can't work", () => {
   const result = (over: Partial<ChangeResult>): ChangeResult => ({ id: 1, ask: greeterAsk, plan: "92902197", day: "2026-11-22", sentence: "Riley is on the Sunday Morning plan for Sunday, Nov 22 as Greeter, unconfirmed.",
-    tone: "made", row: "88001", undo: "can", addedAt: null, answer: null, offAt: null, ...over });
+    tone: "made", mayBeOn: true, row: "88001", undo: "can", addedAt: null, answer: null, offAt: null, ...over });
   const shown = (r: ChangeResult) => text(renderToStaticMarkup(React.createElement(SundayPage, { ...pageProps(briefAs("live")), changes: slot(control({ results: [r] })) })));
+  it("the small line supplies only the missing person and plan", () => {
+    const line = (sentence: ChangeResult["sentence"], ask: ChangeResult["ask"] = greeterAsk) => {
+      const html = renderToStaticMarkup(React.createElement(SundayPage, { ...pageProps(briefAs("live")),
+        changes: slot(control({ results: [result({ ask, sentence })] })) }));
+      return html.split('class="find-body stack-tight"')[1]?.match(/^[^>]*><span class="small">([^<]*)</u)?.[1] ?? "";
+    };
+    const blocked = "Nothing changed. Riley has a blockout for that day in Planning Center.";
+    for (const full of ["Plan", "Ozzie"]) {
+      expect.soft(line(context => refusalSentence("busy-with-a-check", context), { ...greeterAsk, full })).toBe(`${full} · The Sunday Morning plan for Sunday, Nov 22`);
+    }
+    expect.soft(line("J. has a blockout.", { ...greeterAsk, full: "J." })).toBe("The Sunday Morning plan for Sunday, Nov 22");
+    expect.soft(line(blocked, { ...greeterAsk, full: "Riley Jones" })).toBe("Riley Jones · The Sunday Morning plan for Sunday, Nov 22");
+    expect.soft(line(blocked)).toBe("Riley Thornbury · The Sunday Morning plan for Sunday, Nov 22");
+    expect.soft(line("Nothing changed.", { ...greeterAsk, twin: true, person: "901" })).toBe("Riley Thornbury (Planning Center person 901) · The Sunday Morning plan for Sunday, Nov 22");
+    expect.soft(line("Riley is on the Sunday Morning plan for Sunday, Nov 22 as Greeter, unconfirmed.")).toBe("Riley Thornbury");
+    expect.soft(line(blocked, { ...greeterAsk, full: "Riley" })).toBe("The Sunday Morning plan for Sunday, Nov 22");
+    expect.soft(line("Riley Thornbury is on the Sunday Morning plan for Sunday, Nov 22.")).toBe("");
+  });
   it("while undo can work: Take Riley off again and Open the plan, no Hide", () => {
     const t = shown(result({}));
     expect(t).toContain(takeOff("Riley"));
     expect(t).toContain("Open the plan in Planning Center");
     expect(t).not.toContain("Hide this");
     expect(shown(result({ undo: "working" }))).not.toContain("Hide this");
+  });
+  const labels = (results: ChangeResult[], button: string) => {
+    const html = renderToStaticMarkup(React.createElement(ChangeResults, { slot: { control: control({ results }), zone: null,
+      openPc: async () => true, people: true, plan: "", serviceTypeId: "", service: null, resultsHere: () => true } }));
+    return [...html.matchAll(/<button ([^>]*)>([^<]*)<\/button>/gu)].filter(m => m[2] === button).map(([, attrs]) => {
+      const ids = attrs!.match(/aria-labelledby="([^"]+)"/u)?.[1];
+      return ids?.split(" ").map(id => html.split(`id="${id}"`)[1]?.split(">")[1]?.split("<")[0]).join(" ") ?? button;
+    });
+  };
+  it("Open and Hide say the service number before the time instead of counting false ties", () => {
+    const later = result({ id: 2, plan: "93506032", ask: { ...greeterAsk, at: "2:00 PM" }, undo: "done" });
+    const other = result({ id: 3, plan: "93506033", ask: { ...greeterAsk, serviceTypeId: "1600" }, undo: "done" });
+    const results = [result({ undo: "done" }), later, other];
+    for (const button of ["Open the plan in Planning Center", "Hide this"]) {
+      expect.soft(labels(results, button)).toEqual(["(Planning Center service 1500) (9:30 AM)", "(Planning Center service 1500) (2:00 PM)", "(Planning Center service 1600)"]
+        .map(suffix => `${button} Riley, Greeter ${suffix}, Sunday Morning, Sunday, Nov 22`));
+    }
+  });
+  it("names the day for two plans of one service, and distinguishes repeated Hide buttons", () => {
+    const next = result({ id: 2, plan: "93506032", day: "2026-11-29" });
+    const take = takeOff("Riley");
+    expect.soft(labels([result({}), next], take)).toEqual([`${take} Sunday Morning, Sunday, Nov 22`, `${take} Sunday Morning, Sunday, Nov 29`]);
+    expect(labels([result({}), { ...next, undo: "working" }], take)).toEqual([take]);
+    const hide = labels([result({ undo: "done" }), { ...next, undo: "done" }], "Hide this");
+    expect(new Set(hide).size).toBe(2);
+  });
+
+  it("two people added who share a first name: each button says the full name, and Planning Center's number too for two of one whole name (safety review of item 11, M1)", () => {
+    const smith = result({ id: 1, ask: { ...greeterAsk, full: "Riley Smith", person: "901" } }), jones = result({ id: 2, row: "88002", ask: { ...greeterAsk, full: "Riley Jones", person: "902" } });
+    expect([smith, jones].map(r => addedName(r, [smith, jones]))).toEqual(["Riley Smith", "Riley Jones"]);
+    const t = text(renderToStaticMarkup(React.createElement(SundayPage, { ...pageProps(briefAs("live")), changes: slot(control({ results: [smith, jones] })) })));
+    expect(t).toContain(takeOff("Riley Smith"));
+    expect(t).toContain(takeOff("Riley Jones"));
+    const twin = result({ id: 5, row: "88003", ask: { ...greeterAsk, full: "Riley Smith", person: "904" } });
+    expect([smith, twin].map(r => takeOff(addedName(r, [smith, twin])))).toEqual(["Take Riley Smith (Planning Center person 901) off again", "Take Riley Smith (Planning Center person 904) off again"]);
+    // The same person added twice, or no one else by that name: the first name, as before.
+    expect(addedName(smith, [smith, result({ id: 3, ask: smith.ask })])).toBe("Riley");
+    expect(addedName(smith, [smith, result({ id: 4, ask: { ...greeterAsk, full: "Drew Jones", person: "903" } })])).toBe("Riley");
+    // Names that only look the same on screen (two spaces, an accent made of two marks) are the same name here.
+    for (const [a, b] of [["Riley Smith", "Riley  Smith "], ["Ren\u00e9e Cole", "Rene\u0301e Cole"], ["Riley Smith", "Riley\u00a0Sm\u200bith"]] as const) {
+      const one = result({ id: 6, ask: { ...greeterAsk, full: a, person: "901" } }), two = result({ id: 7, ask: { ...greeterAsk, full: b, person: "904" } });
+      expect(addedName(one, [one, two]), b).toBe(`${a} (Planning Center person 901)`);
+    }
+    // Added from a list with another of the same whole name on it: the number stays, even with only one of them added.
+    const listed = result({ id: 8, ask: { ...greeterAsk, full: "Riley Smith", person: "901", twin: true } });
+    expect(addedName(listed, [listed])).toBe("Riley Smith (Planning Center person 901)");
+    // Once the other one is off, on the way off or can't be taken off any more ("none", the request sent meanwhile), the
+    // one left still says which Riley it takes off. Someone an answer refused was never added, and widens nothing
+    // on screen; a screen reader still hears which Riley.
+    expect(labels([smith, { ...jones, row: null, undo: "none", tone: "refused", mayBeOn: false }], takeOff("Riley"))).toEqual([`${takeOff("Riley")} Riley Smith`]);
+    // A whole name already on the button is followed by the number only.
+    const refusedTwin = { ...twin, row: null, undo: "none", tone: "refused", mayBeOn: false } as const;
+    expect(labels([smith, { ...jones, undo: "done" }, refusedTwin], takeOff("Riley Smith"))).toEqual([`${takeOff("Riley Smith")} (Planning Center person 901)`]);
+    for (const undo of ["done", "working", "none"] as const) {
+      const pair = [smith, { ...jones, undo }];
+      expect.soft(labels(pair, takeOff("Riley Smith"))).toEqual([takeOff("Riley Smith")]);
+      expect.soft(labels(pair, "Open the plan in Planning Center").map(label => label.split(",")[0]))
+        .toEqual(["Open the plan in Planning Center Riley Smith", "Open the plan in Planning Center Riley Jones"]);
+    }
+  });
+  it("Add keeps the visible words and tells screen readers which Riley is on the row", () => {
+    const labels = (other: string) => {
+      const html = renderToStaticMarkup(React.createElement(SundayPage, { ...pageProps(briefAs("live")), changes: slot(),
+        names: { ...names, [PEOPLE.drew]: other } }));
+      return [...html.matchAll(/<button ([^>]*)>(Add Riley[^<]* to Greeter in Planning Center…)<\/button>/gu)].map(([, attrs, visible]) => {
+        const ids = attrs!.match(/aria-labelledby="([^"]+)"/u)?.[1];
+        return ids?.split(" ").map(id => html.split(`id="${id}"`)[1]?.split(">")[1]?.split("<")[0]).join(" ") ?? visible;
+      }).sort();
+    };
+    const add = "Add Riley to Greeter in Planning Center…";
+    expect(labels("Riley Jones")).toEqual([`${add} Jones`, `${add} Thornbury`]);
+    expect(labels("Riley")).toEqual([add, `${add} Thornbury`]);
+    expect(labels("Riley Thornbury")).toEqual([PEOPLE.riley, PEOPLE.drew].map(id =>
+      `Add Riley Thornbury (Planning Center person ${id}) to Greeter in Planning Center…`).sort());
+  });
+
+  it("two people of one whole name on a role's list: Planning Center's number is on the Add button and the confirmation, and someone the check didn't name is offered no Add (safety review of item 11, round 3)", () => {
+    const brief = briefAs("live"), finding = brief.findings.find(f => f.kind === "needs-people" && f.position?.name === "Greeter")!;
+    const others = listedPeople(finding, capture.names).map(x => x.person.person_id).filter(id => id !== PEOPLE.riley);
+    const drawn = (names: Record<string, string>, c = control()) => text(renderToStaticMarkup(React.createElement(React.Fragment, null,
+      ...[PEOPLE.riley, ...others].map(id => React.createElement(React.Fragment, { key: id }, slot(c).row({ finding, person: id, full: names[id] ?? "Someone on the team", named: Boolean(names[id]),
+        others: [PEOPLE.riley, ...others].filter(o => o !== id).map(o => names[o] ?? "Someone on the team"), label: "No overlap found", left: false, busy: false }))))));
+    expect(others.length).toBeGreaterThan(0);
+    expect(drawn(capture.names)).toContain(addButton("Riley", "Greeter"));
+    const twins = { ...capture.names, [others[0]!]: `${capture.names[PEOPLE.riley]!.replace(" ", "  ")}` };
+    const t = drawn(twins);
+    const html = renderToStaticMarkup(React.createElement(SundayPage, { ...pageProps(brief), names: twins, changes: slot() }));
+    expect(html.match(/<button [^>]*>Add Riley Thornbury \(Planning Center person/u)?.[0]).not.toMatch(/aria-(label|describedby)/u);
+    expect(t).not.toContain(addButton("Riley", "Greeter"));
+    expect(t).toContain(addButton(`Riley Thornbury (Planning Center person ${PEOPLE.riley})`, "Greeter"));
+    expect(t).toContain(`(Planning Center person ${others[0]!}) to Greeter`);
+    const card = text(renderToStaticMarkup(React.createElement(ChangeCard, { open: { ask: { ...greeterAsk, twin: true }, stage: "proposed", proposed: proposal(), sentence: null }, control: control(), zone: "America/New_York" })));
+    expect(card).toContain(confirmTitle(`Riley Thornbury (Planning Center person ${PEOPLE.riley})`, "Sunday Morning", "Sunday, Nov 22"));
+    const unnamed = Object.fromEntries(Object.entries(capture.names).filter(([id]) => id !== PEOPLE.riley));
+    expect(drawn(unnamed)).not.toContain("Someone");
+    // A name with nothing to see in it is no name; unseen marks before a real one aren't said for it.
+    for (const nothing of ["\u200b", "\u3164", "\u2800 \u2060", "\u0007"]) expect(drawn({ ...unnamed, [PEOPLE.riley]: nothing }), JSON.stringify(nothing)).toBe(drawn(unnamed));
+    expect(drawn({ ...unnamed, [PEOPLE.riley]: "\u200b Riley Thornbury" })).toContain(addButton("Riley", "Greeter"));
+  });
+  it("two watched services of one name: Planning Center's number for the service is on the confirmation and what came back (safety review of item 11, round 4)", () => {
+    for (const same of ["Riley Sm\ufeffith", "Riley\u00a0 Smith", "riley\nsmith", "Riley Smith\u200b"]) expect(alike(same), JSON.stringify(same)).toBe("riley smith");
+    const main = { id: "1500", name: "Sunday Morning" };
+    expect(serviceSaid("1500", "Sunday Morning", [main])).toBe("Sunday Morning");
+    expect(serviceSaid("1500", "Sunday Morning", [main, { id: "1600", name: "Youth Night" }, { id: "1700", name: null }])).toBe("Sunday Morning");
+    const twins = [main, { id: "1600", name: "Sunday  morning" }];
+    expect(serviceSaid("1500", "Sunday Morning", twins)).toBe("Sunday Morning (Planning Center service 1500)");
+    expect(serviceSaid("1600", "Sunday  morning", twins)).toBe("Sunday  morning (Planning Center service 1600)");
+    // A name Ozzie doesn't know: "the plan" alone while it is the only service, its number beside others.
+    expect(serviceSaid("1500", null, [{ id: "1500", name: null }])).toBeNull();
+    expect(serviceSaid("1700", null, [main, { id: "1700", name: null }])).toBe("Planning Center service 1700");
+    const ask = { ...greeterAsk, service: serviceSaid("1500", "Sunday Morning", twins) };
+    const card = text(renderToStaticMarkup(React.createElement(ChangeCard, { open: { ask, stage: "proposed", proposed: proposal(), sentence: null }, control: control(), zone: "America/New_York" })));
+    expect(card).toContain("Add Riley Thornbury to the Sunday Morning (Planning Center service 1500) plan for Sunday, Nov 22?");
+    // A take-off that didn't go through and can be tried again still says which plan it is on.
+    const on = (service: string) => afterUndo({ result: "not-removed", reason: "could-not-check" }, { name: "Riley", role: "Greeter", at: null, plan: `the ${service} plan for Sunday, Nov 22` }, "9:15 AM", "9:20 AM").lines[0];
+    expect(on("Sunday Morning (Planning Center service 1500)")).toBe("You added Riley to Greeter on the Sunday Morning (Planning Center service 1500) plan for Sunday, Nov 22 as unconfirmed at 9:15 AM.");
+  });
+  it("two teams' open roles of one name on the plan: Planning Center's number for the team is on the Add button, the confirmation and what came back; native code is asked for the role by its own name (safety review of item 11, round 3)", async () => {
+    const brief = briefAs("live"), finding = brief.findings.find(f => f.kind === "needs-people" && f.position?.name === "Greeter")!;
+    const asks: unknown[] = [];
+    const drawn = (roles: { team: string; name: string }[]) => React.createElement(React.Fragment, null, slot(control({ ask: a => { asks.push(a); } }), true, roles)
+      .row({ finding, person: PEOPLE.riley, full: "Riley Thornbury", named: true, others: [], label: "No overlap found", left: false, busy: false }));
+    const row = (roles: { team: string; name: string }[]) => renderToStaticMarkup(drawn(roles));
+    const own = { team: TEAMS.greeter, name: "Greeter" }, said2 = `Greeter (Planning Center team ${TEAMS.greeter})`;
+    expect(text(row([own, { team: "999", name: "Usher" }]))).toContain(addButton("Riley", "Greeter"));
+    expect(text(row([own, { team: "999", name: "Greeter" }]))).toContain(addButton("Riley", said2));
+    // Two roles of one team that look the same on screen, or a role with nothing to see in its name: no yes could say which.
+    expect(row([own, { team: TEAMS.greeter, name: "Greeter " }])).not.toContain("<button");
+    expect(renderToStaticMarkup(slot(control(), true, []).row({ finding: { ...finding, position: { ...finding.position!, name: "\u2800" } }, person: PEOPLE.riley, full: "Riley Thornbury", named: true, others: [], label: "No overlap found", left: false, busy: false }) as React.ReactElement)).not.toContain("<button");
+    const { act } = await import("react");
+    const { createRoot } = await import("react-dom/client");
+    const box = dom.root.appendChild((document as unknown as { createElement(t: string): typeof dom.root }).createElement("div"));
+    const root = createRoot(box as unknown as Element);
+    await act(async () => { root.render(drawn([own, { team: "999", name: "Greeter" }])); });
+    await act(async () => { dom.press(dom.button(addButton("Riley", said2))!); });
+    expect(asks).toEqual([expect.objectContaining({ team: TEAMS.greeter, role: "Greeter", roleSaid: said2 })]);
+    await act(async () => { root.unmount(); });
+    dom.root.removeChild(box);
+    const ask = { ...greeterAsk, roleSaid: said2 };
+    const card = text(renderToStaticMarkup(React.createElement(ChangeCard, { open: { ask, stage: "proposed", proposed: proposal(), sentence: null }, control: control(), zone: "America/New_York" })));
+    expect(card).toContain(said2);
+    expect(shown(result({ ask }))).toContain(said2);
   });
   it("once undo is done or was never possible: Hide this", () => {
     for (const undo of ["done", "none"] as const) {
@@ -433,20 +614,37 @@ const flush = async () => { for (let i = 0; i < 5; i++) await Promise.resolve();
 const focusedOn: { el: El | null } = { el: null };
 (Object.getPrototypeOf(dom.root) as { focus(): void }).focus = function (this: El) { focusedOn.el = this; };
 
+// The window losing focus, as Android's app switcher makes it: whoever listens for it then is told.
+const blurred = new Set<() => void>();
+const focused = new Set<() => void>();
+const heardOn = (type: string) => type === "blur" ? blurred : type === "focus" ? focused : null;
+Object.assign(window, {
+  addEventListener: (type: string, heard: () => void) => { heardOn(type)?.add(heard); },
+  removeEventListener: (type: string, heard: () => void) => { heardOn(type)?.delete(heard); },
+});
+const blurWindow = () => { for (const heard of [...blurred]) heard(); };
+/** Android's window saying it covered Ozzie's screen: no blur, and the page still visible. */
+const coverWindow = () => { for (const heard of [...told.get(LEFT_OZZIE) ?? []]) heard(); };
+
 /** The control the mounted page last drew with (for what the quit question would say). */
 const lastControl: { c: ChangesControl | null } = { c: null };
 /** The rest of what the mounted App would pass: which church, and whether What happened is on screen (its list drawn under). */
-interface More { organization?: string; showingHistory?: boolean; disconnectTries?: number }
+interface More { times?: Proposed["times"]; filled?: boolean; service?: { plan: string; serviceTypeId: string }; organization?: string; showingHistory?: boolean; disconnectTries?: number; phone?: boolean; onScreen?: boolean }
 function Mounted({ afterWrite, kids, checkedAt, connected = true, disconnected = false, more = {} }: {
   afterWrite: (plan: string) => Promise<boolean>; kids: readonly string[]; checkedAt: string; connected?: boolean; disconnected?: boolean; more?: More;
 }) {
   // The check on screen of the one service watched here, by its plan.
-  const c = useChanges({ organization: more.organization ?? "1001", connected, disconnected, kidsTeamIds: kids, afterWrite, checked: { [capture.plan_id]: checkedAt },
-    showingHistory: more.showingHistory ?? false, disconnectTries: more.disconnectTries ?? 0 });
+  const service = more.service ?? { serviceTypeId: capture.service_type_id, plan: capture.plan_id };
+  const c = useChanges({ selected: `${service.serviceTypeId}:${service.plan}`, organization: more.organization ?? "1001", connected, disconnected, kidsTeamIds: kids, afterWrite, checked: { [capture.plan_id]: checkedAt },
+    showingHistory: more.showingHistory ?? false, disconnectTries: more.disconnectTries ?? 0, phone: more.phone ?? false, onScreen: more.onScreen ?? true });
   lastControl.c = c;
+  const brief = briefAs("live");
+  if (more.times) brief.findings.find(f => f.position?.name === "Greeter")!.position!.interval = more.times[0] ?? null;
+  if (more.filled) brief.findings = brief.findings.filter(f => f.position?.name !== "Greeter");
   return React.createElement(React.Fragment, null,
-    React.createElement(SundayPage, { ...pageProps(briefAs("live")),
-      changes: c.on ? sundayChanges({ control: c, zone: "America/New_York", openPc: async () => true, people: true, plan: capture.plan_id, service: "Sunday Morning" }) : null }),
+    React.createElement(SundayPage, { ...pageProps(brief),
+      changes: c.on ? sundayChanges({ control: c, zone: "America/New_York", openPc: async () => true, people: operationsGranted(connected ? { scopes: "services-and-operations" } : {}),
+        ...service, service: "Sunday Morning", resultsHere: () => true }) : null }),
     more.showingHistory && c.on ? React.createElement(ChangeHistory, { records: c.history, names }) : null);
 }
 async function mount(answer: Answer, kids: readonly string[] = [], afterWrite: (plan: string) => Promise<boolean> = () => Promise.resolve(true)) {
@@ -459,7 +657,7 @@ async function mount(answer: Answer, kids: readonly string[] = [], afterWrite: (
   const box = dom.root.appendChild((document as unknown as { createElement(t: string): typeof dom.root }).createElement("div"));
   const created = createRoot(box as unknown as Element);
   const render = (checkedAt: string, connected = true, disconnected = false, more: More = {}) =>
-    created.render(React.createElement(Mounted, { afterWrite: wrote, kids, checkedAt, connected, disconnected, more }));
+    created.render(React.createElement(Announcer, { children: React.createElement(Mounted, { afterWrite: wrote, kids, checkedAt, connected, disconnected, more }) }));
   const root = { render, unmount: () => { created.unmount(); dom.root.removeChild(box); } };
   await act(async () => { render("check-1"); });
   await act(flush);
@@ -476,6 +674,209 @@ const on = { changes_status: () => ({ organization: "1001", on: true }) };
 
 describe("the flow, one change at a time", () => {
   beforeEach(() => { native.calls.length = 0; focusedOn.el = null; });
+
+  it("a successful retry retires only the matching refusal", async () => {
+    let tries = 0;
+    const m = await mount(answers({ ...on, change_prepare: () => proposal(),
+      change_confirm: () => ++tries === 3 ? { result: "made", record: record() }
+        : { result: "not-made", reason: tries === 1 ? "busy-with-a-check" : "already-on-plan" } }));
+    try {
+      for (const name of ["Riley", "Drew", "Riley"]) {
+        await m.press(addButton(name, "Greeter"));
+        await m.press(yesAdd(name, false));
+        if (tries === 1) expect(dom.seen()).toContain("Try again when the check finishes.");
+      }
+      expect(dom.button(takeOff("Riley"))).not.toBeNull();
+      expect(dom.seen()).toContain("Drew is already on this plan");
+      expect(dom.seen()).not.toContain("Try again when the check finishes.");
+    } finally { await m.act(async () => { m.root.unmount(); }); }
+  });
+
+  const eleven = [{ starts_at: "2026-11-22T16:00:00Z", ends_at: "2026-11-22T17:00:00Z" }];
+  const afternoon = [{ starts_at: "2026-11-22T19:00:00Z", ends_at: "2026-11-22T20:00:00Z" }];
+  it.each([
+    ["1600", proposal().times, "Planning Center service 1500", "Planning Center service 1600"],
+    ["1500", afternoon, "9:30 AM", "2:00 PM"],
+    ["1500", afternoon, "Planning Center plan 92902197", "Planning Center plan 93506032", eleven],
+    ["1500", proposal().times, "Planning Center plan 92902197", "Planning Center plan 93506032"],
+    ["1500", [], "Planning Center plan 92902197", "Planning Center plan 93506032"],
+  ] as const)("same day, service %s, times %j, %s: each spoken removal names its own row", async (serviceTypeId, times, first, last, prepared = proposal().times) => {
+    const second = { plan: "93506032", serviceTypeId };
+    const m = await mount(answers({ ...on,
+      change_prepare: args => proposal({ plan: String(args!.plan), times: args!.plan === second.plan ? [...times] : prepared, change: args!.plan === second.plan ? "b".repeat(32) : proposal().change }),
+      change_confirm: args => ({ result: "made", record: args!.change === proposal().change ? record() : record({ plan: second.plan, service_type: serviceTypeId, row: "88002" }) }),
+      change_undo: () => ({ result: "removed" }),
+    }));
+    try {
+      for (const service of [{ plan: capture.plan_id, serviceTypeId: capture.service_type_id }, second]) {
+        await m.act(async () => { m.root.render("check-1", true, false, { service, times: service === second ? [...times] : proposal().times }); });
+        await m.press(addButton("Riley", "Greeter"));
+        if (service !== second && prepared === eleven) expect(dom.seen()).toContain("11:00 AM");
+        await m.press(yesAdd("Riley", false));
+      }
+      if (serviceTypeId === "1600") expect(focusedOn.el?.textContent).toContain("the Sunday Morning (Planning Center service 1600) plan for Sunday, Nov 22");
+      expect(focusedOn.el?.textContent?.split("plan for Sunday, Nov 22")).toHaveLength(2); // The plan is said once.
+      const rows: { row: string }[] = [];
+      for (const [which, row] of [[first, "88001"], [last, "88002"]] as const) {
+        const label = `Take Riley off again (${which})`;
+        const button = dom.button(label);
+        expect(button, label).not.toBeNull();
+        const ids = button!.getAttribute("aria-labelledby");
+        const spoken = ids?.split(" ").map(id => all(dom.root as unknown as El).find(n => n.getAttribute?.("id") === id)?.textContent).join(" ")
+          ?? button!.getAttribute("aria-label") ?? button!.textContent;
+        expect(spoken).toBe(label);
+        expect(dom.seen(button!.parentNode!.parentNode!)).toContain(`Greeter (${which})`);
+        await m.press(label);
+        rows.push({ row });
+        expect(native.calls.filter(c => c.command === "change_undo").map(c => c.args)).toEqual(rows);
+      }
+    } finally { await m.act(async () => { m.root.unmount(); }); }
+  });
+
+  it.each([false, true])("same-day refusals identify the plan in focus and speech (moved: %s)", async moved => {
+    const m = await mount(answers({ ...on,
+      change_prepare: args => proposal({ plan: String(args!.plan), times: moved || args!.plan !== capture.plan_id ? afternoon : proposal().times }),
+      change_confirm: () => ({ result: "not-made", reason: "role-not-open" }),
+    }));
+    const before = document.activeElement;
+    try {
+      for (const plan of [capture.plan_id, "93506032", capture.plan_id]) {
+        const service = { plan, serviceTypeId: capture.service_type_id };
+        await m.act(async () => { m.root.render("check-1", true, false, { service, times: plan === capture.plan_id ? proposal().times : afternoon }); });
+        await m.press(addButton("Riley", "Greeter"));
+        if (plan !== capture.plan_id) Object.assign(document, { activeElement: document.createElement("input") });
+        await m.press(yesAdd("Riley", false));
+        Object.assign(document, { activeElement: before });
+        if (plan !== capture.plan_id) {
+          const live = all(dom.root as unknown as El).find(n => n.getAttribute?.("aria-live") === "polite");
+          expect.soft(live?.textContent).toContain(`The Sunday Morning plan for Sunday, Nov 22 (${moved ? "Planning Center plan 93506032" : "2:00 PM"})`);
+          expect(live?.textContent?.split(moved ? "93506032" : "2:00 PM")).toHaveLength(2); // Said once.
+        }
+      }
+      expect(focusedOn.el?.textContent).toContain(`The Sunday Morning plan for Sunday, Nov 22 (${moved ? "Planning Center plan 92902197" : "9:30 AM"})`);
+      if (moved) expect(focusedOn.el?.textContent).not.toContain("9:30 AM");
+    } finally {
+      Object.assign(document, { activeElement: before });
+      await m.act(async () => { m.root.unmount(); });
+    }
+  });
+
+  it.each(["remove", "pending", "disconnect"])("takes back the spoken add when its answer goes away (%s)", async how => {
+    const m = await mount(answers({ ...on, change_prepare: () => proposal(),
+      change_confirm: () => ({ result: "made", record: record() }), change_undo: () => how === "pending" ? new Promise(() => {}) : { result: "removed" } }));
+    const before = document.activeElement;
+    const status = () => all(dom.root as unknown as El).find(n => n.getAttribute?.("aria-live") === "polite" && n.textContent.includes("press Send"));
+    try {
+      await m.press(addButton("Riley", "Greeter"));
+      Object.assign(document, { activeElement: document.createElement("input") });
+      await m.press(yesAdd("Riley", false));
+      expect(status()?.textContent).toContain("Riley Thornbury");
+      Object.assign(document, { activeElement: before });
+      if (how === "pending") {
+        await m.press(takeOff("Riley"));
+        expect(dom.seen()).toContain("You added Riley to Greeter as unconfirmed");
+        expect(dom.seen()).not.toContain("press Send");
+      } else if (how === "remove") {
+        await m.press(takeOff("Riley"));
+        expect(focusedOn.el?.textContent).toContain("took Riley off again");
+      } else await m.act(async () => { m.root.render("check-2", false, true); });
+      expect(status()?.textContent).toBeUndefined();
+    } finally {
+      Object.assign(document, { activeElement: before });
+      await m.act(async () => { m.root.unmount(); });
+    }
+  });
+
+  it("takes back a spoken refusal while a second take-off is pending", async () => {
+    const undo = vi.fn().mockResolvedValueOnce({ result: "not-removed", reason: "busy-with-a-check" })
+      .mockImplementation(() => new Promise(() => {}));
+    const m = await mount(answers({ ...on, change_prepare: () => proposal(),
+      change_confirm: () => ({ result: "made", record: record() }), change_undo: undo }));
+    const before = document.activeElement;
+    try {
+      await m.press(addButton("Riley", "Greeter"));
+      await m.press(yesAdd("Riley", false));
+      Object.assign(document, { activeElement: document.createElement("input") });
+      await m.press(takeOff("Riley"));
+      const status = all(dom.root as unknown as El).find(n => n.getAttribute?.("aria-live") === "polite" && n.textContent.includes("Try again"));
+      expect(status?.textContent).toContain("Try again");
+      await m.press(takeOff("Riley"));
+      expect(status?.textContent).toBe("");
+    } finally {
+      Object.assign(document, { activeElement: before });
+      await m.act(async () => { m.root.unmount(); });
+    }
+  });
+
+  it.each(["textarea", "input", null])("answers wait for an uncovered, focused window and respect editing in %s", async field => {
+    const m = await mount(answers({ ...on, change_prepare: () => proposal(), change_confirm: () => ({ result: "not-made", reason: "blocked-out" }) }));
+    const proto = Object.getPrototypeOf(dom.root), before = document.activeElement;
+    const planLine = "The Sunday Morning plan for Sunday, Nov 22";
+    const spoken = () => all(dom.root as unknown as El).find(n => n.getAttribute?.("aria-live") === "polite" && n.textContent.includes(planLine))?.textContent;
+    const focus = () => m.act(async () => { focused.forEach(f => f()); });
+    try {
+      proto.closest = (selector: string) => selector.includes("[inert]") ? dom.root : null;
+      for (const name of ["Riley", "Drew", "Riley"]) {
+        await m.press(addButton(name, "Greeter"));
+        await m.press(yesAdd(name, false));
+        expect(focusedOn.el?.textContent).not.toContain("blockout");
+      }
+      delete proto.closest;
+      focusedOn.el = null;
+      Object.assign(document, { hasFocus: () => false, activeElement: field ? document.createElement(field) : before });
+      await m.act(async () => { m.root.render("check-2"); });
+      expect(focusedOn.el).toBeNull();
+      expect(spoken()).toBeUndefined();
+      Object.assign(document, { hasFocus: () => true });
+      await focus();
+      expect(focusedOn.el).toBe(field ? null : byClass("change-result")?.childNodes[1]);
+      const once = spoken();
+      expect(field ? once : byClass("change-result")?.childNodes[1]?.textContent).toContain(`Riley Thornbury · ${planLine}`);
+      expect(once?.split(planLine)).toHaveLength(field ? 4 : 3);
+      focusedOn.el = null;
+      await focus();
+      expect(focusedOn.el).toBeNull();
+      expect(spoken()).toBe(once);
+    } finally {
+      delete proto.closest;
+      Reflect.deleteProperty(document, "hasFocus");
+      Object.assign(document, { activeElement: before });
+      await m.act(async () => { m.root.unmount(); });
+    }
+  });
+
+  it.each([{ plan: "93506032", serviceTypeId: "1500" }, { plan: capture.plan_id, serviceTypeId: "1600" }])(
+    "a remount keeps the choice after Look again, changing plan or service closes it ($plan, $serviceTypeId)", async service => {
+      const baseline = openCount();
+      const prepare = vi.fn(() => proposal()).mockReturnValueOnce(proposal({ expires_at: CHECKED }));
+      const m = await mount(answers({ ...on, change_prepare: prepare }));
+      try {
+        await m.press(addButton("Riley", "Greeter"));
+        await m.press("Look again before adding Riley");
+        expect(openCount()).toBe(baseline + 1);
+        await m.act(async () => { m.root.render("check-2", true, false, { filled: true }); });
+        expect(openCount()).toBe(baseline);
+        const dialog = vi.fn(), release = holdBack(dialog);
+        try {
+          await m.act(async () => { m.root.render("check-3"); });
+          await m.act(async () => { closeTop(); });
+          expect(dialog).toHaveBeenCalledOnce();
+        } finally { release(); }
+        expect(openCount()).toBe(baseline + 1);
+        expect(dom.button(yesAdd("Riley", false))).not.toBeNull();
+        await m.act(async () => { m.root.render("check-3", true, false, { service }); });
+        expect(lastControl.c!.open).toBeNull();
+        // Back on the choice itself: it closes, Add is offered again, and nothing was sent.
+        await m.act(async () => { m.root.render("check-3"); });
+        await m.press(addButton("Riley", "Greeter"));
+        expect(dom.button(yesAdd("Riley", false))).not.toBeNull();
+        await m.act(async () => { closeTop(); });
+        expect(dom.button(yesAdd("Riley", false))).toBeNull();
+        expect(dom.button(addButton("Riley", "Greeter"))).not.toBeNull();
+        expect(openCount()).toBe(baseline);
+        expect(native.calls.some(c => c.command === "change_confirm")).toBe(false);
+      } finally { await m.act(async () => { m.root.unmount(); }); }
+    });
 
   it("with the switch off nothing is offered, and nothing but the switch is asked", async () => {
     const m = await mount(answers({ changes_status: () => ({ organization: "1001", on: false }) }));
@@ -498,13 +899,14 @@ describe("the flow, one change at a time", () => {
     expect(native.calls.find(c => c.command === "change_prepare")?.args).toEqual({ plan: capture.plan_id, team: TEAMS.greeter, position: "Greeter", person: PEOPLE.riley, kidsTeamIds: [TEAMS.nursery] });
     expect(dom.seen()).toContain(confirmTitle("Riley Thornbury", "Sunday Morning", "Sunday, Nov 22"));
     expect(focusedOn.el?.tagName).toBe("H4");
+    expect(dom.button(yesAdd("Riley", false))!.getAttribute("aria-describedby")).toBe(focusedOn.el!.getAttribute("id"));
     expect(focusedOn.el?.textContent).toBe(confirmTitle("Riley Thornbury", "Sunday Morning", "Sunday, Nov 22"));
     expect(native.calls.some(c => c.command === "change_confirm")).toBe(false);
     await m.press(yesAdd("Riley", false));
     // The yes is sent once, for that change, with no advice to acknowledge.
     expect(native.calls.filter(c => c.command === "change_confirm").map(c => c.args)).toEqual([{ change: proposal().change }]);
     expect(dom.seen()).toContain(outcomeSentence({ result: "made", record: record() }, said));
-    expect(focusedOn.el?.textContent).toBe(outcomeSentence({ result: "made", record: record() }, said));
+    expect(focusedOn.el?.childNodes.map(n => n.textContent)).toEqual(["Riley Thornbury", outcomeSentence({ result: "made", record: record() }, said)]);
     expect(dom.button("Open the plan in Planning Center")).not.toBeNull();
     expect(dom.button("Hide this")).toBeNull();
     // Native code dropped the check the change came from: a fresh one is taken, and until it comes Greeter's people wait.
@@ -556,6 +958,12 @@ describe("the flow, one change at a time", () => {
     // Even pressed (a disabled button can't be), nothing is sent.
     await m.press(yesAdd("Riley", true));
     expect(native.calls.some(c => c.command === "change_confirm")).toBe(false);
+    // Neither form gives Autofill another person's name from the list.
+    await m.press("Prepare a note");
+    await m.press("Change the wording");
+    expect(byClass("draft-edit")).not.toBeNull();
+    expect(dom.button(addButton("Drew", "Greeter"))).not.toBeNull();
+    expect(fieldsSaying(dom.root, ["Drew", "Thornbury", "Halvorsen"])).toEqual([]);
     const box = checkbox()!;
     expect(box).not.toBeNull();
     await m.act(async () => { props(box).onChange!({ target: { checked: true }, currentTarget: { checked: true } }); });
@@ -577,6 +985,7 @@ describe("the flow, one change at a time", () => {
     // Checking Planning Center for Riley: Drew's Add can't start a second change meanwhile.
     expect(dom.seen()).toContain(CHECKING);
     expect(dom.button(addButton("Drew", "Greeter"))!.hasAttribute("disabled")).toBe(true);
+    vi.useFakeTimers();
     await m.act(async () => { answerPrepare!(proposal()); });
     await m.act(flush);
     // The confirmation is open: Drew's Add may replace it (one change ready at a time, natively too), not run beside it.
@@ -586,8 +995,241 @@ describe("the flow, one change at a time", () => {
     expect(dom.seen()).toContain("Adding Riley in Planning Center…");
     expect(dom.button(addButton("Drew", "Greeter"))!.hasAttribute("disabled")).toBe(true);
     expect(native.calls.filter(c => c.command === "change_prepare")).toHaveLength(1);
+    // Even after expiry there is no second choice. The refusal survives the role disappearing.
+    try { await m.act(async () => { vi.advanceTimersByTime(300_001); }); } finally { vi.useRealTimers(); }
+    expect(dom.seen()).not.toContain("Look again before adding Riley");
+    expect(dom.button(dontAdd("Riley"))).toBeNull();
+    await m.act(async () => { m.root.render("check-2", true, false, { filled: true }); });
+    expect(byClass("change-card")).toBeNull();
     await m.act(async () => { answerConfirm!({ result: "not-made", reason: "busy-with-a-check" }); });
+    expect(dom.seen()).toContain(refusalSentence("busy-with-a-check", said));
     await m.act(flush);
+    await m.act(async () => { m.root.unmount(); });
+  });
+
+  it("on a phone, leaving Ozzie closes a change not yet confirmed, so no yes waits for whoever opens it next; one confirmed goes on (safety review of item 11, M2)", async () => {
+    let sent!: (o: unknown) => void;
+    const m = await mount(answers({ ...on, change_prepare: () => proposal(), change_confirm: () => new Promise(r => { sent = r; }) }));
+    const show = async (more: More) => { await m.act(async () => { m.root.render("check-1", true, false, more); }); await m.act(flush); };
+    // A Mac's window off screen keeps it, as before.
+    await m.press(addButton("Riley", "Greeter"));
+    await show({ onScreen: false });
+    expect(byClass("change-card")).not.toBeNull();
+    await show({ phone: true, onScreen: true });
+    expect(byClass("change-card")).not.toBeNull();
+    await show({ phone: true, onScreen: false });
+    expect(byClass("change-card")).toBeNull();
+    await show({ phone: true, onScreen: true });
+    expect(byClass("change-card")).toBeNull();
+    expect(native.calls.some(c => c.command === "change_confirm")).toBe(false);
+    // Android's app switcher leaves the page visible and takes its window's focus: that closes it too, and an answer on its
+    // way from before opens nothing.
+    await m.press(addButton("Riley", "Greeter"));
+    expect(byClass("change-card")).not.toBeNull();
+    await m.act(async () => { blurWindow(); });
+    expect(byClass("change-card")).toBeNull();
+    let late!: (p: unknown) => void;
+    native.answer = answers({ ...on, change_prepare: () => new Promise(r => { late = r; }), change_confirm: () => new Promise(r => { sent = r; }) });
+    await m.press(addButton("Riley", "Greeter"));
+    await m.act(async () => { blurWindow(); });
+    await m.act(async () => { late(proposal()); });
+    await m.act(flush);
+    expect(byClass("change-card")).toBeNull();
+    native.answer = answers({ ...on, change_prepare: () => proposal(), change_confirm: () => new Promise(r => { sent = r; }) });
+    // Android's own cover going up says so by itself, the page neither hidden nor out of focus; a late look opens nothing.
+    await m.press(addButton("Riley", "Greeter"));
+    expect(byClass("change-card")).not.toBeNull();
+    await m.act(async () => { coverWindow(); });
+    expect(byClass("change-card")).toBeNull();
+    native.answer = answers({ ...on, change_prepare: () => new Promise(r => { late = r; }), change_confirm: () => new Promise(r => { sent = r; }) });
+    await m.press(addButton("Riley", "Greeter"));
+    await m.act(async () => { coverWindow(); });
+    await m.act(async () => { late(proposal()); });
+    await m.act(flush);
+    expect(byClass("change-card")).toBeNull();
+    native.answer = answers({ ...on, change_prepare: () => proposal(), change_confirm: () => new Promise(r => { sent = r; }) });
+    // Confirmed first: a no that comes while Ozzie is away still shows.
+    await m.press(addButton("Riley", "Greeter"));
+    await m.press(yesAdd("Riley", false));
+    await show({ phone: true, onScreen: false });
+    await m.act(async () => { sent({ result: "not-made", reason: "check-again" }); });
+    await show({ phone: true, onScreen: true });
+    expect(dom.seen()).toContain(refusalSentence("check-again", said));
+    await m.press("Hide this");
+    // And a yes.
+    await m.press(addButton("Riley", "Greeter"));
+    await m.press(yesAdd("Riley", false));
+    await show({ phone: true, onScreen: false });
+    await m.act(async () => { sent({ result: "made", record: record() }); });
+    await show({ phone: true, onScreen: true });
+    expect(dom.seen()).toContain(outcomeSentence({ result: "made", record: record() }, said));
+    await m.act(async () => { m.root.unmount(); });
+  });
+
+  it("on a phone, a finger's yes counts only if the button had stayed in place; pressed again it does, and a Mac measures nothing (safety review of item 11, M2)", async () => {
+    vi.useFakeTimers();
+    const proto = Object.getPrototypeOf(dom.root) as { getBoundingClientRect?: () => { top: number; left: number; width: number; height: number } };
+    const before = proto.getBoundingClientRect;
+    let top = 500, left = 18, width = 300;
+    proto.getBoundingClientRect = () => ({ top, left, width, height: 48 });
+    try {
+      const { act } = await import("react");
+      const { createRoot } = await import("react-dom/client");
+      for (const phone of [true, false]) {
+        const box = dom.root.appendChild((document as unknown as { createElement(t: string): typeof dom.root }).createElement("div"));
+        const root = createRoot(box as unknown as Element);
+        const confirm = vi.fn();
+        const p = proposal({ expires_at: new Date(Date.now() + 5 * 60_000).toISOString() });
+        await act(async () => { root.render(React.createElement(ChangeCard, { open: { ask: greeterAsk, stage: "proposed", proposed: p, sentence: null }, control: control({ phone, confirm }), zone: "America/New_York" })); });
+        const yes = () => props(dom.button(yesAdd("Riley", false)) as unknown as El);
+        const down = { pointerId: 1, isPrimary: true };
+        const finger = async () => { await act(async () => { yes()["onPointerDown"]?.(down); yes()["onClick"]!({ detail: 1 }); }); };
+        const wait = async (ms: number) => { await act(async () => { vi.advanceTimersByTime(ms); }); };
+        if (!phone) { await finger(); expect(confirm).toHaveBeenCalledTimes(1); }
+        else {
+          // Just drawn under a finger: not yet. Still for a moment: yes.
+          await finger();
+          expect(confirm).not.toHaveBeenCalled();
+          await wait(STILL_MS + LOOK_MS);
+          // Something above it grows as the finger comes down.
+          top += 120;
+          await finger();
+          expect(confirm).not.toHaveBeenCalled();
+          await wait(STILL_MS + LOOK_MS);
+          await finger();
+          expect(confirm).toHaveBeenCalledTimes(1);
+          // A finger that stays down long after such a press still doesn't count when it lifts.
+          top += 120;
+          await act(async () => { yes()["onPointerDown"]!(down); });
+          await wait(5_000);
+          await act(async () => { yes()["onClick"]!({ detail: 1 }); });
+          expect(confirm).toHaveBeenCalledTimes(1);
+          // No finger first (a keyboard): it counts whenever it comes.
+          top += 120;
+          await act(async () => { yes()["onClick"]!({ detail: 0 }); });
+          expect(confirm).toHaveBeenCalledTimes(2);
+          // A slow drift, each step too small to notice by itself, adds up to a move.
+          await wait(STILL_MS + LOOK_MS);
+          for (let i = 0; i < 10; i++) { top += 2; await wait(LOOK_MS); }
+          await finger();
+          expect(confirm).toHaveBeenCalledTimes(2);
+          // The button grew or moved sideways under the finger, its top where it was: not yet either.
+          for (const shift of [() => { width += 80; }, () => { left += 60; }]) {
+            await wait(STILL_MS + LOOK_MS);
+            shift();
+            await finger();
+            expect(confirm).toHaveBeenCalledTimes(2);
+          }
+          // A press that came too soon stays refused whatever else happens meanwhile: another finger down or cancelled beside it.
+          for (const meanwhile of [() => { yes()["onPointerDown"]!({ pointerId: 2, isPrimary: false }); }, () => { yes()["onPointerCancel"]!({ pointerId: 2 }); }]) {
+            await wait(STILL_MS + LOOK_MS);
+            top += 120;
+            await act(async () => { yes()["onPointerDown"]!(down); });
+            await wait(1_000);
+            await act(async () => { meanwhile(); yes()["onClick"]!({ detail: 1 }); });
+            expect(confirm).toHaveBeenCalledTimes(2);
+          }
+          // Enter or Space meanwhile is a press of its own (a click with no finger); the finger's own click still doesn't count.
+          top += 120;
+          await act(async () => { yes()["onPointerDown"]!(down); yes()["onClick"]!({ detail: 0 }); });
+          expect(confirm).toHaveBeenCalledTimes(3);
+          await act(async () => { yes()["onClick"]!({ detail: 1 }); });
+          expect(confirm).toHaveBeenCalledTimes(3);
+        }
+        await act(async () => { root.unmount(); });
+        dom.root.removeChild(box);
+      }
+    } finally { if (before) proto.getBoundingClientRect = before; else delete proto.getBoundingClientRect; vi.useRealTimers(); }
+  });
+
+  it("on a phone, Take … off again is held to the same care: one that came under a finger takes no one off (safety review of item 11, M2)", async () => {
+    vi.useFakeTimers();
+    const proto = Object.getPrototypeOf(dom.root) as { getBoundingClientRect?: () => { top: number; left: number; width: number; height: number } };
+    const before = proto.getBoundingClientRect;
+    let top = 300;
+    proto.getBoundingClientRect = () => ({ top, left: 18, width: 300, height: 48 });
+    try {
+      const { act } = await import("react");
+      const { createRoot } = await import("react-dom/client");
+      const box = dom.root.appendChild((document as unknown as { createElement(t: string): typeof dom.root }).createElement("div"));
+      const root = createRoot(box as unknown as Element);
+      const undo = vi.fn();
+      const done: ChangeResult = { id: 1, ask: greeterAsk, plan: "92902197", day: "2026-11-22", sentence: "On the plan.", tone: "made", mayBeOn: true, row: "88001", undo: "can", addedAt: null, answer: null, offAt: null };
+      await act(async () => { root.render(React.createElement(ChangeResults, { slot: { control: control({ phone: true, undo, results: [done] }), zone: null, openPc: null, people: true, plan: "92902197", serviceTypeId: "1500", service: null } })); });
+      const finger = async () => { await act(async () => { const b = props(dom.button(takeOff("Riley")) as unknown as El); b["onPointerDown"]!({ pointerId: 1, isPrimary: true }); b["onClick"]!({ detail: 1 }); }); };
+      await act(async () => { vi.advanceTimersByTime(STILL_MS + LOOK_MS); });
+      top += 90;
+      await finger();
+      expect(undo).not.toHaveBeenCalled();
+      await act(async () => { vi.advanceTimersByTime(STILL_MS + LOOK_MS); });
+      await finger();
+      expect(undo).toHaveBeenCalledWith(1);
+      await act(async () => { root.unmount(); });
+      dom.root.removeChild(box);
+    } finally { if (before) proto.getBoundingClientRect = before; else delete proto.getBoundingClientRect; vi.useRealTimers(); }
+  });
+
+  it("a refused Riley never adds a surname to the buttons Autofill sees", async () => {
+    const m = await mount(answers({ ...on, change_prepare: () => proposal(),
+      change_confirm: vi.fn().mockReturnValueOnce({ result: "made", record: record() }).mockReturnValue({ result: "not-made", reason: "blocked-out" }) }));
+    const field = dom.root.appendChild(document.createElement("input") as unknown as typeof dom.root);
+    field.setAttribute("placeholder", "Search");
+    try {
+      for (const ask of [{ person: "901", full: "Riley Smith", role: "Greeter" }, { person: "902", full: "Riley Jones", role: "Reader" }]) {
+        await m.act(async () => { lastControl.c!.ask({ ...greeterAsk, ...ask }); });
+        await m.act(async () => { lastControl.c!.confirm(undefined); });
+      }
+      expect(focusedOn.el?.textContent).toContain("Riley Jones");
+      expect(fieldsSaying(dom.root, ["Smith", "Jones"])).toEqual([]);
+      expect(dom.button(takeOff("Riley"))).not.toBeNull();
+    } finally {
+      dom.root.removeChild(field);
+      await m.act(async () => { m.root.unmount(); });
+    }
+  });
+
+  // Every answer a confirmed add can get, with another Riley already added: does the one button left say the whole name?
+  it.each<[string, Outcome | null, boolean]>([
+    ["not known", { result: "unknown" }, true], ["no answer", null, true], ["there more than once", { result: "several-rows" }, true],
+    ["found on no row", { result: "nothing-changed" }, false], ["refused", { result: "refused-by-planning-center", status: 422, not_allowed: false }, false],
+    ...REFUSALS.map(reason => [reason, { result: "not-made", reason }, reason === "already-on-plan"] as [string, Outcome, boolean]),
+  ])("the one Riley left to take off is never mistaken for the other: %s", async (_, outcome, whole) => {
+    for (const came of ["made", "made-after-all"] as const) {
+      let first = true;
+      const m = await mount(answers({ ...on, change_prepare: args => proposal({ person: args!["person"] as string }), change_undo: () => ({ result: "removed" }),
+        change_confirm: () => { if (first) { first = false; return { result: came, record: record({ came_back: came }) }; } if (!outcome) throw new Error("lost"); return outcome; } }));
+      try {
+        for (const ask of [{ person: "901", full: "Riley Smith", role: "Greeter" }, { person: "902", full: "Riley Jones", role: "Reader" }]) {
+          await m.act(async () => { lastControl.c!.ask({ ...greeterAsk, ...ask }); });
+          await m.act(async () => { lastControl.c!.confirm(undefined); });
+        }
+        expect(lastControl.c!.results).toHaveLength(2);
+        const label = takeOff(whole ? "Riley Smith" : "Riley"), button = dom.button(label);
+        expect(button, label).not.toBeNull();
+        const spoken = (button!.getAttribute("aria-labelledby")?.split(" ") ?? [])
+          .map(id => all(dom.root as unknown as El).find(n => n.getAttribute?.("id") === id)?.textContent).join(" ") || label;
+        expect(spoken).toBe(whole ? label : `${label} Riley Smith`);
+        expect(lastControl.c!.undoable).toEqual([whole ? "Riley Smith" : "Riley"]);
+        await m.press(label);
+        expect(native.calls.filter(c => c.command === "change_undo").map(c => c.args)).toEqual([{ row: "88001" }]);
+      } finally { await m.act(async () => { m.root.unmount(); }); }
+    }
+  });
+
+  it("the quit question tells two people of one first name apart too (safety review of item 11, M1)", async () => {
+    let n = 0;
+    const m = await mount(answers({ ...on, change_prepare: args => proposal({ person: args!["person"] as string }),
+      change_confirm: () => ({ result: "made", record: record({ row: `8800${++n}` }) }) }));
+    await m.act(async () => { lastControl.c!.ask({ ...greeterAsk, person: "901", full: "Riley Smith" }); });
+    await m.act(flush);
+    await m.act(async () => { lastControl.c!.confirm(undefined); });
+    await m.act(flush);
+    expect(lastControl.c!.undoable).toEqual(["Riley"]);
+    await m.act(async () => { lastControl.c!.ask({ ...greeterAsk, person: "902", full: "Riley Jones" }); });
+    await m.act(flush);
+    await m.act(async () => { lastControl.c!.confirm(undefined); });
+    await m.act(flush);
+    expect(quitUndo(lastControl.c!.undoable)).toBe("After you quit, Ozzie can't take Riley Jones and Riley Smith off again; you can in Planning Center.");
     await m.act(async () => { m.root.unmount(); });
   });
 
@@ -621,11 +1263,13 @@ describe("the flow, one change at a time", () => {
     await n.act(async () => { n.root.unmount(); });
   });
 
-  it("an answer that isn't known is said as not known, offers Hide (no undo), and still takes a fresh check", async () => {
-    const m = await mount(answers({ ...on, change_prepare: () => proposal(), change_confirm: () => ({ result: "unknown" }) }));
+  it.each([{ result: "unknown" }, { result: "refused-by-planning-center", status: 422, not_allowed: false }] as const)(
+    "$result offers Hide, takes a fresh check and never claims Riley is absent", async outcome => {
+    const m = await mount(answers({ ...on, change_prepare: () => proposal(), change_confirm: () => outcome }));
     await m.press(addButton("Riley", "Greeter"));
     await m.press(yesAdd("Riley", false));
-    expect(dom.seen()).toContain(outcomeSentence({ result: "unknown" }, said));
+    expect(dom.seen()).toContain(outcomeSentence(outcome, said));
+    expect(byClass("change-result")?.textContent).toMatch(outcome.result === "unknown" ? /^Worth a look/u : /^Nothing changed/u);
     expect(dom.seen()).not.toContain(takeOff("Riley"));
     expect(dom.button("Hide this")).not.toBeNull();
     expect(m.afterWrite).toHaveBeenCalledTimes(1);
@@ -694,6 +1338,8 @@ describe("with changes off, every page is the same as without the feature's slot
     expect(off.replace(sw, "")).toBe(connection());
     // True with the switch off right under it (security review L7): the build's form B, a condition, true either way.
     expect(text(off)).toContain(`${promise("readsShort")} ${CONNECTION_WORDING} ${promise("still")}`);
+    // Word for word on a Mac, as drawn (on a phone "this phone": phone-sweep-app.test.ts).
+    expect(text(off)).toContain(`${promise("still")} The connection is kept safely on this Mac.`);
     expect(promise("readsShort")).toBe("Changes only what you turn on and confirm.");
     // While it's off the switch says so first (onboarding spec §0.2, form B builds).
     expect(text(sw)).toContain(switchOff("Example Church"));
@@ -734,17 +1380,26 @@ describe("with changes off, every page is the same as without the feature's slot
   });
   it("the sidebar, Settings and What happened say their on form only while connected with the switch on, for Planning Center only (App.tsx)", () => {
     const app = source("product/desktop/src/App.tsx");
-    expect(app).toContain("{changesShownOn ? SIDEBAR_ON\n            : `${promise(\"readsShort\", offPc ? \"A\" : BUILD_FORM)} The names Ozzie reads stay on this Mac.`}");
+    // On a phone the same two forms name the phone (issue 76). Drawn word for word, on a Mac and a phone, with adding people
+    // on and off: phone-sweep-app.test.ts ("The names Ozzie reads stay on this Mac.", SIDEBAR_ON and SETTINGS_BANNER_ON).
+    // An iPhone says it asks to leave the names out of backups (phone-words.ts staysOnPhone; owner decision 2026-12-04).
+    // One line, drawn in the Mac's sidebar beside every page and at the foot of every page of a phone.
+    expect(app).toContain("const promiseLine = staysOnPhone(changesShownOn ? onDevice(SIDEBAR_ON, SIDEBAR_ON_PHONE)\n    : `${promise(\"readsShort\", offPc ? \"A\" : BUILD_FORM)} The names Ozzie reads stay on ${thisDevice()}.`, \"them\");");
+    expect(app).toContain("<span className=\"nav-label\">{promiseLine}</span>");
+    expect(app).toContain("{phone && <p className=\"quiet-note phone-promise\"><Icon name=\"lock\" small /><span>{promiseLine}</span></p>}\n      </main>");
+    expect(app.match(/\{promiseLine\}/gu)).toHaveLength(2);
+    expect(app.match(/staysOnPhone\(changesShownOn/gu)).toHaveLength(1);
     expect(app).toContain("const changesShownOn = connected && changesOn;");
     // Never for a church on B1 Church, Breeze or Genesis: the hook has no church, and nothing is handed to a page.
     expect(app).toContain("const changes = useChanges({ organization: offPc ? \"\" : org, connected: connected && !offPc,");
-    expect(app).toContain("const changesOn = !offPc && changes.on;");
+    expect(app).toContain("const showChanges = !offPc && !fictional;");
+    expect(app).toContain("const changesOn = showChanges && changes.on;");
     // App hands the pages anything about changes only while the switch is on (the switch itself: while connected).
     expect(app).toContain("const mainLive = Boolean(liveBrief && capture?.kind === \"live\" && capture.organization === org && !offPc);");
-    expect(app).toContain("const changesOnSunday = mainLive && liveBrief ? changeSlot(liveBrief.plan.id, liveBrief.time_zone, mainName) : null;");
+    expect(app).toContain("const changesOnSunday = mainLive && mainMatches && liveBrief ? changeSlot(liveBrief, liveBrief.plan.id, settings.serviceTypeId, mainName) : null;");
     expect(app).toContain("? { lede: changesShownOn ? ACTIVITY_LEDE_ON : null, section: <ChangeHistory");
     expect(app).toContain("changes={connected && !offPc ? { section: <ChangesSwitch");
-    expect(app).toContain("banner: changesShownOn ? SETTINGS_BANNER_ON : null");
+    expect(app).toContain("banner: changesShownOn ? onDevice(SETTINGS_BANNER_ON, SETTINGS_BANNER_ON_PHONE) : null");
   });
 });
 
@@ -802,9 +1457,10 @@ describe("the security review's page items", () => {
   it("H1, L7: every line saying Ozzie only reads or changes nothing is true whether adding people is on or off", () => {
     const src = (f: string) => source(`product/desktop/src/${f}`);
     // Each Planning Center line says the build's form B (promises.ts), a condition true with the switch off as well as on.
-    expect(src("connection-page.tsx")).toContain("<span><strong>{promise(\"readsShort\")}</strong> {CONNECTION_WORDING} {promise(\"still\")} The connection is kept safely on this Mac.</span>");
+    // Drawn word for word ("… The connection is kept safely on this Mac.") in "with changes off, every page is the same".
+    expect(src("connection-page.tsx")).toContain("<span><strong>{promise(\"readsShort\")}</strong> {CONNECTION_WORDING} {promise(\"still\")} The connection is kept safely on {thisDevice()}.</span>");
     expect(src("activity-page.tsx")).toContain(": promise(\"reads\")} {system ? promise(\"sends\", \"A\") : promise(\"sends\")}");
-    expect(src("sunday-source.ts")).toContain("return `Connect Planning Center first. ${promise(\"connectAnd\")}`;");
+    expect(src("sunday-problem.ts")).toContain("return `Connect Planning Center first. ${promise(\"connectAnd\")}`;");
     expect(src("today-page.tsx")).toContain("Connecting is a sign-in in your browser, and ${promise(\"connectAnd\")}`;");
     expect(src("sunday-page.tsx")).toContain("your decision here didn't change anything there.");
     expect(src("church-system.ts")).toContain("your decision here didn't change anything there.");
@@ -891,9 +1547,9 @@ describe("review X: a blink of the connection, every Add waiting, Escape, and th
     expect(dom.seen()).toContain("Checking Planning Center…");
     await m.act(async () => { m.root.render("check-1", false); });
     await m.act(async () => { answer(proposal()); });
-    await m.act(flush);
+    expect(dom.button(yesAdd("Riley", false))?.hasAttribute("disabled")).toBe(true);
     await m.act(async () => { m.root.render("check-1", true); });
-    await m.act(flush);
+    expect(dom.button(yesAdd("Riley", false))?.hasAttribute("disabled")).toBe(false);
     expect(dom.seen()).toContain(confirmTitle("Riley Thornbury", "Sunday Morning", "Sunday, Nov 22"));
     await m.act(async () => { m.root.unmount(); });
   });
@@ -1024,7 +1680,7 @@ describe("review Y: What happened whatever the sign-in's state, answers from bef
     await m.act(flush);
     expect(dom.seen()).toContain(NONE_YET);
     await m.act(async () => { m.root.unmount(); });
-    expect(source("product/desktop/src/App.tsx")).toContain(`showingHistory: page === "activity", disconnectTries });`);
+    expect(source("product/desktop/src/App.tsx")).toContain(`showingHistory: page === "activity", disconnectTries, phone: onPhone(), onScreen: visible });`);
   });
 
   /** Native code for two churches, both with the switch on: changes_status answers for whichever church is asked about. */
@@ -1138,7 +1794,7 @@ describe("the result card after a take-off says only what is true now (live test
   const ADDED = "2026-11-20T19:03:00.000Z", OFF = "2026-11-20T19:04:00.000Z";
   const PAST = "You added Riley to Greeter as unconfirmed at 2:03 PM.";
   const MADE = outcomeSentence({ result: "made", record: record() }, said);
-  const card = (over: Partial<ChangeResult>): ChangeResult => ({ id: 1, ask: greeterAsk, plan: "92902197", day: "2026-11-22", sentence: MADE, tone: "made", row: "88001", undo: "done",
+  const card = (over: Partial<ChangeResult>): ChangeResult => ({ id: 1, ask: greeterAsk, plan: "92902197", day: "2026-11-22", sentence: MADE, tone: "made", mayBeOn: true, row: "88001", undo: "done",
     addedAt: ADDED, answer: null, offAt: null, ...over });
   /** The result card as the Sunday page draws it (church and Mac both on New York's clock): its badge and its lines. */
   const drawn = (r: ChangeResult) => {
@@ -1179,7 +1835,7 @@ describe("the result card after a take-off says only what is true now (live test
       const u: Undone = { result: "not-removed", reason };
       const d = after(u, mayTryUndoAgain(u) ? "can" : "done");
       expect(d.badge, reason).toBe("Changed in Planning Center");
-      expect(d.lines, reason).toEqual([PAST, undoSentence(u, said)]);
+      expect(d.lines, reason).toEqual([PAST.replace(" as unconfirmed", ` on ${said.plan} as unconfirmed`), undoSentence(u, said)]);
       // The button stays for a refusal that passes; Hide only once it can't work.
       expect(d.all.includes(takeOff("Riley")), reason).toBe(mayTryUndoAgain(u));
       expect(d.all.includes("Hide this"), reason).toBe(!mayTryUndoAgain(u));
@@ -1204,6 +1860,7 @@ describe("the result card after a take-off says only what is true now (live test
       ...REFUSALS.map(reason => ({ result: "not-removed" as const, reason }))];
     for (const a of answers) {
       const d = after(a);
+      expect(d.all.split(/[Tt]he Sunday Morning plan for Sunday, Nov 22/u), a!.result).toHaveLength(2);
       expect(d.all, a!.result).not.toContain(`Riley is on ${PLAN_WORDS}`);
       expect(d.all.includes(`Riley is on ${PLAN_WORDS}`) && d.all.includes(`off ${PLAN_WORDS}`), a!.result).toBe(false);
     }
@@ -1213,7 +1870,7 @@ describe("the result card after a take-off says only what is true now (live test
 describe("on a Mac on another clock than the church's, when the leader added and took off is this Mac's time", () => {
   const ADDED = "2026-11-20T19:03:00.000Z", OFF = "2026-11-20T19:04:00.000Z";
   const card: ChangeResult = { id: 1, ask: greeterAsk, plan: "92902197", day: "2026-11-22", sentence: outcomeSentence({ result: "made", record: record() }, said),
-    tone: "made", row: "88001", undo: "done", addedAt: ADDED, answer: { result: "removed" }, offAt: OFF };
+    tone: "made", mayBeOn: true, row: "88001", undo: "done", addedAt: ADDED, answer: { result: "removed" }, offAt: OFF };
   const lines = (zone: string) => inZone(zone, () => {
     const html = renderToStaticMarkup(React.createElement(SundayPage, { ...pageProps(briefAs("live")), changes: slot(control({ results: [card] })) }));
     return text(html.slice(html.indexOf('<article class="find change-result'), html.indexOf("</article>", html.indexOf('<article class="find change-result'))));
@@ -1234,9 +1891,9 @@ describe("a Disconnect that failed (live), and one rule for the lines about read
   it("every reads-only line takes its on form only while connected and the switch is on (App.tsx)", () => {
     const app = source("product/desktop/src/App.tsx");
     expect(app).toContain("const changesShownOn = connected && changesOn;");
-    expect(app).toContain("{changesShownOn ? SIDEBAR_ON\n");
+    expect(app).toContain("const promiseLine = staysOnPhone(changesShownOn ? onDevice(SIDEBAR_ON, SIDEBAR_ON_PHONE)\n");
     expect(app).toContain("? { lede: changesShownOn ? ACTIVITY_LEDE_ON : null, section: <ChangeHistory");
-    expect(app).toContain("banner: changesShownOn ? SETTINGS_BANNER_ON : null } : undefined}");
+    expect(app).toContain("banner: changesShownOn ? onDevice(SETTINGS_BANNER_ON, SETTINGS_BANNER_ON_PHONE) : null } : undefined}");
     // None of the three follows the switch alone any more. First run shows before any church exists: the build's form B.
     for (const old of ["changesOn ? SIDEBAR_ON", "changesOn ? SETTINGS_BANNER_ON"]) expect(app).not.toContain(old);
     expect(app).not.toContain("{ lede: ACTIVITY_LEDE_ON");
@@ -1363,7 +2020,10 @@ describe("the change code stays on the page: nothing that reaches a model, a not
       for (const c of OUTWARD) expect(namesCommand(source(p), c), `${p} names ${c}`).toBe(false);
       expect(source(p), p).not.toMatch(OFF_THE_PAGE_APIS);
     }
-    expect([...reach(CARD, false)].sort()).toEqual([CARD, "product/desktop/src/icons.tsx", "product/desktop/src/planning-center-pages.ts", CHANGES].sort());
+    // phone-words.ts and phone.ts: an iPad's own words for the card's phone sentences (review of 2026-12-04, M2); the loop
+    // above holds them to naming no command and no way off the page.
+    expect([...reach(CARD, false)].sort()).toEqual([CARD, "product/desktop/src/announce.tsx", "product/desktop/src/back-stack.ts", "product/desktop/src/icons.tsx", "product/desktop/src/planning-center-pages.ts", CHANGES,
+      "product/desktop/src/phone-words.ts", "product/desktop/src/phone.ts"].sort());
   });
 
   it("asks native code for a change only from a person's click: the hook's calls sit inside the controls the page's buttons use", () => {
@@ -1371,7 +2031,7 @@ describe("the change code stays on the page: nothing that reaches a model, a not
     // Only the switch's state is read without a click; a change, a yes and an undo are each one call in its own control.
     for (const call of ["changes.prepare(", "changes.confirm(", "changes.undo(", "changes.set("]) expect(card.split(call).length - 1, call).toBe(1);
     expect(card).toMatch(/ask: a => \{[^]*?changes\.prepare\(/u);
-    expect(card).toMatch(/confirm: despite => \{[^]*?changes\.confirm\(/u);
+    expect(card).toMatch(/confirm: \(despite, shownTime\) => \{[^]*?changes\.confirm\(/u);
     expect(card).toMatch(/undo: id => \{[^]*?changes\.undo\(/u);
   });
 

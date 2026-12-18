@@ -14,6 +14,7 @@ import { FindingFeedback, useFeedback, type FeedbackControls, type FeedbackSourc
 import { granted, type ConnectionStatus } from "./connection.js";
 import { Icon } from "./icons.js";
 import { teamLabel, useTeamServices } from "./team-labels.js";
+import { staysOnPhone, thisDevice } from "./phone-words.js";
 
 type Names = Readonly<Record<string, string>>;
 const macZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -52,7 +53,7 @@ export function RoomRuleCard({ fact, feedback }: { fact: RoomRuleFact; feedback:
   return <article className="find worth" aria-labelledby={titleId}>
     <div className="find-top">
       <span className="badge b-look"><Icon name="info" small />Worth a look</span>
-      <span className="find-where">{fact.room ?? "A room"} · {fact.clock}</span>
+      <span className="find-where">{`${fact.room ?? "A room"} · ${fact.clock}`}</span>
     </div>
     <h3 id={titleId} className="find-title">{fact.title}</h3>
     <p className="find-body">{fact.why[0]} {fact.why[4]}</p>
@@ -113,7 +114,7 @@ function FormCard({ fact, names, feedback }: { fact: FormFact; names: Names; fee
       {open && <ul className="list why">
         <li><Icon name="dot" small />You asked Ozzie to watch this form on Church rules.</li>
         <li><Icon name="dot" small />Planning Center People shows {fact.at_least ? "at least " : ""}{fact.count} {fact.count === 1 ? "submission" : "submissions"} created since {fact.since_words}{fact.at_least ? "; there were more than Ozzie reads at once" : ""}.</li>
-        <li><Icon name="dot" small />Ozzie reads when each was sent and whom it's for, never the answers. A child's name is never kept. Names stay on this Mac.</li>
+        <li><Icon name="dot" small />Ozzie reads when each was sent and whom it's for, never the answers. A child's name is never kept. {staysOnPhone(`Names stay on ${thisDevice()}.`, "them")}</li>
       </ul>}
     </div>
     <FindingFeedback target={formTarget(fact)} feedback={feedback} urgency={false} occasion="while the same submissions stand" source="the submissions" />

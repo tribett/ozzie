@@ -6,12 +6,14 @@
 import { useId, useState, type ReactNode } from "react";
 import {
   alwaysEntry, alwaysFor, alwaysScope, alwaysText, canCorrect, canDemote, canPromote, correctionEntry, correctionSubject, entryText, hidesFinding, kindWords, NOTE_MAX, stopEntry,
-  stopScopes, stopText, urgencyEntry, urgencyFor, withEntry, withoutEntry, type CorrectionWhat, type FeedbackEntry, type FeedbackScope, type FeedbackTarget, type UrgencyEntry,
+  stopScopes, stopText, urgencyEntry, urgencyFor, withEntry, withoutEntry, type CorrectionWhat, type FeedbackEntry, type FeedbackScope, type FeedbackTarget, type StopEntry, type UrgencyEntry,
 } from "../../../core/src/finding-feedback.js";
 import { Icon } from "./icons.js";
 import { useSystemWords } from "./church-system.js";
 import { SUNDAY_WORDS, useDay, type DayWords } from "./day-words.js";
 import { dayName, pageRef } from "./day-phrases.js";
+import { onPhone } from "./phone.js";
+import { staysOnPhone } from "./phone-words.js";
 
 type Names = Readonly<Record<string, string>>;
 /** What a page gives its cards: the entries, how to change them, and names (resolved on this Mac only). */
@@ -19,25 +21,58 @@ export interface FeedbackControls {
   entries: readonly FeedbackEntry[];
   /** Saves the new entries with the Church rules. `said`: what to confirm, with Undo, at the top of the page. */
   change: (next: FeedbackEntry[], said: string) => void;
+  undoStop?: (stop: StopEntry) => void;
   names: Names;
   now?: () => string;
 }
+/**
+ * Under the note box on a phone: what Ozzie does with the note, not what reaches an AI, since the phone's own assistant
+ * can see the screen when asked (privacy review of the phone apps, M3). The Mac's words are unchanged.
+ */
+export const FEEDBACK_KEPT_PHONE = "Kept on this phone, and Ozzie never sends it to an AI.";
 const nameOf = (names: Names) => (id: string) => (Object.hasOwn(names, id) && names[id]) || undefined;
 const sentence = (s: string) => s.replace(/\.$/u, "");
 
 /** Where a page's entries come from: the Church rules the app keeps. */
 export interface FeedbackSource { entries: readonly FeedbackEntry[]; onEntries: (next: FeedbackEntry[]) => void }
 /** Pending confirmation of the last choice, with Undo. One per page. */
-export interface FeedbackNote { said: string; before: readonly FeedbackEntry[] }
+export interface FeedbackNote { said: string; added: FeedbackEntry | undefined; removed: FeedbackEntry | undefined; predecessors: FeedbackEntry[] }
 /** A page's controls for its cards, and the note that confirms the last choice with Undo. */
-export function useFeedback(source: FeedbackSource | null | undefined, names: Names): { controls: FeedbackControls | null; notice: ReactNode } {
-  const [note, setNote] = useState<FeedbackNote | null>(null);
+export function useFeedback(source: FeedbackSource | null | undefined, names: Names, church: string | null = null): { controls: FeedbackControls | null; notice: ReactNode } {
+  // The phone sheet's Undo can outlive the sheet, but its entries belong only to that church.
+  const [note, setNote] = useState<(FeedbackNote & { church: string | null }) | null>(null);
+  const entries = source?.entries ?? [];
+  // Card saves append one entry and may replace one or displace the oldest. Imports keep untouched entries by reference.
+  const remaining = note?.added ? entries.filter(e => e !== note.added) : entries;
+  // Restoring a prior choice must neither replace a later one nor evict another entry at the limit.
+  if (note && (note.church !== church || !source || (note.added && !entries.includes(note.added)))) setNote(null);
+  else if (note?.removed && withEntry(remaining, note.removed).length <= remaining.length) {
+    // Once superseded, the old rule stays forgotten even if the newer choice is later deleted.
+    setNote(note.added ? { ...note, removed: undefined } : null);
+  }
   if (!source) return { controls: null, notice: null };
-  const controls: FeedbackControls = {
-    entries: source.entries, names,
-    change: (next, said) => { setNote({ said, before: source.entries }); source.onEntries(next); },
+  const undo = (entry: FeedbackEntry | undefined) => {
+    if (entry !== note?.added) return;
+    const next = [...remaining];
+    const removed = note?.removed;
+    if (removed) {
+      const previous = note.predecessors.find(e => next.includes(e));
+      next.splice(previous ? next.indexOf(previous) + 1 : 0, 0, removed);
+    }
+    source.onEntries(next);
+    setNote(null);
   };
-  const notice = <FeedbackNotice note={note} onUndo={() => { if (note) source.onEntries([...note.before]); setNote(null); }} onDismiss={() => setNote(null)} />;
+  const controls: FeedbackControls = {
+    entries, names, undoStop: undo,
+    change: (next, said) => {
+      const index = entries.findIndex((e, i) => e !== next[i]);
+      const last = next.at(-1);
+      setNote({ said, church, added: last && !entries.includes(last) ? last : undefined,
+        removed: entries[index], predecessors: index > 0 ? entries.slice(0, index).reverse() : [] });
+      source.onEntries(next);
+    },
+  };
+  const notice = <FeedbackNotice note={note} onUndo={() => undo(note?.added)} onDismiss={() => setNote(null)} />;
   return { controls, notice };
 }
 /** "Got it. Ozzie won't flag serving streaks for Jordan Lee." with Undo, shown where the card was. Never "I" (round 5). */
@@ -103,8 +138,15 @@ export function FeedbackState({ target, feedback, urgency = true }: { target: Fe
   </div>;
 }
 
-export function FindingFeedback({ target, feedback, urgency = true, occasion: occasionProp, source = "Planning Center", startOpen = null, startWhat = null, state = true }: {
+export interface CorrectionDraft { note: string; what: CorrectionWhat | null }
+
+export function FindingFeedback({ target, feedback, correction, onCorrection, onHideFinding, gone = false, urgency = true, occasion: occasionProp, source = "Planning Center", startOpen = null, startWhat = null, state = true }: {
   target: FeedbackTarget; feedback: FeedbackControls | null | undefined; urgency?: boolean; occasion?: string; source?: string;
+  /** The phone sheet keeps an unfinished correction while the person looks back at the finding. */
+  correction?: CorrectionDraft | null;
+  onCorrection?: (draft: CorrectionDraft | null) => void;
+  onHideFinding?: () => void;
+  gone?: boolean;
   /** False where the card shows FeedbackState itself, outside a fold. */
   state?: boolean;
   /** Tests only: start with one of the forms open, and (This isn't right) one choice made. */
@@ -115,8 +157,8 @@ export function FindingFeedback({ target, feedback, urgency = true, occasion: oc
   const words = useDay();
   const occasion = occasionProp ?? `for ${words.thisOne}`;
   const [stage, setStage] = useState<null | "correct" | "stop" | "always">(startOpen);
-  const [note, setNote] = useState("");
-  const [what, setWhat] = useState<CorrectionWhat | null>(startWhat);
+  const [note, setNote] = useState(correction?.note ?? "");
+  const [what, setWhat] = useState<CorrectionWhat | null>(correction?.what ?? startWhat);
   const [scope, setScope] = useState(0);
   const [problem, setProblem] = useState("");
   if (!feedback) return null;
@@ -129,7 +171,10 @@ export function FindingFeedback({ target, feedback, urgency = true, occasion: oc
   const promote = urgency && canPromote(target), demote = urgency && canDemote(target);
   const save = (entry: FeedbackEntry, said: string, whole = false) => {
     feedback.change(withEntry(entries, entry), whole ? said : `${said} It's on your Church rules, where you can change it any time.`);
-    setStage(null); setProblem(""); setWhat(null);
+    if (entry.type === "correction" && hidesFinding(entry)) onHideFinding?.();
+    setProblem("");
+    if (entry.type !== "correction" && correction) { setStage("correct"); return; }
+    setStage(null); setWhat(null); onCorrection?.(null);
   };
   const attempt = (work: () => void) => { try { work(); } catch (error) { setProblem(error instanceof Error ? error.message : "That couldn't be saved."); } };
   const toggle = (want: UrgencyEntry["level"]) => attempt(() => {
@@ -139,6 +184,15 @@ export function FindingFeedback({ target, feedback, urgency = true, occasion: oc
   });
   const open = (next: typeof stage) => { setStage(stage === next ? null : next); setProblem(""); };
   if (!canCorrect(target) && !scopes.length && !target.action && !promote && !demote) return null;
+  const noteLabel = <label className="field-l" htmlFor={`${id}-note`}>What should Ozzie have seen? (optional)</label>;
+  if (gone) {
+    const choice = correctionChoices(target.kind, occasion, source).find(c => c.what === what);
+    return <div className="find-feedback">
+      {choice && <p className="bold">{choice.label}</p>}
+      {noteLabel}
+      <input id={`${id}-note`} className="input" value={note} readOnly />
+    </div>;
+  }
   return <div className="find-feedback">
     <div className="find-next" role="group" aria-label="Tell Ozzie about this">
       {canCorrect(target) && <button type="button" className="btn btn-quiet btn-sm" aria-expanded={stage === "correct"} aria-controls={`${id}-form`} onClick={() => open("correct")}>This isn't right</button>}
@@ -159,17 +213,17 @@ export function FindingFeedback({ target, feedback, urgency = true, occasion: oc
       {/* What isn't right comes first, and nothing is chosen for the person: only the finding itself hides it. */}
       <fieldset className="plan-report"><legend className="bold">What isn't right?</legend>
         {correctionChoices(target.kind, occasion, source).map((c, i) => <label key={c.what} className="confirmation">
-          <input type="radio" name={`${id}-what`} checked={what === c.what} autoFocus={i === 0} onChange={() => { setWhat(c.what); setProblem(""); }} />
+          <input type="radio" name={`${id}-what`} checked={what === c.what} autoFocus={i === 0} onChange={() => { setWhat(c.what); onCorrection?.({ note, what: c.what }); setProblem(""); }} />
           <span><span className="bold">{c.label}</span> <span className="small">{c.effect}</span></span></label>)}
       </fieldset>
-      <label className="field-l" htmlFor={`${id}-note`}>What should Ozzie have seen? (optional)</label>
+      {noteLabel}
       <input id={`${id}-note`} className="input" value={note} maxLength={NOTE_MAX} placeholder="A few words, for example: they moved to the 11:00 service"
-        onChange={e => { setNote(e.target.value); setProblem(""); }} />
-      <p className="input-help">Kept on this Mac and never sent to an AI.</p>
+        onChange={e => { setNote(e.target.value); onCorrection?.({ note: e.target.value, what }); setProblem(""); }} />
+      <p className="input-help">{onPhone() ? staysOnPhone(FEEDBACK_KEPT_PHONE, "it") : "Kept on this Mac and never sent to an AI."}</p>
       {problem && <p role="alert" className="problem">{problem}</p>}
       <div className="find-next">
         <button type="submit" className="btn btn-primary btn-sm" disabled={!what}>{what === "finding" ? `Hide it ${occasion}` : what ? "Keep it showing and save my note" : "Choose what isn't right"}</button>
-        <button type="button" className="btn btn-quiet btn-sm" onClick={() => { setStage(null); setWhat(null); }}>Never mind</button>
+        <button type="button" className="btn btn-quiet btn-sm" onClick={() => { setStage(null); setWhat(null); onCorrection?.(null); }}>Never mind</button>
       </div>
     </form>}
     {stage === "stop" && <form id={`${id}-form`} className="decide" onSubmit={e => {

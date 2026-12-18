@@ -102,6 +102,20 @@ export interface TodaySunday {
 export interface RegularCheck {
   ready: boolean; paused: boolean; running: boolean; intervalMinutes: number; runOnLaunch: boolean;
   last: { at: string; ok: boolean } | null; next: string | null; missed: string[];
+  /**
+   * Ozzie is on a phone (issue 76), which pauses it soon after it is left: a check runs when it is opened once the interval
+   * has passed, so its line says that and the next check's time as the earliest one (review 3, M1). "iPad" on an iPad
+   * (phone.ts phoneKind), which its line calls that, and "iPhone" on an iPhone (review round 2, W2).
+   */
+  phone?: boolean | "iPad" | "iPhone";
+  /**
+   * A phone whose checks while Ozzie is closed are on (closed-checks.ts; Android's since slice 4, an iPhone's or iPad's
+   * since slice 5): its line says so, and that the phone decides when the next one comes (mobile-checks-while-closed.md
+   * 2.8; wording proposed, for the owner's read).
+   */
+  closed?: boolean;
+  /** A retry after a check that couldn't finish is what's next (`failures` above 0), not a check the phone ended. */
+  retrying?: boolean;
 }
 export interface TodayInput {
   now: string;
@@ -296,9 +310,16 @@ const at = (iso: string, now: string, zone: string) => localDate(iso, zoneOr(zon
  * open. Last checked 9:06 AM. Next check 10:06 AM."
  */
 export function regularLine(c: RegularCheck, now: string, zone: string, source = "Planning Center"): string {
-  const how = `Checks ${source} at least ${every(c.intervalMinutes)} while Ozzie is open${c.runOnLaunch ? ", and when it opens" : ""}.`;
+  // On a phone a check on every opening is Genesis's own read only (App.tsx), also made on its interval while on screen.
+  const how = !c.phone ? `Checks ${source} at least ${every(c.intervalMinutes)} while Ozzie is open${c.runOnLaunch ? ", and when it opens" : ""}.`
+    : c.runOnLaunch ? `Checks ${source} when Ozzie opens, and ${every(c.intervalMinutes)} while it is on your screen.`
+      : c.closed ? `Checks ${source} when you open Ozzie, while it is on your screen, and now and then while it is closed.`
+        : `Checks ${source} when you open Ozzie and while it is on your screen, about ${every(c.intervalMinutes)}.`;
   const last = c.last ? ` Last checked ${at(c.last.at, now, zone)}${c.last.ok ? "" : ", but that check couldn't finish"}.` : " Not checked yet.";
-  const next = c.paused ? " Paused: nothing runs until you resume it in Keeping watch." : c.running ? " Checking now." : c.next ? ` Next check ${at(c.next, now, zone)}.` : "";
+  const next = c.paused ? " Paused: nothing runs until you resume it in Keeping watch." : c.running ? " Checking now." : c.next ? !c.phone ? ` Next check ${at(c.next, now, zone)}.`
+    // A phone checks at the time while Ozzie is on its screen, otherwise when it is next opened after it (final review L1);
+    // with checks while closed on, when the phone decides (2.8).
+    : ` ${c.retrying ? "Trying again at" : "Next check"} ${at(c.next, now, zone)}${c.closed ? `, or later: your ${typeof c.phone === "string" ? c.phone : "phone"} decides` : ", or when you next open Ozzie after that"}.` : "";
   return `${how}${last}${next}`;
 }
 /** A scheduled check missed in the last day, said plainly with when, and when it looked again if it has. */
@@ -344,7 +365,9 @@ const more = (n: number) => n === 1 ? "1 more person needed" : `${n} more people
  * has a name to say ("At Youth Night, a room has …"), its key the card it opens; in place of `ops.rooms`.
  */
 export function decisionLines(items: readonly Decided[], ops: { rooms: number; followUps: number }, zone: string, d: DayWords = SUNDAY_WORDS,
-  services?: TeamServices, rooms?: readonly { key: string; service: string | null; count: number }[]): { named: DecisionLine[]; more: number } {
+  services?: TeamServices, rooms?: readonly { key: string; service: string | null; count: number }[],
+  /** How many are named: DECISIONS_NAMED on the Mac's Sunday card; a phone's Today lists every one (phone-today.tsx). */
+  limit = DECISIONS_NAMED): { named: DecisionLine[]; more: number } {
   const z = zoneOr(zone);
   const at = (iso: string) => new Date(iso).toLocaleString("en-US", { weekday: "short", hour: "numeric", minute: "2-digit", timeZone: z });
   const lines: DecisionLine[] = items.filter(i => i.state !== "resolved" && i.finding.tone === "decision").map(({ finding: f }) => {
@@ -379,7 +402,7 @@ export function decisionLines(items: readonly Decided[], ops: { rooms: number; f
     lines.push({ key: r.key, text: r.service ? `At ${r.service}, ${text.charAt(0).toLowerCase()}${text.slice(1)}` : text, people: false, count: r.count });
   }
   if (ops.followUps) lines.push({ key: "follow-ups", text: ops.followUps === 1 ? "A follow-up has no owner and is past due." : `${ops.followUps} follow-ups have no owner and are past due.`, people: false, count: ops.followUps });
-  const named = lines.slice(0, DECISIONS_NAMED);
+  const named = lines.slice(0, limit);
   const total = lines.reduce((n, l) => n + (l.count ?? 1), 0);
   return { named, more: total - named.reduce((n, l) => n + (l.count ?? 1), 0) };
 }

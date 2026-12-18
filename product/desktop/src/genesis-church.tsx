@@ -16,16 +16,20 @@ import {
   churchSystems, eventWhen, formatAt, readProblemText, type AlsoRead, type ChurchSystemState, type Connected, type KeyWay,
 } from "./church-system.js";
 import { StepHead, useTitleFocus } from "./first-run-screens.js";
+import { DisconnectWithCards } from "./planning-center-forms.js";
 import { Icon } from "./icons.js";
 import { SystemReadFailure } from "./proactive.js";
 import { outcomeOf } from "./system-church.js";
 import { SystemFactsList } from "./system-settings.js";
 import { SystemConnect, TimeZoneQuestion } from "./system-setup.js";
 import { zoneLabel } from "./proactive-page.js";
+import { onPhone } from "./phone.js";
 import { keepTitle, OPEN_SERVICES } from "./day-phrases.js";
 import { SERVICES_PAGE } from "../../../core/src/service-day.js";
 import type { AskTurn } from "./harness-bridge.js";
 import type { CheckTrigger } from "./harness-words.js";
+import { onDevice, REMOVE_GENESIS_KEY_PHONE } from "./phone-words.js";
+import { deviceStorage } from "./device-storage.js";
 
 type Store = Pick<Storage, "getItem" | "setItem">;
 const COUNTS_KEY = "ozzie.genesis.form-counts.v1";
@@ -41,7 +45,7 @@ export function keptCounts(store: Store | null, church: string): FormCounts | nu
 function keepCounts(store: Store | null, church: string, counts: FormCounts): void {
   try { store?.setItem(COUNTS_KEY, JSON.stringify({ church, counts })); } catch { /* a per-device convenience only */ }
 }
-const browser = (): Store | null => { try { return localStorage; } catch { return null; } };
+const browser = (): Store | null => deviceStorage();
 
 /** One read of Genesis: native's outcome word, and what it read when it worked. */
 export interface GenesisRead { outcome: string; capture: SystemCapture | null; view: GenesisView | null }
@@ -197,7 +201,9 @@ export function GenesisFirstRun({ state, onState, onLeave, onChooseAgain, onExam
     {shownPhase.at === "result" && <div className="fr-result" aria-live="polite">
       <p className="fr-answer">{genesisSummary(shownPhase.view).replace(/^./u, c => c.toUpperCase())}.</p>
       <p className="fr-note">{GENESIS_NO_SCHEDULES} It shows what Genesis does share, and tells you when a form has been filled in again.</p>
-      <p className="fr-note">Ozzie reads Genesis when it opens and at least {everyWords(intervalMinutes)} while it's open. Nothing in Genesis changes.</p>
+      {/* A phone pauses Ozzie soon after it is left: Genesis is read when Ozzie opens and while it is on screen (final review, B). */}
+      {onPhone() ? <p className="fr-note">Ozzie reads Genesis when it opens and {everyWords(intervalMinutes)} while it is on your screen. Nothing in Genesis changes.</p>
+        : <p className="fr-note">Ozzie reads Genesis when it opens and at least {everyWords(intervalMinutes)} while it's open. Nothing in Genesis changes.</p>}
       <div className="fr-actions"><button type="button" className="btn btn-primary fr-primary" onClick={finish}>{OPEN_SERVICES}</button></div>
     </div>}
   </section>;
@@ -277,12 +283,17 @@ export function GenesisWatch({ intervalMinutes, capture, problem, paused = false
     <h1 className="h1">What Ozzie keeps an eye on</h1>
     <section className="find" aria-labelledby="genesis-watch">
       <h2 id="genesis-watch" className="h3">Genesis</h2>
-      <p className="find-body">Ozzie reads Genesis when it opens and at least {every} while it's open, and says on Today when a form has been filled in again.{last ? ` Last read ${last}.` : ""}{paused ? " Paused: nothing is read on its own until you resume it." : ""}</p>
+      {/* On a phone: when it opens and while on screen, not for a return (final review, B; its timer may fire once after the
+          phone lets the page run again, not watched). A phone connects Planning Center only (first run offers no other
+          system), so its line below is as it was before a phone had notices (C), never checked with notices there. */}
+      <p className="find-body">{onPhone() ? <>Ozzie reads Genesis when it opens and {every} while it is on your screen, and says on Today when a form has been filled in again.</>
+        : <>Ozzie reads Genesis when it opens and at least {every} while it's open, and says on Today when a form has been filled in again.</>}{last ? ` Last read ${last}.` : ""}{paused ? " Paused: nothing is read on its own until you resume it." : ""}</p>
       {problem && <p className="problem" role="alert">{problem}</p>}
       {/* Its own pause, so a pause kept from before a switch can always be lifted here (review of 4c3d32ac, M-e). */}
       {(paused ? onResume : onPause) && <div className="row form-actions"><button type="button" className="btn btn-secondary" onClick={paused ? onResume : onPause}>
         {paused ? "Resume reading Genesis" : "Pause reading Genesis"}</button></div>}
-      <p className="small">{GENESIS_NO_SCHEDULES} {keepTitle()}, the morning briefing and private notices work with Planning Center, B1 Church and Breeze.</p>
+      <p className="small">{onPhone() ? <>{GENESIS_NO_SCHEDULES} {keepTitle()} and the morning briefing work with Planning Center, B1 Church and Breeze.</>
+        : <>{GENESIS_NO_SCHEDULES} {keepTitle()}, the morning briefing and private notices work with Planning Center, B1 Church and Breeze.</>}</p>
     </section>
   </div>;
 }
@@ -372,9 +383,9 @@ export function genesisAnswer(typed: string, capture: SystemCapture | null, view
 }
 
 /** Settings for a church on Genesis: the church, its time zone, reading now, and letting the key go. */
-export function GenesisSettings({ connection, onConnection, onRead, busy, onConnect, forget = churchSystems.forget }: {
+export function GenesisSettings({ cards = 0, connection, onConnection, onRead, busy, onConnect, forget = churchSystems.forget }: {
   connection: AlsoRead | null; onConnection: (next: AlsoRead | null) => void; onRead: () => void; busy: boolean; onConnect: () => void;
-  forget?: typeof churchSystems.forget;
+  cards?: number; forget?: typeof churchSystems.forget;
 }) {
   const [problem, setProblem] = useState<string | null>(null);
   const [zoneOpen, setZoneOpen] = useState(false);
@@ -390,12 +401,12 @@ export function GenesisSettings({ connection, onConnection, onRead, busy, onConn
         <div className="row form-actions">
           {connection.zone && <button type="button" className="btn btn-secondary" disabled={busy} onClick={onRead}>{busy ? "Reading Genesis…" : "Read Genesis now"}</button>}
           {connection.zone && !zoneOpen && <button type="button" className="btn btn-quiet" onClick={() => setZoneOpen(true)}>Change the time zone</button>}
-          <button type="button" className="btn btn-quiet" disabled={busy} onClick={() => {
+          <DisconnectWithCards cards={cards} className="btn btn-quiet" working={busy} onDisconnect={() => {
             void forget("genesis", connection.church_id).then(word => {
               if (word === "forgotten") onConnection(null);
-              else setProblem("This Mac didn't let Ozzie remove the Genesis key just now. Unlock this Mac (type your Mac password if it asks), then try again.");
+              else setProblem(onDevice("This Mac didn't let Ozzie remove the Genesis key just now. Unlock this Mac (type your Mac password if it asks), then try again.", REMOVE_GENESIS_KEY_PHONE));
             });
-          }}>Disconnect Genesis and forget its key</button>
+          }} label="Disconnect Genesis and forget its key" />
         </div>
         {problem && <p className="problem" role="alert">{problem}</p>}
       </div>}

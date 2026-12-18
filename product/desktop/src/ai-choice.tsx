@@ -13,6 +13,7 @@ import { ThisMacScreen } from "./ai-this-mac.js";
 import { holdsOzzie, OzzieScreen } from "./ai-ozzie.js";
 import { onboarding, type KeyProvider, type Offer, type OnboardingBridge } from "./onboarding-bridge.js";
 import { model, type ModelStatus } from "./model.js";
+import { onPhone } from "./phone.js";
 
 /** Where the way through the AI screens is. Settings may start further in (a missing key, a check, connecting again). */
 export type AiStep = { at: "choose" } | { at: "own" } | { at: "companies" } | { at: "key"; provider: KeyProvider } | { at: "mac" } | { at: "ozzie"; reconnect?: boolean };
@@ -77,7 +78,9 @@ export function AiFlow({ mode, onModel, onDone, onCheckSetup, bridge = onboardin
     bridge.setNoAi().then(s => { onModel(s?.configured === true); onDone("none"); }, () => setNoneFailed(true));
   };
   let screen;
-  switch (step.at) {
+  // A phone can't turn AI on yet (issue 76): one screen that says so, and one button on that changes nothing.
+  if (onPhone()) screen = <PhoneNoAiScreen go={mode === "settings" ? (backTo ? AI.backTo(backTo) : AI.back) : CHOICE.phoneGo} onGo={later} />;
+  else switch (step.at) {
     // A connection ozzie.church refused: connecting again, never the price, to a Mac it knew (live, 2026-11-19).
     case "choose": screen = <ChooseScreen offer={offer} inUse={inUse} held={held} refused={refused} onOzzie={() => go({ at: "ozzie", reconnect: refused })} onOwn={() => go({ at: "own" })} onNone={none} noneFailed={noneFailed} onLater={later}
       backLabel={backTo ? AI.backTo(backTo) : AI.back} />; break;
@@ -92,6 +95,14 @@ export function AiFlow({ mode, onModel, onDone, onCheckSetup, bridge = onboardin
       onAnother={noChoice ? null : () => go({ at: "choose" })} onModel={onModel} onDone={chosen} done={done} />; break;
   }
   return <AiPlaceContext.Provider value={place}>{screen}</AiPlaceContext.Provider>;
+}
+
+/** The AI step on a phone (CHOICE.phoneTitle): no cards, nothing to choose (so no "Optional" above it), and the way on. */
+function PhoneNoAiScreen({ go, onGo }: { go: string; onGo: () => void }) {
+  return <Screen title={CHOICE.phoneTitle}>
+    <p className="ai-body">{CHOICE.phoneBody}</p>
+    <div className="ai-actions"><button type="button" className="btn btn-primary ai-primary" onClick={onGo}>{go}</button></div>
+  </Screen>;
 }
 
 /** S6 and everything after it. In Settings it renders without the eyebrow. */
