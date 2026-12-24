@@ -46,12 +46,19 @@ export function cardAnswersStore(storage: () => DeviceStore | null = deviceStora
   };
   return {
     get,
-    answer(card: StartCard, answer: CardAnswer | "not-applicable") {
-      if (answer === "not-applicable" && card === "share") return;
-      try { storage()?.setItem(START_CARDS_KEY, JSON.stringify({ ...get(), [card]: answer })); }
+    /** Writes `answers` whole, never merged with what the device holds: answers a refused `forget` left behind (another
+     *  church's) are replaced, not carried into this church's (issue 104). */
+    save(answers: CardAnswers) {
+      try { storage()?.setItem(START_CARDS_KEY, JSON.stringify(parseCardAnswers(answers))); }
       catch { /* best effort: this device may be unable to remember */ }
     },
-    forget() { try { storage()?.removeItem(START_CARDS_KEY); } catch { /* best effort */ } },
+    /** Removes the answers; if the device refuses, writes none over them, so the next start doesn't read them back. */
+    forget() {
+      try { storage()?.removeItem(START_CARDS_KEY); }
+      catch {
+        try { storage()?.setItem(START_CARDS_KEY, "{}"); } catch { /* best effort */ }
+      }
+    },
   };
 }
 
@@ -166,6 +173,9 @@ class PhoneStartProgress {
   #listeners = new Set<() => void>();
   /** The last displayed card, retained even while Today is away or the answer is being checked. */
   lastCard: StartCard | null = null;
+  /** The keyboard was sent to Today's heading for the card that went, and no card has been drawn since: kept beside
+   *  `lastCard`, so neither a return to Ozzie nor a return to Today sends it there again (issue 104 review). */
+  homed = false;
   view = () => this.#snapshot;
   subscribe = (listener: () => void) => { this.#listeners.add(listener); return () => { this.#listeners.delete(listener); }; };
   activate() { this.#active = true; }
@@ -246,6 +256,9 @@ interface CardProps extends ShareEffects {
   noticeLine: string;
   home?: RefObject<HTMLHeadingElement | null>;
   ready?: boolean;
+  /** Whether Ozzie is on screen. Off it, the card drawn isn't taken as the one shown (issue 104 review): the person comes
+   *  back to the earliest card that applies, not one drawn while no one could see it. */
+  onScreen?: boolean;
   progress: PhoneStartProgress;
   kidsMemory?: MomentsStore;
   onWatch: (choices: ServiceChoice[]) => void;
@@ -258,7 +271,7 @@ export function PhoneStartCards(props: CardProps) {
   return onPhone() ? <StartCardSequence {...props} /> : null;
 }
 
-function StartCardSequence({ cards, noticeLine, home, ready = true, progress, kidsMemory = moments, onWatch, onKids, notices, share, copy }: CardProps) {
+function StartCardSequence({ cards, noticeLine, home, ready = true, onScreen = true, progress, kidsMemory = moments, onWatch, onKids, notices, share, copy }: CardProps) {
   const id = useId();
   const head = useRef<HTMLHeadingElement>(null);
   const announce = useAnnounce();
@@ -271,14 +284,18 @@ function StartCardSequence({ cards, noticeLine, home, ready = true, progress, ki
   const card = !ready ? null : asking && !cards.answers.notices ? "notices" : cardToShow(cards.answers, applies, progress.lastCard);
   useEffect(() => {
     if (!ready) { drawn.current = null; return; }
+    if (!onScreen) return;
     const previous = progress.lastCard;
     if (previous !== card || (card && drawn.current !== card)) {
-      if (previous) (card ? head.current : home?.current)?.focus();
+      // Once to Today's heading when a card goes, not again each time Ozzie comes back on screen while the next card
+      // waits for its facts (issue 104 review, round 3).
+      if (previous && (card || !progress.homed)) (card ? head.current : home?.current)?.focus();
+      progress.homed = !card && (progress.homed || Boolean(previous));
       // An earlier card may be waiting for facts: preserve focus intent until there is a next card.
       if (card || !START_CARDS.some(which => !cards.answers[which] && applies[which] === "pending")) progress.lastCard = card;
     }
     drawn.current = card;
-  }, [card, ready, home, progress]);
+  }, [card, ready, onScreen, home, progress]);
   const finish = (which: StartCard, answer: CardAnswer, said: string | null = null, confirmation: ChoiceConfirmation | null = null) => {
     if (!progress.update({ status: said, confirmation, ...(which === "notices" || which === "share" ? { noticeUnanswered: false } : {}) })) return;
     if (said) announce(said);

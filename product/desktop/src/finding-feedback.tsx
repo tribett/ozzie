@@ -38,7 +38,11 @@ export interface FeedbackSource { entries: readonly FeedbackEntry[]; onEntries: 
 /** Pending confirmation of the last choice, with Undo. One per page. */
 export interface FeedbackNote { said: string; added: FeedbackEntry | undefined; removed: FeedbackEntry | undefined; predecessors: FeedbackEntry[] }
 /** A page's controls for its cards, and the note that confirms the last choice with Undo. */
-export function useFeedback(source: FeedbackSource | null | undefined, names: Names, church: string | null = null): { controls: FeedbackControls | null; notice: ReactNode } {
+export function useFeedback(source: FeedbackSource | null | undefined, names: Names, church: string | null = null): {
+  controls: FeedbackControls | null;
+  notice: ReactNode;
+  entriesAfterUndo: (entry: FeedbackEntry | undefined) => FeedbackEntry[] | null;
+} {
   // The phone sheet's Undo can outlive the sheet, but its entries belong only to that church.
   const [note, setNote] = useState<(FeedbackNote & { church: string | null }) | null>(null);
   const entries = source?.entries ?? [];
@@ -50,15 +54,20 @@ export function useFeedback(source: FeedbackSource | null | undefined, names: Na
     // Once superseded, the old rule stays forgotten even if the newer choice is later deleted.
     setNote(note.added ? { ...note, removed: undefined } : null);
   }
-  if (!source) return { controls: null, notice: null };
-  const undo = (entry: FeedbackEntry | undefined) => {
-    if (entry !== note?.added) return;
+  const entriesAfterUndo = (entry: FeedbackEntry | undefined) => {
+    if (!note || entry !== note.added) return null;
     const next = [...remaining];
-    const removed = note?.removed;
+    const removed = note.removed;
     if (removed) {
       const previous = note.predecessors.find(e => next.includes(e));
       next.splice(previous ? next.indexOf(previous) + 1 : 0, 0, removed);
     }
+    return next;
+  };
+  if (!source) return { controls: null, notice: null, entriesAfterUndo };
+  const undo = (entry: FeedbackEntry | undefined) => {
+    const next = entriesAfterUndo(entry);
+    if (!next) return;
     source.onEntries(next);
     setNote(null);
   };
@@ -73,7 +82,7 @@ export function useFeedback(source: FeedbackSource | null | undefined, names: Na
     },
   };
   const notice = <FeedbackNotice note={note} onUndo={() => undo(note?.added)} onDismiss={() => setNote(null)} />;
-  return { controls, notice };
+  return { controls, notice, entriesAfterUndo };
 }
 /** "Got it. Ozzie won't flag serving streaks for Jordan Lee." with Undo, shown where the card was. Never "I" (round 5). */
 export function FeedbackNotice({ note, onUndo, onDismiss }: { note: FeedbackNote | null; onUndo: () => void; onDismiss: () => void }) {

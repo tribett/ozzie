@@ -313,7 +313,10 @@ describe("where the question appears", () => {
     const store = () => { const m = new Map<string, string>(); return { get: (k: string) => m.get(k) ?? null, set: (k: string, x: string) => { m.set(k, x); } }; };
     const page = render("b1", React.createElement(TodayPage, { brief: null, onSunday: () => {}, now: FRI, zone: ET, store: store(),
       watch: { view: view({ questions: [QUESTION] }), now: FRI, onAutomatic: () => {}, onOpen: () => {}, runner: { answerSwitch: async () => {} } } }));
-    expect(page).toMatch(/Needs your attention 2 items .*Paused · needs your answer Keeping watch Keep services covered was set up for Harbor Example Church on Planning Center\. Keep it for Cedar Hollow Fellowship on B1 Church\?/u);
+    // Counted in the lede: Needs your attention has no count of its own (FLO-3488 F4).
+    expect(page).toContain("What needs you today 2 things need your attention. Needs your attention ");
+    // With how long it has been on Today, as every other card says it (FLO-3488 F19, Antigravity round 11).
+    expect(page).toMatch(/Needs your attention .*Paused · needs your answer Keeping watch On Today since 10:05 AM Keep services covered was set up for Harbor Example Church on Planning Center\. Keep it for Cedar Hollow Fellowship on B1 Church\?/u);
     expect(page).toContain("Yes, keep it for Cedar Hollow Fellowship No, stop it");
   });
 

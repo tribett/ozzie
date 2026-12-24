@@ -545,3 +545,39 @@ describe("What happened folds quiet checks in a row", () => {
     expect(css).toMatch(/\.oz \.recent-fold > \.log \{ margin: 10px 16px 12px; \}/u);
   });
 });
+
+describe("which service each check read, once that service is no longer watched (Stop watching, issue 231)", () => {
+  const LIST = "ozzie.ledger.services.v1";
+  const list = () => JSON.stringify([["a", "1700"], ["b", "1500"], ["c", "1700"]]);
+
+  it("is forgotten for that service's checks only; the checks themselves, and what each found, stay", () => {
+    const kept = new Map([[LIST, list()]]);
+    const triggers = localTriggers({ getItem: k => kept.get(k) ?? null, setItem: (k, v) => { kept.set(k, v); } });
+    triggers.setFound("a", "nothing-new");
+    expect(triggers.forgetService("1700")).toBe(true);
+    expect(kept.get(LIST)).toBe('[["b","1500"]]');
+    expect(triggers.service("a")).toBeUndefined();
+    expect(triggers.service("b")).toBe("1500");
+    expect(triggers.found("a")).toBe("nothing-new");
+  });
+
+  it("text that can't be parsed goes too, and none kept is nothing to write", () => {
+    const kept = new Map([[LIST, '[["a","1700"']]);
+    const set = vi.fn((k: string, v: string) => { kept.set(k, v); });
+    const triggers = localTriggers({ getItem: k => kept.get(k) ?? null, setItem: set });
+    expect(triggers.forgetService("1700")).toBe(true);
+    expect(kept.get(LIST)).toBe("[]");
+    kept.clear(); set.mockClear();
+    expect(triggers.forgetService("1700")).toBe(true);
+    expect(set).not.toHaveBeenCalled();
+  });
+
+  it("says so when it couldn't: no storage, a read that fails, a write that fails or is lost", () => {
+    const blocked = () => { throw new Error("blocked"); };
+    expect(localTriggers(null).forgetService("1700")).toBe(false);
+    expect(localTriggers({ getItem: blocked, setItem: () => {} }).forgetService("1700")).toBe(false);
+    expect(localTriggers({ getItem: list, setItem: blocked }).forgetService("1700")).toBe(false);
+    expect(localTriggers({ getItem: list, setItem: () => {} }).forgetService("1700")).toBe(false);
+    expect(localTriggers({ getItem: () => '[["a","1700"', setItem: () => {} }).forgetService("1700")).toBe(false);
+  });
+});

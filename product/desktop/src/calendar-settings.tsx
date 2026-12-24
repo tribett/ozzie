@@ -34,7 +34,7 @@ export const CALENDARS_HOW = [
  * The same on a phone: no Apple Calendar section, a link's address kept in the phone's own secure storage
  * (mobile-basics.md section 2), as phone-words.ts PHONE_STORE says it, and what stays private without notices or other AI apps.
  */
-export const calendarsHow = (phone: boolean | "iPhone" | "iPad" = false): readonly string[] => phone ? CALENDARS_HOW.map(line => onThisCalendarDevice(line.startsWith("A private link's address")
+export const calendarsHow = (phone: boolean | "iPhone" | "iPad" | "tablet" = false): readonly string[] => phone ? CALENDARS_HOW.map(line => onThisCalendarDevice(line.startsWith("A private link's address")
   ? "A private link's address works like a password. Ozzie keeps it in this phone's own secure storage, locked to this phone and never copied to another device, never shows it again in full, sends no sign-in with it, and only reads from addresses on the internet that start with https:// or webcal://."
   : line === CALENDARS_HOW[3] ? CALENDARS_STAY_PHONE : line, phone)) : CALENDARS_HOW;
 
@@ -45,7 +45,7 @@ export const calendarsHow = (phone: boolean | "iPhone" | "iPad" = false): readon
 export const FORGET_LINKS_CONFIRM = "Forget all private calendar links? Ozzie deletes every private calendar address it kept on this Mac and starts a new, empty list. The calendars themselves don't change, and you can add links again afterwards.";
 
 /** When a calendar was last read, or why it couldn't be. */
-function lastRead(read: CalendarRead | undefined, phone: boolean | "iPhone" | "iPad" = false): string {
+function lastRead(read: CalendarRead | undefined, phone: boolean | "iPhone" | "iPad" | "tablet" = false): string {
   if (!read) return "Not read yet since Ozzie opened.";
   return read.problem ? `Couldn't read it at ${clock(read.checked_at)}. ${onThisCalendarDevice(read.problem, phone)}` : `Last read at ${clock(read.checked_at)}.`;
 }
@@ -92,7 +92,7 @@ function AppleSection({ state, calendars }: { state: CalendarState; calendars: C
   </section>;
 }
 
-function LinkRow({ link, read, calendars, phone }: { link: NonNullable<CalendarState["links"]>[number]; read: CalendarRead | undefined; calendars: Calendars; phone: boolean | "iPhone" | "iPad" }) {
+function LinkRow({ link, read, calendars, phone }: { link: NonNullable<CalendarState["links"]>[number]; read: CalendarRead | undefined; calendars: Calendars; phone: boolean | "iPhone" | "iPad" | "tablet" }) {
   const [confirm, setConfirm] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const id = useId();
@@ -131,7 +131,7 @@ function LinkRow({ link, read, calendars, phone }: { link: NonNullable<CalendarS
 }
 
 /** When the list of links can't be read: the one way out, after a confirmation that says what it does. */
-function ForgetAll({ calendars, phone }: { calendars: Calendars; phone: boolean | "iPhone" | "iPad" }) {
+function ForgetAll({ calendars, phone }: { calendars: Calendars; phone: boolean | "iPhone" | "iPad" | "tablet" }) {
   const [confirm, setConfirm] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   return <>
@@ -147,7 +147,7 @@ function ForgetAll({ calendars, phone }: { calendars: Calendars; phone: boolean 
   </>;
 }
 
-function LinksSection({ state, calendars, phone }: { state: CalendarState; calendars: Calendars; phone: boolean | "iPhone" | "iPad" }) {
+function LinksSection({ state, calendars, phone }: { state: CalendarState; calendars: Calendars; phone: boolean | "iPhone" | "iPad" | "tablet" }) {
   const here = phone ? onThisCalendarDevice("this phone", phone) : "this Mac";
   const [label, setLabel] = useState("");
   const [address, setAddress] = useState("");
@@ -191,8 +191,8 @@ function LinksSection({ state, calendars, phone }: { state: CalendarState; calen
   </section>;
 }
 
-/** Settings → Calendars. `phone`: Ozzie on a phone, "iPhone" on an iPhone and "iPad" on an iPad (issue 76; App passes phone.ts `phoneKind()`). */
-export function CalendarSettings({ calendars, phone = false }: { calendars: Calendars; phone?: boolean | "iPhone" | "iPad" }) {
+/** Settings → Calendars. `phone`: Ozzie on a phone, "iPhone" on an iPhone, "iPad" on an iPad and "tablet" on an Android tablet (issue 76; App passes phone.ts `phoneKind()`). */
+export function CalendarSettings({ calendars, phone = false }: { calendars: Calendars; phone?: boolean | "iPhone" | "iPad" | "tablet" }) {
   const state = useCalendarState(calendars);
   return <section className="settings-sec" aria-labelledby="calendars-title">
     <h2 id="calendars-title" className="h3">Calendars</h2>

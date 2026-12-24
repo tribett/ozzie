@@ -1066,6 +1066,16 @@ describe("Church lists on a phone (Pixel and iPhone)", () => {
       await unmount();
     });
 
+    it(`${device.name}: removing a list names the device and keeps the list's own name as the church wrote it (review round 49)`, async () => {
+      const sources = createFakeSources([{ ...SAMPLE_LINK_SOURCE, label: "Who answers the phone" }]);
+      await sources.load();
+      const { main, unmount } = await mountInShell(device, React.createElement(ChurchListsPage, { sources, positions: POSITIONS, phone: device.phone, phoneStays: LISTS_STAYS_PHONE }));
+      await act(async () => { dom.press(dom.button("Remove this list")!); });
+      expect(seenOf(main)).toContain(`Remove “Who answers the phone” from Ozzie? Ozzie forgets this list, its matches and its link, and deletes the link from ${onThisListPhone("this phone's secure storage", device.phone)}.`);
+      await act(async () => { dom.press(dom.button("Keep it")!); });
+      await unmount();
+    });
+
     it(`${device.name}: empty connected Church lists shows LISTS_PRIVATE_PHONE and 0 filled buttons`, async () => {
       const sources = createFakeSources([]);
       await sources.load();

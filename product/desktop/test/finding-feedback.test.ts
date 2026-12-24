@@ -5,7 +5,8 @@ import { installFakeDom } from "./fake-dom.js";
 import { planImport } from "../../../core/src/rules-file.js";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, onTestFinished } from "vitest";
-import { openExample } from "../src/example-now.js";
+import { exampleMoment, exampleNow, openExample } from "../src/example-now.js";
+import { exampleAttention } from "../../../core/src/example.js";
 import { SundayPage } from "../src/sunday-page.js";
 import { RulesPage } from "../src/rules-page.js";
 import { TodayPage } from "../src/today-page.js";
@@ -19,7 +20,6 @@ import { sundayOperations, type SundayOperations } from "../../../core/src/opera
 import { applyDecisions, decide } from "../../../core/src/sunday-decisions.js";
 import { briefTarget, withEntry, type CorrectionWhat, type FeedbackEntry } from "../../../core/src/finding-feedback.js";
 import { evaluateAttentionImport } from "../../../core/src/attention-import/index.js";
-import { harborAttentionImport } from "../../../core/src/fictional-attention.js";
 // The example as written (its own week): these tests read its fixed November 22 dates (example-now.ts).
 openExample("2026-11-21T12:00:00Z");
 
@@ -328,12 +328,14 @@ describe("Church rules lists what the person said, and lets them change it", () 
 describe("Today", () => {
   it("This isn't right on the email-and-calendar finding sets it aside for that import", () => {
     const shown = text(renderToStaticMarkup(React.createElement(TodayPage, { brief: null, onSunday: () => undefined, feedback: source(), store: memory(), example: true })));
-    expect(shown).toContain("2 things need your attention.");
+    // The decision is named in the lede, and the other item counted (FLO-3488 F4).
+    expect(shown).toContain("volunteer orientation needs a decision. 1 other thing needs your attention.");
     expect(shown).toContain("This isn't right");
     // Email and calendar bring no notices, so no notice choices and nothing to stop flagging.
     expect(shown).not.toContain("Always tell me right away");
     expect(shown).not.toContain("Stop flagging this");
-    const report = evaluateAttentionImport(harborAttentionImport());
+    // The import as this visit reads it: on the visit's own day (FLO-3488 F1), which is the occurrence a correction keeps.
+    const report = evaluateAttentionImport(exampleAttention(exampleNow(), exampleMoment()));
     if (!report.ok) throw new Error("fictional import");
     const f = report.findings[0]!;
     const entry: FeedbackEntry = { type: "correction", id: "c", kind: "attention", at: AT, key: f.id, occurrence: f.imported_at.slice(0, 10),
@@ -342,7 +344,7 @@ describe("Today", () => {
     expect(hidden).not.toContain(f.title);
     // Set aside before grouping: only the unchecked Sunday is left to need attention.
     expect(hidden).toContain("1 thing needs your attention.");
-    expect(hidden).toContain("Needs your attention 1 item");
+    expect(hidden).toContain("1 thing needs your attention. Needs your attention ");
   });
 
   it("Sunday's count on Today leaves out what the person's Church rules set aside", () => {

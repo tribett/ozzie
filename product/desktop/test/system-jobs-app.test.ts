@@ -224,7 +224,8 @@ describe("a job set up for another church, on a Mac now on B1 Church (owner deci
     await app.waitFor(QUESTION);
     expect(native.calls.map(([c]) => c)).toContain("responsibility_pause");
     expect(native.calls.filter(([c]) => c === "responsibility_run_begin")).toEqual([]);
-    expect(dom.seen()).toMatch(/Needs your attention\d/u);
+    // The question is counted in the lede, beside Sunday's decisions; Needs your attention has no count of its own (FLO-3488 F4).
+    expect(dom.seen()).toContain("Sunday has 3 things to decide. 1 other thing needs your attention.");
     await app.go("Keeping watch");
     expect(dom.seen()).toContain(QUESTION);
     expect(dom.seen()).not.toContain("Set up Keep services covered");

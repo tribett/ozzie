@@ -173,7 +173,8 @@ pub fn preset_for(config: &RouteConfig) -> Option<&'static Preset> {
         .iter()
         .find(|p| p.host().as_deref() == Some(host.as_str()))
 }
-/// `open_help_page`'s closed words: `{company}-{step}`, and Ollama's download page.
+/// `open_help_page`'s closed words: `{company}-{step}`, Ollama's download page, and Ozzie's own pages
+/// (`destinations::OZZIE_PAGES`).
 pub fn help_page(page: &str) -> Option<&'static str> {
     if page == "ollama-download" {
         return Some(&catalog().local.ollama_download);

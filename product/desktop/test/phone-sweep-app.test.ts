@@ -17,6 +17,8 @@ const native = vi.hoisted(() => ({
   sent: [] as string[], phone: false, changesOn: false,
   /** Keeping watch's jobs as native lists them (none unless a test adds one). */
   jobs: [] as unknown[],
+  /** Ozzie's own pages asked for (open_help_page), and whether the browser opens them. */
+  helpPages: [] as unknown[], helpFails: false,
 }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (command: string, args: Record<string, unknown> = {}) => {
@@ -49,6 +51,7 @@ vi.mock("@tauri-apps/api/core", () => ({
       case "setup_check": throw "unavailable";
       // A phone has no login item (always_on.rs): its command answers unavailable there.
       case "autostart_get": if (native.phone) throw "unavailable"; return false;
+      case "open_help_page": native.helpPages.push(args.page); if (native.helpFails) throw "browser-unavailable"; return null;
       default: return new Promise(() => {});
     }
   }),
@@ -152,7 +155,7 @@ let unmount: (() => Promise<void>) | null = null;
 beforeEach(() => {
   vi.resetModules();
   vi.useFakeTimers({ shouldAdvanceTime: true });
-  kept.clear(); native.saved.clear(); native.sent = []; native.status = null;
+  kept.clear(); native.saved.clear(); native.sent = []; native.status = null; native.helpPages = []; native.helpFails = false;
   back.handler = null; back.registered = 0; native.changesOn = false; native.jobs = [];
 });
 afterEach(async () => {
@@ -186,9 +189,9 @@ function firstRun() {
   native.recordings = []; native.keychain = null;
 }
 
-async function start(nav: { userAgent: string; maxTouchPoints: number }) {
+async function start(nav: { userAgent: string; maxTouchPoints: number }, size?: { width: number; height: number }) {
   const { markPhone } = await import("../src/phone.js");
-  native.phone = markPhone({ classList: { add: () => {} } }, nav);
+  native.phone = markPhone({ classList: { add: () => {} } }, nav, size);
   const { act } = await import("react");
   const { createRoot } = await import("react-dom/client");
   const { App } = await import("../src/App.js");
@@ -355,6 +358,9 @@ describe("on a phone, the whole app", () => {
     expect((await find("church systems")).some(o => o.startsWith("Other church systems"))).toBe(false);
     const runs = await find("What Ozzie runs");
     expect(runs.some(o => o.startsWith("What Ozzie runs and notices"))).toBe(true);
+    // The phone's own privacy policy row is offered, by its title and its search words (find-items.ts SETTINGS_WORDS).
+    expect((await find("Privacy")).some(o => o.startsWith("Privacy policy"))).toBe(true);
+    expect((await find("what Ozzie keeps")).some(o => o.startsWith("Privacy policy"))).toBe(true);
     // What Ask does without AI keeps its row, saying so; a question that needs AI has none, since AI can't be set up here.
     for (const words of ["Is the nursery covered?", "What can you do?", "Keep an eye on the service"]) {
       const row = (await find(words)).find(o => o.startsWith("Ask Ozzie:"));
@@ -535,11 +541,11 @@ describe("on an iPhone, which reads visitor cards too (slice 5)", () => {
 describe("each phone is called what it is: an iPad \"this iPad\", an iPhone \"this iPhone\" (owner decision 2026-12-09), an Android phone \"this phone\" (review of 2026-12-04, M2)", () => {
   const IPAD = { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)", maxTouchPoints: 5 };
   /** Every place a person can see, as this walk reaches them: each page, Check my setup, Ask and its answers. */
-  async function walk(nav: typeof IPAD, wrong: (sentence: string) => boolean) {
+  async function walk(nav: typeof IPAD, wrong: (sentence: string) => boolean, size?: { width: number; height: number }) {
     const found: Record<string, string[]> = {};
     const look = (label: string) => { found[label] = [...new Set(sentences(shown(page())).filter(wrong))]; };
     connected();
-    const app = await start(nav);
+    const app = await start(nav, size);
     for (const label of [...PAGES, "Visitor cards"]) { await app.go(label); look(label); if (label === "Keeping watch") seenOnKeepingWatch = sentences(shown(page())); }
     await app.go("Settings");
     await app.press("Check my setup"); look("Check my setup");
@@ -550,7 +556,7 @@ describe("each phone is called what it is: an iPad \"this iPad\", an iPhone \"th
     await app.ask("Read the visitor cards"); look("Ask, visitor cards");
     await unmount?.(); unmount = null;
     vi.resetModules(); kept.clear(); native.status = null; firstRun();
-    const first = await start(nav);
+    const first = await start(nav, size);
     // A phone's welcome holds the three first screens at once, the promises step among them (getting started 1).
     look("First run");
     await first.press("Read all of Ozzie's promises"); look("First run, every promise and read");
@@ -580,6 +586,12 @@ describe("each phone is called what it is: an iPad \"this iPad\", an iPhone \"th
     // Its notices too: Keeping watch's Telling you row says this iPhone.
     expect(seenOnKeepingWatch).toContain("Telling you When something gets worse, a private notice on this iPhone:");
   }, 180_000);
+
+  it("an Android tablet says this tablet and your tablet, never this phone, your phone or the phone, nor one of Apple's (owner decision 2026-12-23)", async () => {
+    const found = await walk(PIXEL, s => /\b(?:[Tt]his|[Yy]our|[Tt]he) phone\b|\biPhone\b|\biPad\b|leave (?:it|them) out of backups/u.test(s), { width: 800, height: 1280 });
+    expect(found).toEqual(none(found));
+    expect(seenOnKeepingWatch).toContain("Telling you When something gets worse, a private notice on this tablet:");
+  }, 180_000);
 });
 
 describe("a job's notice that wasn't shown says which device didn't show it, and a job tells you on a phone as on a Mac (review round 1, P1 and P6)", () => {
@@ -604,6 +616,33 @@ describe("a job's notice that wasn't shown says which device didn't show it, and
       }
     }, 60_000);
   }
+});
+
+describe("on a phone, Settings' privacy policy row", () => {
+  it("opens only Ozzie's fixed privacy page in the browser, and says the address when the browser didn't open; a Mac has none", async () => {
+    connected();
+    const app = await start(IPHONE);
+    await app.go("Settings");
+    expect(shown(page())).toContain("Privacy policy");
+    expect(shown(page())).toContain("What Ozzie keeps on this iPhone, what it sends, and where. It opens in your browser.");
+    await app.press("Read the privacy policy");
+    expect(native.helpPages).toEqual(["ozzie-privacy"]);
+    expect(shown(page())).not.toContain("Your browser didn't open.");
+    native.helpFails = true;
+    await app.press("Read the privacy policy");
+    expect(native.helpPages).toEqual(["ozzie-privacy", "ozzie-privacy"]);
+    expect(shown(page())).toContain("Your browser didn't open. Go to ozzie.church/privacy in your browser.");
+    // Pressing again clears the sentence before trying, and a browser that opens leaves none.
+    native.helpFails = false;
+    await app.press("Read the privacy policy");
+    expect(native.helpPages).toEqual(["ozzie-privacy", "ozzie-privacy", "ozzie-privacy"]);
+    expect(shown(page())).not.toContain("Your browser didn't open.");
+    await unmount?.(); unmount = null;
+    connected();
+    const mac = await start(MAC);
+    await mac.go("Settings");
+    expect(mac.button("Read the privacy policy")).toBeUndefined();
+  }, 120_000);
 });
 
 describe("on a Mac, the same walk is unchanged", () => {
@@ -641,6 +680,9 @@ describe("on a Mac, the same walk is unchanged", () => {
     expect(shown(page())).toContain("Other AI apps, Spotlight and Shortcuts");
     await app.type("find-input", "What Ozzie runs");
     expect(shown(page())).toContain("What Ozzie runs and notices");
+    // A Mac has no privacy policy row in Settings, so Find doesn't offer one (connection-page.tsx NOT_ON_MAC).
+    await app.type("find-input", "Privacy policy");
+    expect(shown(page())).toContain("Nothing in Ozzie matches “Privacy policy”.");
     expect(back.registered).toBe(0);
   }, 120_000);
 

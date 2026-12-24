@@ -42,14 +42,15 @@ const pickReply = (...services: unknown[]): ServicePick => parsePick(reply(...se
 const NOW = "2026-11-20T15:05:00Z";
 afterEach(() => { markPhone({ classList: { add: () => {} } }, MAC); });
 
-/** A Map-backed storage, as moments.test.ts uses; `broken` throws on every call, as a phone's full storage can. */
-function memoryStorage(broken = false) {
+/** A Map-backed storage, as moments.test.ts uses; `broken` throws on every call, as a phone's full storage can.
+ *  `refuseRemove` (a number) throws on that many next removals only. */
+function memoryStorage(broken = false, refuseRemove = 0) {
   const kept = new Map<string, string>();
   const fail = () => { if (broken) throw new Error("storage refused"); };
   return { kept, storage: () => ({
     getItem: (k: string) => { fail(); return kept.get(k) ?? null; },
     setItem: (k: string, v: string) => { fail(); kept.set(k, v); },
-    removeItem: (k: string) => { fail(); kept.delete(k); },
+    removeItem: (k: string) => { fail(); if (refuseRemove > 0) { refuseRemove--; throw new Error("storage refused"); } kept.delete(k); },
   }) };
 }
 
@@ -66,10 +67,7 @@ describe("what this device keeps of the cards (answers only)", () => {
 
   it("remembers that earlier offers could not apply, but rejects that value for the always-applicable share card", () => {
     const store = cardAnswersStore(memoryStorage().storage);
-    store.answer("services", "not-applicable");
-    store.answer("kids", "not-applicable");
-    store.answer("notices", "not-applicable");
-    store.answer("share", "not-applicable");
+    store.save({ services: "not-applicable", kids: "not-applicable", notices: "not-applicable", share: "not-applicable" } as unknown as CardAnswers);
     expect(store.get()).toEqual({ services: "not-applicable", kids: "not-applicable", notices: "not-applicable" });
     expect(parseCardAnswers({ services: "not-applicable", kids: "not-applicable", notices: "not-applicable", share: "not-applicable" }))
       .toEqual({ services: "not-applicable", kids: "not-applicable", notices: "not-applicable" });
@@ -79,8 +77,8 @@ describe("what this device keeps of the cards (answers only)", () => {
     const { kept, storage } = memoryStorage();
     const store = cardAnswersStore(storage);
     expect(store.get()).toEqual({});
-    store.answer("services", "yes");
-    store.answer("kids", "not-now");
+    store.save({ services: "yes" });
+    store.save({ services: "yes", kids: "not-now" });
     expect(START_CARDS_KEY).toBe("ozzie.phone.start-cards.v1");
     expect([...kept.keys()]).toEqual([START_CARDS_KEY]);
     expect(JSON.parse(kept.get(START_CARDS_KEY)!)).toEqual({ services: "yes", kids: "not-now" });
@@ -88,17 +86,43 @@ describe("what this device keeps of the cards (answers only)", () => {
     // Junk kept by an older or broken build reads as nothing answered.
     kept.set(START_CARDS_KEY, "{not json");
     expect(store.get()).toEqual({});
-    store.answer("share", "yes");
+    store.save({ share: "yes" });
     expect(store.get()).toEqual({ share: "yes" });
     store.forget();
     expect(kept.has(START_CARDS_KEY)).toBe(false);
     expect(store.get()).toEqual({});
     const refusing = cardAnswersStore(memoryStorage(true).storage);
-    expect(() => { refusing.answer("notices", "yes"); refusing.forget(); }).not.toThrow();
+    expect(() => { refusing.save({ notices: "yes" }); refusing.forget(); }).not.toThrow();
     expect(refusing.get()).toEqual({});
     const none = cardAnswersStore(() => null);
-    expect(() => none.answer("share", "yes")).not.toThrow();
+    expect(() => none.save({ share: "yes" })).not.toThrow();
     expect(none.get()).toEqual({});
+  });
+
+  it("a church's answers left by a refused delete never join the next church's (issue 104)", () => {
+    // The delete is refused once and the fallback write is refused too: the old church's answers stay on the device.
+    const { kept, storage } = memoryStorage();
+    const store = cardAnswersStore(storage);
+    store.save({ services: "not-now", kids: "not-applicable", notices: "yes" });
+    const refusedEverything = cardAnswersStore(() => ({ ...storage(), removeItem: () => { throw Error("refused"); }, setItem: () => { throw Error("refused"); } }));
+    refusedEverything.forget();
+    expect(JSON.parse(kept.get(START_CARDS_KEY)!)).toEqual({ services: "not-now", kids: "not-applicable", notices: "yes" });
+    // The next church's first answer is written whole: none of the old ones come back after a restart.
+    store.save({ services: "yes" });
+    expect(JSON.parse(kept.get(START_CARDS_KEY)!)).toEqual({ services: "yes" });
+    expect(cardAnswersStore(storage).get()).toEqual({ services: "yes" });
+  });
+
+  it("a refused delete writes no answers over the old ones, so a restart before any new answer reads none (issue 104)", () => {
+    const { kept, storage } = memoryStorage(false, 1);
+    const store = cardAnswersStore(storage);
+    store.save({ services: "not-now", kids: "not-now" });
+    store.forget();
+    expect(kept.get(START_CARDS_KEY)).toBe("{}");
+    expect(cardAnswersStore(storage).get()).toEqual({});
+    // An ordinary delete still removes the key.
+    store.forget();
+    expect(kept.has(START_CARDS_KEY)).toBe(false);
   });
 });
 
@@ -276,6 +300,7 @@ async function mount(over: Partial<StartCards> = {}, { shareOk = true, copyOk = 
   let cards!: StartCards;
   let rerender = () => {};
   let surface: "today" | "more" | "hidden" = "today";
+  let onScreen = true;
   const share = async (text: string) => { seen.shared.push(text); return sharePending ?? shareOk; };
   const home = { current: null as HTMLHeadingElement | null };
   function Host() {
@@ -284,11 +309,11 @@ async function mount(over: Partial<StartCards> = {}, { shareOk = true, copyOk = 
     const [, bump] = React.useState(0);
     rerender = () => bump(n => n + 1);
     cards = { services: { choices: CHOICES, beyond: 0, zone: "America/Chicago" }, kids: [{ id: "12", name: "Nursery", label: "Nursery" }, { id: "13", name: "Preschool", label: "Preschool" }],
-      notices: "prompt", forget: () => {}, ...over, answers, answer: (card, a) => { store.answer(card, a); setAnswers(store.get()); } };
+      notices: "prompt", forget: () => {}, ...over, answers, answer: (card, a) => { store.save({ ...store.get(), [card]: a }); setAnswers(store.get()); } };
     return React.createElement("div", null,
       React.createElement("h1", { ref: home, tabIndex: -1 }, "Today"),
       surface === "more" ? React.createElement(PhoneShareRows, { share, progress }) : surface === "today" ? React.createElement(PhoneStartCards, {
-        cards, noticeLine: LINE, home, kidsMemory, progress,
+        cards, noticeLine: LINE, home, kidsMemory, progress, onScreen,
         onWatch: c => { seen.watched.push(c); }, onKids: t => { seen.kids.push([...t]); },
         notices: { ask: async () => { seen.asked++; over.notices = asked; return asked; }, openSettings: () => { seen.settings++; } },
         share, copy: async (text: string) => { seen.copied.push(text); return copyOk; },
@@ -313,6 +338,9 @@ async function mount(over: Partial<StartCards> = {}, { shareOk = true, copyOk = 
   const focused = () => (dom.focused() as unknown as El | null)?.textContent;
   return { kept, store, kidsMemory, seen, press, button, boxes, untick, cardsShown, focused, page, rerender: async () => { await act(async () => { rerender(); await tick(); }); },
     changeSurface: async (next: typeof surface) => { surface = next; await act(async () => { rerender(); await tick(); }); },
+    /** Ozzie goes off screen or comes back. */
+    screen: async (shown: boolean) => { onScreen = shown; await act(async () => { rerender(); await tick(); }); },
+    home,
     unmount: async () => { await act(async () => { root.unmount(); }); } };
 }
 
@@ -587,5 +615,37 @@ describe("More's two rows (getting started 9: also in More, later)", () => {
     await act(async () => { dom.press(rows[1] as never); await tick(); await tick(); });
     expect(shared).toEqual([TEAMMATE_TEXT]);
     await act(async () => { root.unmount(); });
+  });
+});
+
+describe("the cards while Ozzie is off screen (issue 104)", () => {
+  it("sends the keyboard to Today's heading once when a card goes and the next waits for facts, not again on each return", async () => {
+    markPhone({ classList: { add: () => {} } }, PIXEL);
+    const over: Partial<StartCards> = {};
+    const m = await mount(over);
+    expect(m.cardsShown()).toHaveLength(1);
+    // The services offer goes back to waiting for its list (it expired): no card, and the keyboard goes to the heading.
+    over.services = "pending";
+    await m.rerender();
+    expect(m.cardsShown()).toHaveLength(0);
+    expect(m.focused()).toBe("Today");
+    const focus = vi.spyOn(m.home.current as unknown as { focus: () => void }, "focus");
+    for (let i = 0; i < 2; i++) { await m.screen(false); await m.screen(true); }
+    expect(focus).not.toHaveBeenCalled();
+    // Nor on coming back to Today from another tab while the card still waits.
+    await m.changeSurface("more");
+    await m.changeSurface("today");
+    expect(focus).not.toHaveBeenCalled();
+    // The next card drawn on screen still gets the keyboard.
+    over.services = { choices: CHOICES, beyond: 0, zone: "America/Chicago" };
+    await m.rerender();
+    expect(m.cardsShown()).toHaveLength(1);
+    expect(m.focused()).toBe(PHONE_CARDS.servicesTitle);
+    // When the last card goes, in the same visit, the keyboard goes to Today's heading again.
+    for (let i = 0; i < 4; i++) await m.press(PHONE_CARDS.notNow);
+    expect(m.cardsShown()).toHaveLength(0);
+    expect(focus).toHaveBeenCalledTimes(1);
+    expect(m.focused()).toBe("Today");
+    await m.unmount();
   });
 });

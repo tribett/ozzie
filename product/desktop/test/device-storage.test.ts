@@ -213,12 +213,16 @@ describe("on a phone", () => {
     expect(kept.getItem(SCHEDULE)).toBe('{"run":2}');
     expect(file.snapshot().entries[SCHEDULE]).toEqual({ value: '{"run":2}', rev: 2 });
     expect(told).toEqual([[SCHEDULE]]);
+    // What the page wrote didn't take: not in line until a later write of it does.
+    expect(storage.inLine([SCHEDULE])).toBe(false);
+    expect(storage.allInLine()).toBe(false);
     // The second write was made before the page knew: never sent over the newer value. Other keys go on as before.
     expect(writes().map(w => [w.key, w.expectedRev])).toEqual([[SCHEDULE, 1], [SETTINGS, 0]]);
     // The next write names the file's revision and is kept.
     device.setItem(SCHEDULE, '{"run":2,"seen":true}');
     await storage.whenWritten();
     expect(file.snapshot().entries[SCHEDULE]!.value).toBe('{"run":2,"seen":true}');
+    expect(storage.allInLine()).toBe(true);
     // A key the file had removed: the page's storage removes it too.
     file.set(SETTINGS, null);
     device.setItem(SETTINGS, '{"organization":"1001"}');
@@ -292,6 +296,434 @@ describe("on a phone", () => {
     expect(kept.getItem(SETTINGS)).toBe("{}");
     expect(writes().map(w => w.expectedRev)).toEqual([0, 0]);
     expect(file.snapshot().entries[SETTINGS]!.value).toBe("{}");
+  });
+});
+
+describe("whether watch.json holds what the page holds (inLine, for a Stop watching's forget)", () => {
+  it("on the Mac, always; on a phone, only once started and none of those keys is waiting to be sent or answered", async () => {
+    expect((await page(MAC, new Kept())).inLine([SETTINGS])).toBe(true);
+    const kept = new Kept();
+    nativeFile({ copied: true });
+    const storage = await page(ANDROID, kept);
+    expect(storage.inLine([SETTINGS])).toBe(false);
+    await storage.startDeviceStorage();
+    expect(storage.inLine([SETTINGS])).toBe(true);
+    // Refused: still to send.
+    invoke.mockImplementationOnce(() => Promise.reject("busy"));
+    storage.deviceStorage()!.setItem(SETTINGS, "{}");
+    expect(storage.inLine([SETTINGS])).toBe(false);
+    await storage.whenWritten();
+    expect(storage.inLine([SETTINGS])).toBe(false);
+    expect(storage.inLine([YOUR_NAME])).toBe(true);
+    // Sent at last: in line.
+    storage.deviceStorage()!.setItem(SETTINGS, "{}");
+    await storage.whenWritten();
+    expect(storage.inLine([SETTINGS])).toBe(true);
+  });
+
+  it("a conflict that drops a later write queued here leaves the key out of line, even when the file holds the first value", async () => {
+    const kept = new Kept({ [SCHEDULE]: '{"run":1}' });
+    const file = nativeFile({ copied: true, entries: { [SCHEDULE]: '{"run":1}' } });
+    const storage = await page(ANDROID, kept);
+    await storage.startDeviceStorage();
+    // Another writer wrote the same value the page writes first: its revision moved.
+    file.set(SCHEDULE, '{"run":2}');
+    const device = storage.deviceStorage()!;
+    device.setItem(SCHEDULE, '{"run":2}');
+    device.setItem(SCHEDULE, '{"run":3}');
+    await storage.whenWritten();
+    // The second write never went: the page holds the file's value, and what it wrote last didn't take.
+    expect(kept.getItem(SCHEDULE)).toBe('{"run":2}');
+    expect(storage.inLine([SCHEDULE])).toBe(false);
+  });
+
+  it("a file value the page couldn't take here is never sent over by resendOutOfLine; a refresh takes it", async () => {
+    const kept = new Kept({ [SCHEDULE]: '{"run":1}' });
+    const file = nativeFile({ copied: true, entries: { [SCHEDULE]: '{"run":1}' } });
+    const storage = await page(ANDROID, kept);
+    await storage.startDeviceStorage();
+    // Another writer's newer value; the page writes its own, which conflicts, and taking the file's fails here.
+    file.set(SCHEDULE, '{"run":2}');
+    const set = kept.setItem.bind(kept);
+    let failTake = false;
+    kept.setItem = (k: string, v: string) => { if (failTake && k === SCHEDULE) throw new Error("full"); set(k, v); };
+    storage.deviceStorage()!.setItem(SCHEDULE, '{"run":1,"seen":true}');
+    failTake = true;
+    await storage.whenWritten();
+    failTake = false;
+    expect(kept.getItem(SCHEDULE)).toBe('{"run":1,"seen":true}');
+    expect(storage.inLine([SCHEDULE])).toBe(false);
+    const before = writes().length;
+    storage.resendOutOfLine([SCHEDULE]);
+    await storage.whenWritten();
+    expect(writes().length).toBe(before);
+    expect(file.snapshot().entries[SCHEDULE]!.value).toBe('{"run":2}');
+    // The revision seen stayed the one before: a refresh takes the file's value.
+    await storage.refreshDeviceStorage();
+    expect(kept.getItem(SCHEDULE)).toBe('{"run":2}');
+  });
+
+  it("a conflict whose take failed notes no newer revision as seen: the next start takes the file's value, never sends over it", async () => {
+    const kept = new Kept({ [SCHEDULE]: '{"run":1}' });
+    const file = nativeFile({ copied: true, entries: { [SCHEDULE]: '{"run":1}' } });
+    let storage = await page(ANDROID, kept);
+    await storage.startDeviceStorage();
+    file.set(SCHEDULE, '{"run":2}');
+    const set = kept.setItem.bind(kept);
+    let failTake = false;
+    kept.setItem = (k: string, v: string) => { if (failTake && k === SCHEDULE) throw new Error("full"); set(k, v); };
+    storage.deviceStorage()!.setItem(SCHEDULE, '{"run":1,"seen":true}');
+    failTake = true;
+    await storage.whenWritten();
+    failTake = false;
+    expect((JSON.parse(kept.getItem(NOTE_KEY)!) as { seen?: Record<string, number> }).seen?.[SCHEDULE]).not.toBe(file.entries.get(SCHEDULE)!.rev);
+    // A later write here works, but watch.json doesn't answer it before Ozzie closes.
+    const real = invoke.getMockImplementation()!;
+    invoke.mockImplementation((command: string, args?: Record<string, unknown>) => command === "watch_write" ? Promise.reject("closed") : real(command, args));
+    storage.deviceStorage()!.setItem(SCHEDULE, '{"run":3}');
+    await storage.whenWritten();
+    invoke.mockImplementation(real);
+    storage = await page(ANDROID, kept);
+    await storage.startDeviceStorage();
+    expect(file.entries.get(SCHEDULE)!.value).toBe('{"run":2}');
+    expect(kept.getItem(SCHEDULE)).toBe('{"run":2}');
+  });
+
+  it("a removal the page couldn't make at start is made by a later refresh", async () => {
+    const kept = new Kept({ [SCHEDULE]: '{"run":1}' });
+    nativeFile({ copied: true });
+    const remove = kept.removeItem.bind(kept);
+    let fail = true;
+    kept.removeItem = (k: string) => { if (fail && k === SCHEDULE) throw new Error("busy"); remove(k); };
+    const storage = await page(ANDROID, kept);
+    await storage.startDeviceStorage();
+    expect(kept.getItem(SCHEDULE)).toBe('{"run":1}');
+    expect(storage.inLine([SCHEDULE])).toBe(false);
+    fail = false;
+    expect(await storage.refreshDeviceStorage()).toBe(true);
+    expect(kept.getItem(SCHEDULE)).toBeNull();
+    expect(storage.inLine([SCHEDULE])).toBe(true);
+  });
+
+  it("a write of a key the page couldn't take yet names no revision the file holds: the file's value is taken, not put back", async () => {
+    const kept = new Kept({ [SCHEDULE]: '{"run":1}' });
+    const file = nativeFile({ copied: true });
+    const remove = kept.removeItem.bind(kept);
+    let fail = true;
+    kept.removeItem = (k: string) => { if (fail && k === SCHEDULE) throw new Error("busy"); remove(k); };
+    const storage = await page(ANDROID, kept);
+    await storage.startDeviceStorage();
+    fail = false;
+    // Written from what the page still had, before a refresh: watch.json let it go, so it isn't put back.
+    storage.deviceStorage()!.setItem(SCHEDULE, '{"run":1,"seen":true}');
+    await storage.whenWritten();
+    expect(file.entries.has(SCHEDULE)).toBe(false);
+    expect(kept.getItem(SCHEDULE)).toBeNull();
+  });
+
+  it("a removal the page couldn't make at start stays unseen across a restart: an unanswered write of it isn't put back", async () => {
+    const kept = new Kept({ [SCHEDULE]: '{"run":1}' });
+    const file = nativeFile({ copied: true });
+    const remove = kept.removeItem.bind(kept);
+    let fail = true;
+    kept.removeItem = (k: string) => { if (fail && k === SCHEDULE) throw new Error("busy"); remove(k); };
+    let storage = await page(ANDROID, kept);
+    await storage.startDeviceStorage();
+    fail = false;
+    // Written from what the page still had; watch.json doesn't answer before Ozzie closes.
+    const real = invoke.getMockImplementation()!;
+    invoke.mockImplementation((command: string, args?: Record<string, unknown>) => command === "watch_write" ? Promise.reject("closed") : real(command, args));
+    storage.deviceStorage()!.setItem(SCHEDULE, '{"run":1,"seen":true}');
+    await storage.whenWritten();
+    invoke.mockImplementation(real);
+    storage = await page(ANDROID, kept);
+    await storage.startDeviceStorage();
+    expect(file.entries.has(SCHEDULE)).toBe(false);
+    expect(kept.getItem(SCHEDULE)).toBeNull();
+  });
+
+  it("a conflict whose take of the file's removal failed again stays unseen across a restart", async () => {
+    const kept = new Kept({ [SCHEDULE]: '{"run":1}' });
+    const file = nativeFile({ copied: true });
+    const remove = kept.removeItem.bind(kept);
+    let fail = true;
+    kept.removeItem = (k: string) => { if (fail && k === SCHEDULE) throw new Error("busy"); remove(k); };
+    let storage = await page(ANDROID, kept);
+    await storage.startDeviceStorage();
+    // Written from what the page still had: it conflicts, and taking the file's removal fails again.
+    storage.deviceStorage()!.setItem(SCHEDULE, '{"run":1,"seen":true}');
+    await storage.whenWritten();
+    expect(file.entries.has(SCHEDULE)).toBe(false);
+    fail = false;
+    storage = await page(ANDROID, kept);
+    await storage.startDeviceStorage();
+    expect(file.entries.has(SCHEDULE)).toBe(false);
+    expect(kept.getItem(SCHEDULE)).toBeNull();
+  });
+
+  it("a key not taken at start isn't taken for the page's own by a removal still in flight at a quit", async () => {
+    const kept = new Kept({ [SCHEDULE]: '{"run":1}' });
+    const file = nativeFile({ copied: true });
+    const remove = kept.removeItem.bind(kept);
+    let fail = true;
+    kept.removeItem = (k: string) => { if (fail && k === SCHEDULE) throw new Error("busy"); remove(k); };
+    let storage = await page(ANDROID, kept);
+    await storage.startDeviceStorage();
+    fail = false;
+    // A removal sent (its answer never comes), then a value written after it; Ozzie closes.
+    const real = invoke.getMockImplementation()!;
+    invoke.mockImplementation((command: string, args?: Record<string, unknown>) => command === "watch_write" ? new Promise(() => {}) : real(command, args));
+    storage.deviceStorage()!.removeItem(SCHEDULE);
+    await Promise.resolve();
+    storage.deviceStorage()!.setItem(SCHEDULE, '{"run":1,"seen":true}');
+    invoke.mockImplementation(real);
+    storage = await page(ANDROID, kept);
+    await storage.startDeviceStorage();
+    expect(file.entries.has(SCHEDULE)).toBe(false);
+    expect(kept.getItem(SCHEDULE)).toBeNull();
+  });
+
+  it("a start whose note can't be read just then doesn't start on watch.json, and sends nothing over it", async () => {
+    const kept = new Kept({ [SCHEDULE]: '{"page":1}', [NOTE_KEY]: JSON.stringify({ seen: { [SCHEDULE]: 1 }, unsent: [SCHEDULE], flight: {} }) });
+    const file = nativeFile({ copied: true, entries: { [SCHEDULE]: '{"run":1}' } });
+    file.set(SCHEDULE, '{"run":2}');
+    const get = kept.getItem.bind(kept);
+    let fail = 1;
+    kept.getItem = (k: string) => { if (k === NOTE_KEY && fail > 0) { fail--; throw new Error("busy"); } return get(k); };
+    const storage = await page(ANDROID, kept);
+    await storage.startDeviceStorage();
+    await storage.whenWritten();
+    expect(file.entries.get(SCHEDULE)!.value).toBe('{"run":2}');
+    expect(storage.inLine([SCHEDULE])).toBe(false);
+  });
+
+  it("a key whose listener can't take it is not taken here: not in line, a write of it conflicts, and a refresh tells it again", async () => {
+    const kept = new Kept({ [SCHEDULE]: '{"page":1}' });
+    const file = nativeFile({ copied: true, entries: { [SCHEDULE]: '{"page":1}' } });
+    const storage = await page(ANDROID, kept);
+    await storage.startDeviceStorage();
+    expect(storage.inLine([SCHEDULE])).toBe(true);
+    // The file changes (a closed run); the page's listener can't read what it keeps just then.
+    file.set(SCHEDULE, '{"run":2}');
+    let refuse = true;
+    const told: string[][] = [];
+    storage.onStoredChange(keys => { told.push([...keys]); if (refuse) throw new Error("busy"); });
+    expect(await storage.refreshDeviceStorage()).toBe(false);
+    expect(storage.inLine([SCHEDULE])).toBe(false);
+    // A write of the page's (from what it held before) names no revision the file holds: the file's value is kept and taken.
+    invoke.mockClear();
+    storage.deviceStorage()!.setItem(SCHEDULE, '{"page":3}');
+    await storage.whenWritten();
+    expect(writes().map(w => w.expectedRev)).toEqual([Number.MAX_SAFE_INTEGER]);
+    expect(file.entries.get(SCHEDULE)!.value).toBe('{"run":2}');
+    expect(kept.getItem(SCHEDULE)).toBe('{"run":2}');
+    // Told again at the next refresh, even though the page's storage holds the file's value by then.
+    refuse = false;
+    told.length = 0;
+    expect(await storage.refreshDeviceStorage()).toBe(true);
+    expect(told.flat()).toContain(SCHEDULE);
+    // The page's write the file didn't take keeps it out of line until one of its later writes is taken, naming the file's
+    // revision now.
+    expect(storage.inLine([SCHEDULE])).toBe(false);
+    invoke.mockClear();
+    storage.deviceStorage()!.setItem(SCHEDULE, '{"page":4}');
+    await storage.whenWritten();
+    expect(writes().map(w => w.expectedRev)).toEqual([file.entries.get(SCHEDULE)!.rev - 1]);
+    expect(file.entries.get(SCHEDULE)!.value).toBe('{"page":4}');
+    expect(storage.inLine([SCHEDULE])).toBe(true);
+  });
+
+  it("a listener that names the keys it couldn't take leaves only those not taken here", async () => {
+    const kept = new Kept({ [SCHEDULE]: '{"page":1}', [SETTINGS]: '{"organization":"1001"}' });
+    const file = nativeFile({ copied: true, entries: { [SCHEDULE]: '{"page":1}', [SETTINGS]: '{"organization":"1001"}' } });
+    const storage = await page(ANDROID, kept);
+    await storage.startDeviceStorage();
+    file.set(SCHEDULE, '{"run":2}');
+    file.set(SETTINGS, '{"organization":"1001","x":1}');
+    storage.onStoredChange(keys => { if (keys.includes(SCHEDULE)) throw { notTaken: [SCHEDULE] }; });
+    expect(await storage.refreshDeviceStorage()).toBe(false);
+    expect(storage.inLine([SCHEDULE])).toBe(false);
+    expect(storage.inLine([SETTINGS])).toBe(true);
+  });
+
+  it("a listener that names none of the keys (or an empty list) leaves all of them not taken", async () => {
+    const kept = new Kept({ [SCHEDULE]: '{"page":1}', [SETTINGS]: '{"organization":"1001"}' });
+    const file = nativeFile({ copied: true, entries: { [SCHEDULE]: '{"page":1}', [SETTINGS]: '{"organization":"1001"}' } });
+    const storage = await page(ANDROID, kept);
+    await storage.startDeviceStorage();
+    file.set(SCHEDULE, '{"run":2}');
+    file.set(SETTINGS, '{"organization":"1001","x":1}');
+    storage.onStoredChange(() => { throw { notTaken: [] }; });
+    expect(await storage.refreshDeviceStorage()).toBe(false);
+    expect(storage.inLine([SCHEDULE])).toBe(false);
+    expect(storage.inLine([SETTINGS])).toBe(false);
+  });
+
+  it("a note that can't be read just then is never written over from nothing", async () => {
+    const kept = new Kept({ [SCHEDULE]: '{"page":1}', [SETTINGS]: '{"organization":"1001"}' });
+    nativeFile({ copied: true, entries: { [SCHEDULE]: '{"page":1}', [SETTINGS]: '{"organization":"1001"}' } });
+    const storage = await page(ANDROID, kept);
+    await storage.startDeviceStorage();
+    const before = kept.getItem(NOTE_KEY);
+    expect(before).toContain(SETTINGS);
+    const get = kept.getItem.bind(kept);
+    kept.getItem = (k: string) => { if (k === NOTE_KEY) throw new Error("busy"); return get(k); };
+    storage.deviceStorage()!.setItem(SCHEDULE, '{"page":2}');
+    await storage.whenWritten();
+    kept.getItem = get;
+    expect(kept.getItem(NOTE_KEY)).toBe(before);
+    expect(storage.inLine([SCHEDULE])).toBe(false);
+  });
+
+  it("a refresh that can't put a key in the page's storage notes it UNSEEN, so a write after a restart conflicts", async () => {
+    const kept = new Kept({ [SCHEDULE]: '{"page":1}' });
+    const file = nativeFile({ copied: true, entries: { [SCHEDULE]: '{"page":1}' } });
+    const storage = await page(ANDROID, kept);
+    await storage.startDeviceStorage();
+    file.set(SCHEDULE, null);
+    const remove = kept.removeItem.bind(kept);
+    kept.removeItem = (k: string) => { if (k === SCHEDULE) throw new Error("busy"); remove(k); };
+    expect(await storage.refreshDeviceStorage()).toBe(false);
+    kept.removeItem = remove;
+    expect((JSON.parse(kept.getItem(NOTE_KEY)!) as { seen: Record<string, number> }).seen[SCHEDULE]).toBe(Number.MAX_SAFE_INTEGER);
+  });
+
+  it("a start whose note can't be read the second time doesn't start on watch.json either", async () => {
+    const kept = new Kept({ [SCHEDULE]: '{"page":1}', [NOTE_KEY]: JSON.stringify({ seen: { [SCHEDULE]: 1 }, unsent: [SCHEDULE], flight: {} }) });
+    const file = nativeFile({ copied: true, entries: { [SCHEDULE]: '{"run":1}' } });
+    // The page's own write is refused at start (kept, noted), then the note can't be read just then.
+    const real = invoke.getMockImplementation()!;
+    let failNext = false;
+    invoke.mockImplementation((command: string, args?: Record<string, unknown>) => {
+      if (command === "watch_write") { failNext = true; return Promise.reject("busy"); }
+      return real(command, args);
+    });
+    const get = kept.getItem.bind(kept);
+    kept.getItem = (k: string) => { if (k === NOTE_KEY && failNext) { failNext = false; throw new Error("busy"); } return get(k); };
+    const storage = await page(ANDROID, kept);
+    await storage.startDeviceStorage();
+    invoke.mockImplementation(real);
+    expect(kept.getItem(SCHEDULE)).toBe('{"page":1}');
+    expect(file.entries.get(SCHEDULE)!.value).toBe('{"run":1}');
+    expect(storage.inLine([SCHEDULE])).toBe(false);
+    expect((JSON.parse(kept.getItem(NOTE_KEY)!) as { unsent: string[] }).unsent).toContain(SCHEDULE);
+  });
+
+  it("a start that can't write its note never sends again a value it settled to take the file's", async () => {
+    const kept = new Kept({ [SCHEDULE]: '{"page":1}', [NOTE_KEY]: JSON.stringify({ seen: { [SCHEDULE]: 1 }, unsent: [SCHEDULE], flight: {} }) });
+    const file = nativeFile({ copied: true, entries: { [SCHEDULE]: '{"run":1}' } });
+    file.set(SCHEDULE, '{"run":2}');
+    const set = kept.setItem.bind(kept);
+    kept.setItem = (k: string, v: string) => { if (k === NOTE_KEY) throw new Error("full"); set(k, v); };
+    const storage = await page(ANDROID, kept);
+    await storage.startDeviceStorage();
+    await storage.whenWritten();
+    expect(file.entries.get(SCHEDULE)!.value).toBe('{"run":2}');
+    expect(kept.getItem(SCHEDULE)).toBe('{"run":2}');
+  });
+
+  it("a write that found no storage here keeps its key out of line until a later one works", async () => {
+    const kept = new Kept();
+    nativeFile({ copied: true });
+    const storage = await page(ANDROID, kept);
+    await storage.startDeviceStorage();
+    storage.missedWrite(SCHEDULE);
+    expect(storage.inLine([SCHEDULE])).toBe(false);
+    storage.deviceStorage()!.setItem(SCHEDULE, '{"run":1}');
+    await storage.whenWritten();
+    expect(storage.inLine([SCHEDULE])).toBe(true);
+  });
+
+  it("a refresh on a phone keeping no file answers false", async () => {
+    const kept = new Kept();
+    nativeFile({ copied: true });
+    const storage = await page(ANDROID, kept);
+    expect(await storage.refreshDeviceStorage()).toBe(false);
+  });
+
+  it("a refresh answers false when watch.json can't be read, or a value can't be taken", async () => {
+    const kept = new Kept();
+    const file = nativeFile({ copied: true });
+    const storage = await page(ANDROID, kept);
+    await storage.startDeviceStorage();
+    const real = invoke.getMockImplementation()!;
+    invoke.mockImplementation((command: string, args?: Record<string, unknown>) => command === "watch_read" ? Promise.reject("busy") : real(command, args));
+    expect(await storage.refreshDeviceStorage()).toBe(false);
+    invoke.mockImplementation(real);
+    file.set(SCHEDULE, '{"run":5}');
+    const set = kept.setItem.bind(kept);
+    kept.setItem = (k: string, v: string) => { if (k === SCHEDULE) throw new Error("full"); set(k, v); };
+    expect(await storage.refreshDeviceStorage()).toBe(false);
+    kept.setItem = set;
+    expect(await storage.refreshDeviceStorage()).toBe(true);
+    expect(kept.getItem(SCHEDULE)).toBe('{"run":5}');
+  });
+
+  it("after a refused write, a later one the page couldn't make in its own storage isn't resent with the older value", async () => {
+    const kept = new Kept();
+    nativeFile({ copied: true });
+    const storage = await page(ANDROID, kept);
+    await storage.startDeviceStorage();
+    const real = invoke.getMockImplementation()!;
+    invoke.mockImplementation((command: string, args?: Record<string, unknown>) => command === "watch_write" ? Promise.reject("busy") : real(command, args));
+    storage.deviceStorage()!.setItem(SCHEDULE, '{"run":1}');
+    await storage.whenWritten();
+    invoke.mockImplementation(real);
+    const set = kept.setItem.bind(kept);
+    kept.setItem = (k: string, v: string) => { if (k === SCHEDULE) throw new Error("full"); set(k, v); };
+    expect(() => storage.deviceStorage()!.setItem(SCHEDULE, '{"run":2}')).toThrow();
+    // What the page meant is run 2; its own copy still says run 1, which is never sent again for it.
+    const before = writes().length;
+    storage.resendOutOfLine([SCHEDULE]);
+    await storage.whenWritten();
+    expect(writes().length).toBe(before);
+    expect(storage.inLine([SCHEDULE])).toBe(false);
+    kept.setItem = set;
+    storage.deviceStorage()!.setItem(SCHEDULE, '{"run":3}');
+    await storage.whenWritten();
+    expect(writes().filter(w => w.key === SCHEDULE).at(-1)?.value).toBe('{"run":3}');
+    expect(storage.inLine([SCHEDULE])).toBe(true);
+  });
+
+  it("a key the file refused is sent again by resendOutOfLine, and is in line once taken", async () => {
+    const kept = new Kept();
+    nativeFile({ copied: true });
+    const storage = await page(ANDROID, kept);
+    await storage.startDeviceStorage();
+    const real = invoke.getMockImplementation()!;
+    invoke.mockImplementation((command: string, args?: Record<string, unknown>) => command === "watch_write" ? Promise.reject("busy") : real(command, args));
+    storage.deviceStorage()!.setItem(SCHEDULE, '{"run":1}');
+    await storage.whenWritten();
+    expect(storage.inLine([SCHEDULE])).toBe(false);
+    // Nothing more of it is written by the page; sent again, the file takes it.
+    invoke.mockImplementation(real);
+    storage.resendOutOfLine([SCHEDULE, SETTINGS]);
+    expect(writes().filter(w => w.key === SETTINGS)).toEqual([]);
+    await storage.whenWritten();
+    expect(writes().filter(w => w.key === SCHEDULE).at(-1)?.value).toBe('{"run":1}');
+    expect(storage.inLine([SCHEDULE])).toBe(true);
+  });
+
+  it("not when its note can't be read, nor once a write the file refused couldn't be noted", async () => {
+    const kept = new Kept();
+    nativeFile({ copied: true });
+    const storage = await page(ANDROID, kept);
+    await storage.startDeviceStorage();
+    expect(storage.inLine([SETTINGS])).toBe(true);
+    kept.setItem(NOTE_KEY, "{not json");
+    expect(storage.inLine([SETTINGS])).toBe(false);
+    // One that parses but isn't a note.
+    kept.setItem(NOTE_KEY, "[]");
+    expect(storage.inLine([SETTINGS])).toBe(false);
+    kept.removeItem(NOTE_KEY);
+    expect(storage.inLine([SETTINGS])).toBe(true);
+    // The note can't be written, and the file refuses the write: the page can't know it from the note.
+    const set = kept.setItem.bind(kept);
+    kept.setItem = (k: string, v: string) => { if (k === NOTE_KEY) throw new Error("full"); set(k, v); };
+    invoke.mockImplementationOnce(() => Promise.reject("busy"));
+    storage.deviceStorage()!.setItem(SETTINGS, "{}");
+    await storage.whenWritten();
+    expect(storage.inLine([SETTINGS])).toBe(false);
   });
 });
 
@@ -454,6 +886,13 @@ describe("on a phone, what the page wrote that watch.json may not hold yet", () 
     expect(kept.getItem(SETTINGS)).toBe('{"organization":"2002"}');
     expect(unsentIn(kept)).toEqual([SETTINGS]);
     expect(refused.told).toEqual([]);
+    // Known in memory too, not only in the note: a note read that fails later can't put it in line.
+    expect(refused.storage.inLine([SETTINGS])).toBe(false);
+    const note = kept.getItem(NOTE_KEY)!;
+    kept.removeItem(NOTE_KEY);
+    expect(refused.storage.inLine([SETTINGS])).toBe(false);
+    expect(refused.storage.allInLine()).toBe(false);
+    kept.setItem(NOTE_KEY, note);
 
     invoke.mockImplementation(real);
     await session(kept);
@@ -948,7 +1387,8 @@ describe("main.tsx", () => {
   it("on a phone, waits for the start after marking the page and before the first render; the Mac renders at once", () => {
     const main = readFileSync(new URL("../src/main.tsx", import.meta.url), "utf8");
     const start = main.indexOf("\nif (onPhone()) await startDeviceStorage();\n");
-    expect(start).toBeGreaterThan(main.indexOf("markPhone(document.documentElement, navigator);"));
+    expect(main).toContain("markPhone(document.documentElement, navigator, screen, \"ozzieOnIPad\" in window);");
+    expect(start).toBeGreaterThan(main.indexOf("markPhone(document.documentElement,"));
     expect(start).toBeLessThan(main.indexOf("createRoot("));
     expect(main.match(/startDeviceStorage\(/gu)).toHaveLength(1);
   });

@@ -8,19 +8,20 @@ import { dayWords } from "../../../core/src/service-day.js";
 import { choicesProblem } from "./sunday-source.js";
 import { MAX_WATCHED, type AlsoWatched, type ServiceChoice } from "./watched-services.js";
 import type { ServicePick } from "./onboarding-bridge.js";
+import { onThisDevice } from "./phone-words.js";
 
 export const WATCH_ANOTHER = "Watch another service";
 /** Said beside the list: what watching more than one service does. */
 export const WATCH_MORE_LINE = `Ozzie can watch up to ${MAX_WATCHED} of your church's services at once. Each one's next plan is read at every check, and the Services page shows them together.`;
 export const STOP_WATCHING = "Stop watching";
-/** What stopping forgets, said before it happens. */
+/** What stopping forgets, said before it happens. The service's own name is never reworded. */
 export const stopQuestion = (name: string) =>
-  `Stop watching ${name}? Ozzie forgets its saved checks and your decisions for it on this Mac. Planning Center doesn't change.`;
+  `Stop watching ${name}? ${onThisDevice("Ozzie forgets its saved checks and your decisions for it on this Mac.")} Planning Center doesn't change.`;
 const named = (name: string | null) => name ?? "Your service";
 /** "Wednesday, November 25", the day a plan is on, from what is known of it. */
 const planDay = (p: { sort_date: string | null; times: readonly string[] }, zone: string | null) => dayWords({ sort_date: p.sort_date, times: p.times }, zone).date;
 
-export function WatchedServices({ mainName, mainTypeId, also, connected, zone, pick, onAdd, onRemove, onMainName }: {
+export function WatchedServices({ mainName, mainTypeId, also, connected, zone, pick, onAdd, onRemove, onMainName, refused, clearRefused, stopping }: {
   /** The service first run chose (Settings' own), by its name when known. */
   mainName: string | null;
   /**
@@ -38,6 +39,15 @@ export function WatchedServices({ mainName, mainTypeId, also, connected, zone, p
   onAdd: (choice: ServiceChoice) => void;
   /** Forgets that service's saved checks and decisions, then stops watching it; a refusal says why. */
   onRemove: (serviceTypeId: string) => Promise<string | null>;
+  /**
+   * The last Stop watching's refusal, kept by App: the list it was pressed in may be gone by the time it answers (the
+   * Services page shows this list in another place once no other service is watched), and this one says it then.
+   */
+  refused?: string | null | undefined;
+  /** Forgets that refusal: the person moved on (Watch another service, or Stop watching pressed again). */
+  clearRefused?: (() => void) | undefined;
+  /** A Stop watching is under way (here or in the list's other place): nothing is added or stopped until it answers. */
+  stopping?: boolean | undefined;
 }) {
   const [choosing, setChoosing] = useState(false);
   const [choices, setChoices] = useState<ServiceChoice[] | null>(null);
@@ -46,7 +56,7 @@ export function WatchedServices({ mainName, mainTypeId, also, connected, zone, p
   const [removing, setRemoving] = useState(false);
   const full = also.length + 1 >= MAX_WATCHED;
   const open = () => {
-    setChoosing(true); setChoices(null); setProblem(null);
+    setChoosing(true); setChoices(null); setProblem(null); clearRefused?.();
     const typeAsked = mainTypeId;
     pick().then(p => {
       const main = p.services.find(s => s.id === typeAsked)?.name?.trim();
@@ -66,17 +76,17 @@ export function WatchedServices({ mainName, mainTypeId, also, connected, zone, p
       <li><Icon name="check" small /><span>{named(mainName)}{" "}<span className="small">(the first one Ozzie watches)</span></span></li>
       {also.map(s => <li key={s.serviceTypeId}><Icon name="check" small />
         <span>{named(s.name)}{planDay(s, s.zone ?? zone) ? <span className="small">{` · next: ${planDay(s, s.zone ?? zone)}`}</span> : null}</span>
-        {confirm !== s.serviceTypeId && <button type="button" className="btn btn-quiet btn-sm" onClick={() => { setConfirm(s.serviceTypeId); setProblem(null); }}>{STOP_WATCHING}</button>}
+        {confirm !== s.serviceTypeId && <button type="button" className="btn btn-quiet btn-sm" disabled={Boolean(stopping)} onClick={() => { setConfirm(s.serviceTypeId); setProblem(null); clearRefused?.(); }}>{STOP_WATCHING}</button>}
         {confirm === s.serviceTypeId && <span className="decide" role="group" aria-label={`${STOP_WATCHING} ${named(s.name)}`}>
           <span className="find-body">{stopQuestion(named(s.name))}</span>
-          <button type="button" className="btn btn-forget btn-sm" disabled={removing} onClick={() => remove(s.serviceTypeId)}>Yes, stop watching it</button>
+          <button type="button" className="btn btn-forget btn-sm" disabled={removing || Boolean(stopping)} onClick={() => remove(s.serviceTypeId)}>Yes, stop watching it</button>
           <button type="button" className="btn btn-quiet btn-sm" disabled={removing} onClick={() => setConfirm(null)}>Keep watching it</button>
         </span>}
       </li>)}
     </ul>
     {/* Offered while the church is connected: the list of services is read from Planning Center when it is pressed. */}
     {!choosing && connected && <div className="find-next">
-      <button type="button" className="btn btn-secondary btn-sm" disabled={full} onClick={open}>{WATCH_ANOTHER}</button>
+      <button type="button" className="btn btn-secondary btn-sm" disabled={full || Boolean(stopping)} onClick={open}>{WATCH_ANOTHER}</button>
       {full && <span className="small">Ozzie is watching {MAX_WATCHED} services, as many as it can.</span>}
     </div>}
     {choosing && <div className="stack-tight" role="group" aria-label={WATCH_ANOTHER}>
@@ -84,10 +94,10 @@ export function WatchedServices({ mainName, mainTypeId, also, connected, zone, p
       {choices && choices.length === 0 && <p className="small" role="status">Every other service in Planning Center is already watched, or Planning Center lists no other service.</p>}
       {choices && choices.length > 0 && <ul className="list">{choices.map(c => <li key={c.serviceTypeId}><Icon name="dot" small />
         <span>{named(c.name)}{c.plan ? <span className="small">{` · next: ${planDay(c.plan, zone)}`}</span> : <span className="small"> · no upcoming plan yet</span>}</span>
-        <button type="button" className="btn btn-secondary btn-sm" disabled={!c.plan} onClick={() => { onAdd(c); setChoosing(false); }}>Watch {named(c.name)}</button>
+        <button type="button" className="btn btn-secondary btn-sm" disabled={!c.plan || Boolean(stopping)} onClick={() => { onAdd(c); setChoosing(false); }}>Watch {named(c.name)}</button>
       </li>)}</ul>}
       <div className="find-next"><button type="button" className="btn btn-quiet btn-sm" onClick={() => setChoosing(false)}>Not now</button></div>
     </div>}
-    {problem && <p role="alert" className="problem">{problem}</p>}
+    {(problem ?? refused) && <p role="alert" className="problem">{problem ?? refused}</p>}
   </div>;
 }

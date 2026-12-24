@@ -14,7 +14,7 @@ import { FindingFeedback, useFeedback, type FeedbackControls, type FeedbackSourc
 import { granted, type ConnectionStatus } from "./connection.js";
 import { Icon } from "./icons.js";
 import { teamLabel, useTeamServices } from "./team-labels.js";
-import { staysOnPhone, thisDevice } from "./phone-words.js";
+import { onThisDevice, staysOnPhone, thisDevice } from "./phone-words.js";
 
 type Names = Readonly<Record<string, string>>;
 const macZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -140,6 +140,9 @@ function SignupCard({ fact, feedback }: { fact: SignupFact; feedback: FeedbackCo
   </article>;
 }
 
+/** One line of what wasn't read. Only core's own time-zone line names the device; the others hold the church's own names, never reworded. */
+const unreadLine = (line: string) => /^Dates for (?:forms|signups) are in this Mac's time zone:/u.test(line) ? onThisDevice(line) : line;
+
 /** Today: the church reads that were part of the check, after the three groups. Nothing when none were. */
 export function ChurchReadsToday({ capture, rules, names = {}, feedback = null, now }: {
   capture: SundayCapture | null | undefined; rules: SundayRules; names?: Names | undefined; feedback?: FeedbackSource | null; now?: string;
@@ -163,7 +166,7 @@ export function ChurchReadsToday({ capture, rules, names = {}, feedback = null, 
     {nothing && !notChecked.length && <p className="today-empty">Nothing new from forms, check-ins or signups in this check.</p>}
     {notChecked.length > 0 && <div className="notchecked">
       <h3 className="bold">What I didn't check</h3>
-      <ul className="list">{notChecked.map(n => <li key={n}><Icon name="dot" small />{n}</li>)}</ul>
+      <ul className="list">{notChecked.map(n => <li key={n}><Icon name="dot" small />{unreadLine(n)}</li>)}</ul>
     </div>}
   </section>;
 }

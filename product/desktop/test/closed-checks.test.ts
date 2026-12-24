@@ -35,7 +35,7 @@ import type { SundayCapture } from "../../../core/src/sunday-capture.js";
 import { markPhone } from "../src/phone.js";
 import {
   ASK_FOR_NOTICES, closedRefreshOff, closedSetupLine, closedRunProblem, CLOSED_EYE_ABOUT, CLOSED_HOW_OFTEN, CLOSED_IPHONE_SWIPE, CLOSED_OFF_ANDROID, CLOSED_OFF_CHROME, CLOSED_OFF_WEBVIEW, CLOSED_WIFI_ONLY, ClosedChecks,
-  closedChecks, closedChecksOn, closedDecides, closedHowOften, closedOff, closedWaitsForWifi, closedWanted, NOTICES_OFF, noticesOff, OPEN_DATA_SETTINGS, OPEN_NOTICE_SETTINGS,
+  closedChecks, closedChecksOn, closedDecides, closedHowOften, closedNext, closedOff, closedWaitsForWifi, closedWanted, NOTICES_OFF, noticesOff, OPEN_DATA_SETTINGS, OPEN_NOTICE_SETTINGS,
   FOCUS_BACK, OPEN_SETTINGS, readAgain, readAgainOnFocus,
 } from "../src/closed-checks.js";
 import type { ConnectionStatus } from "../src/connection.js";
@@ -47,9 +47,11 @@ const DEVICES = {
   android: { userAgent: "Mozilla/5.0 (Linux; Android 16; Pixel 10) AppleWebKit/537.36 Chrome/140.0 Mobile Safari/537.36", maxTouchPoints: 5 },
   // An iPad's web view calls itself a Macintosh, with touch points (phone.ts).
   ipad: { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)", maxTouchPoints: 5 },
+  // An Android tablet: the same web view on a screen at least 600 dp wide.
+  tablet: { userAgent: "Mozilla/5.0 (Linux; Android 16; Pixel Tablet) AppleWebKit/537.36 Chrome/140.0 Safari/537.36", maxTouchPoints: 5, screen: { width: 1280, height: 800 } },
 };
 type Device = keyof typeof DEVICES;
-const on = <T,>(device: Device, f: () => T): T => { try { markPhone(root, DEVICES[device]); return f(); } finally { markPhone(root, DEVICES.mac); } };
+const on = <T,>(device: Device, f: () => T): T => { try { const d: { userAgent: string; maxTouchPoints: number; screen?: { width: number; height: number } } = DEVICES[device]; markPhone(root, d, d.screen); return f(); } finally { markPhone(root, DEVICES.mac); } };
 
 /** Native's answers to the page's store, then the store as native left it. */
 async function nativeSays(closed: unknown, notices: unknown = "granted", data: unknown = "unknown"): Promise<void> {
@@ -423,6 +425,10 @@ describe("on Android when the phone blocks Ozzie's background data (slice 6; own
     expect(page.indexOf(CLOSED_WIFI_ONLY)).toBeLessThan(page.indexOf("Last check"));
     expect(page).toContain(`How often ${CLOSED_HOW_OFTEN}`);
     expect(page).toMatch(new RegExp(`Next check ${T}, or later: your phone decides\\. What it does`, "u"));
+    // A tablet says it of itself, twice in this one (owner decision 2026-12-23).
+    const tablet = on("tablet", () => text(render(view)));
+    expect(tablet).toContain(`${CLOSED_WIFI_ONLY.replaceAll("this phone", "this tablet")} ${OPEN_DATA_SETTINGS}`);
+    expect(tablet).not.toMatch(/\b(?:[Tt]his|[Yy]our|[Tt]he) phone\b/u);
     // A failed check says the same beside its own warning.
     expect(on("android", () => text(render(failed(view))))).toContain(`${CLOSED_WIFI_ONLY} ${OPEN_DATA_SETTINGS}`);
     for (const word of [/background check/iu, /\btask\b/iu, /\bworker\b/iu, /\bsession\b/iu, /\bconnector\b/iu]) expect(page).not.toMatch(word);
@@ -646,9 +652,9 @@ describe("on an iPhone or iPad with checks while Ozzie is closed on (2.8; slice 
       last: { at: "2026-11-20T15:00:00Z", ok: true }, next: "2026-11-20T16:00:00Z", missed: [], phone: "iPhone", closed: true };
     expect(regularLine(check, "2026-11-20T15:05:00Z", "America/Chicago")).toBe(
       "Checks Planning Center when you open Ozzie, while it is on your screen, and now and then while it is closed. Last checked 9:00 AM. Next check 10:00 AM, or later: your iPhone decides.");
-    // Today is told the device as How often names it: "your iPhone", "your iPad", Android's "your phone" (review round 2, W2).
+    // Today is told the device (phone.ts phoneKind) as How often names it: "your iPhone", "your iPad", Android's "your phone" (review round 2, W2).
     expect(regularLine({ ...check, phone: true }, "2026-11-20T15:05:00Z", "America/Chicago")).toContain(" Next check 10:00 AM, or later: your phone decides.");
-    expect(readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8")).toContain("phone: appleDevice() ?? phoneKind(), retrying:");
+    expect(readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8")).toContain("phone: phoneKind(), retrying:");
   });
 
   it("an iPad says the same of itself, never a phone", async () => {
@@ -710,6 +716,9 @@ describe("notices on an iPhone (2.7; slice 5)", () => {
     expect(on("iphone", () => text(render(view0)))).toContain(`Notices from Ozzie are turned off in this iPhone's settings. ${OPEN_NOTICE_SETTINGS}`);
     expect(on("iphone", noticesOff)).toBe("Notices from Ozzie are turned off in this iPhone's settings.");
     expect(on("android", noticesOff)).toBe(NOTICES_OFF);
+    expect(on("tablet", noticesOff)).toBe("Notices from Ozzie are turned off in this tablet's settings.");
+    expect(on("tablet", () => [closedHowOften(), closedNext(), closedOff("webview")])).toEqual([CLOSED_HOW_OFTEN.replace("Your phone", "Your tablet"),
+      ", or later: your tablet decides", CLOSED_OFF_WEBVIEW.replace("this phone", "this tablet")]);
     await nativeSays("on", "granted");
     const allowed = on("iphone", () => text(render(view0)));
     for (const words of [ASK_FOR_NOTICES, NOTICES_OFF, OPEN_NOTICE_SETTINGS]) expect(allowed).not.toContain(words);
@@ -968,6 +977,10 @@ describe("a failed check made while Ozzie was closed says only what went wrong, 
     expect(closedRunProblem("Planning Center asked Ozzie to slow down. Wait a minute, then check again, or show the last saved check.")).toBe("Planning Center asked Ozzie to slow down.");
     // One sentence already: as it is.
     expect(closedRunProblem("Planning Center didn't answer.")).toBe("Planning Center didn't answer.");
+    // Written by a check while closed on an Android tablet, which can't tell its size (owner decision 2026-12-23).
+    const locked = "Ozzie's sign-in needed renewing, and this phone's secure storage was locked, so nothing was read. Ozzie tries again.";
+    expect(on("tablet", () => closedRunProblem(locked))).toContain("and this tablet's secure storage was locked");
+    expect(on("android", () => closedRunProblem(locked))).toContain("and this phone's secure storage was locked");
   });
 
   it("Keeping watch's couldn't-finish line and What changed say it so; a check made with Ozzie open keeps all its words", async () => {
@@ -986,6 +999,24 @@ describe("a failed check made while Ozzie was closed says only what went wrong, 
       expect(open).toContain(`The last check couldn't finish. ${problem} Ozzie will try again`);
       expect(open).toContain(`A check couldn't finish. ${problem}`);
     }
+    // A failure kept with a phone's words names the device in hand, whichever check it was (an update that brings
+    // "this tablet", or a phone unfolded since; review round 48).
+    const kept = "This phone's secure storage was locked. Unlock this phone, then check again.";
+    const lockedRun = (trigger: "closed" | "scheduled"): ProactiveView => ({ ...view0,
+      schedule: { ...view0.schedule, failures: 1, last_run: { ...view0.schedule.last_run!, trigger, outcome: "failed", problem: kept } },
+      history: [{ at: "2026-11-20T18:00:00Z", kind: "failed", trigger, problem: kept } as never] });
+    const tablet = on("tablet", () => text(render(lockedRun("scheduled"))));
+    expect(tablet).toContain("The last check couldn't finish. This tablet's secure storage was locked. Unlock this tablet, then check again. Ozzie will try again");
+    expect(tablet).toContain("A check couldn't finish. This tablet's secure storage was locked. Unlock this tablet, then check again.");
+    expect(on("tablet", () => text(render(lockedRun("closed"))))).toContain("The last check couldn't finish. This tablet's secure storage was locked. Ozzie will try again");
+    expect(on("android", () => text(render(lockedRun("scheduled"))))).toContain(`The last check couldn't finish. ${kept}`);
+    // The other way round: kept by a folding phone started open, read after it is started closed (review round 49).
+    const open = lockedRun("scheduled"), said = kept.replaceAll("phone", "tablet");
+    const fromTablet = { ...open, schedule: { ...open.schedule, last_run: { ...open.schedule.last_run!, problem: said } }, history: [{ ...open.history[0]!, problem: said } as never] };
+    const folded = on("android", () => text(render(fromTablet)));
+    expect(folded).toContain(`The last check couldn't finish. ${kept}`);
+    expect(folded).toContain(`A check couldn't finish. ${kept}`);
+    expect(folded).not.toContain("tablet");
   });
 
   it("a refused check made while Ozzie was closed says only that it was refused, with no copy button; an open one keeps both (asked after the build, owner, 2026-12-09)", async () => {

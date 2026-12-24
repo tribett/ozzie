@@ -46,7 +46,10 @@ export function AiFlow({ mode, onModel, onDone, onCheckSetup, bridge = onboardin
   const [step, setStep] = useState<AiStep>(start);
   const [moved, setMoved] = useState(false);
   const [offer, setOffer] = useState<Offer | null>(null);
+  // Ozzie's AI offer comes from ozzie.church. A phone has no AI yet, so it never asks for the offer; native refuses
+  // there too (ai_setup.rs managed_offer). Review of the website draft, 2026-12-19, finding 8.
   useEffect(() => {
+    if (onPhone()) return;
     let live = true;
     void bridge.offer().then(o => { if (live) setOffer(o); });
     return () => { live = false; };

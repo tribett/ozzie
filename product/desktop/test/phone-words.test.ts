@@ -13,7 +13,7 @@ import { LINK_PROBLEMS, onThisCalendarDevice } from "../src/calendars.js";
 import { onThisListDevice } from "../src/church-link-form.js";
 import { FIRST_RUN, readsShown } from "../src/first-run-screens.js";
 import { SHARE_HELP, SHARE_MARK_HELP } from "../src/sunday-page.js";
-import { onlyWhile, ONLY_WHILE, ONLY_WHILE_PHONE, purposeText, reportText } from "../src/responsibility-words.js";
+import { noticedTitle, onlyWhile, ONLY_WHILE, ONLY_WHILE_PHONE, purposeText, reportText } from "../src/responsibility-words.js";
 import { allPromises, introPromises, promise } from "../src/promises.js";
 import { CARDS_POINTER, CARDS_POINTER_PHONE } from "../src/ask-panel.js";
 import { CHOOSE, CHOOSE_PHONE } from "../src/system-setup.js";
@@ -27,7 +27,7 @@ import { HELP } from "../src/harness-words.js";
 import { helpFor, HELP_TRY_PHONE } from "../src/ask-panel.js";
 import { introSteps, INTRO } from "../src/first-run-screens.js";
 import { systemWords } from "../src/church-system.js";
-import { CHECK_SETUP_BODY_PHONE, CONNECTION_HOW, CONNECTION_HOW_PHONE, SETTINGS_LEDE_PHONE, SETTINGS_SECTIONS, settingsSections } from "../src/connection-page.js";
+import { CHECK_SETUP_BODY_PHONE, CONNECTION_HOW, CONNECTION_HOW_PHONE, SETTINGS_LEDE_PHONE, settingsSections } from "../src/connection-page.js";
 import { SETTINGS_BANNER_ON, SETTINGS_BANNER_ON_PHONE, SIDEBAR_ON, SIDEBAR_ON_PHONE } from "../src/planning-center-changes.js";
 import { SERVICE_PROBLEM } from "../src/your-service.js";
 import { REMOVE_GENESIS_KEY_PHONE } from "../src/phone-words.js";
@@ -38,6 +38,8 @@ import { TODAY_HOW, todayHow } from "../src/calendar-today.js";
 import { connectFailure, FAILURE_TEXT as FIRST_RUN_FAILURE, FAILURE_TEXT_PHONE as FIRST_RUN_FAILURE_PHONE } from "../src/first-run-state.js";
 import { connectionProblem } from "../src/connection.js";
 import { adminMessage, choicesProblem, sundayProblem } from "../src/sunday-source.js";
+import { productsAdminMessage } from "../src/read-more.js";
+import { stopQuestion } from "../src/watch-another.js";
 import { aiText, localSteps } from "../src/harness-words.js";
 import { BRIEFING_PHONE } from "../src/briefing.js";
 
@@ -45,6 +47,8 @@ const PIXEL = { userAgent: "Mozilla/5.0 (Linux; Android 16; Pixel 10) AppleWebKi
 const MAC = { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)", maxTouchPoints: 0 };
 const IPHONE = { userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148", maxTouchPoints: 5 };
 const asPhone = () => markPhone({ classList: { add: () => {} } }, PIXEL);
+/** An Android tablet's page: the same web view, on a screen at least 600 dp wide whichever way it is held. */
+const asTablet = (size = { width: 1280, height: 800 }) => markPhone({ classList: { add: () => {} } }, PIXEL, size);
 const asIphone = () => markPhone({ classList: { add: () => {} } }, IPHONE);
 afterEach(() => { markPhone({ classList: { add: () => {} } }, MAC); });
 
@@ -72,6 +76,43 @@ describe("the shared helper (phone-words.ts)", () => {
     expect(phoneKind()).toBe("iPhone");
     markPhone({ classList: { add: () => {} } }, { userAgent: MAC.userAgent, maxTouchPoints: 5 });
     expect(phoneKind()).toBe("iPad");
+  });
+
+  it("an iPad whose web view calls itself an iPhone is an iPad once Ozzie says so; nothing else becomes one (review round 52)", () => {
+    const root = { classList: { add: () => {} } };
+    markPhone(root, IPHONE, { width: 390, height: 844 }, true);
+    expect([phoneKind(), thisDevice()]).toEqual(["iPad", "this iPad"]);
+    markPhone(root, IPHONE, { width: 390, height: 844 }, false);
+    expect([phoneKind(), thisDevice()]).toEqual(["iPhone", "this iPhone"]);
+    markPhone(root, MAC, { width: 1512, height: 982 }, true);
+    expect([phoneKind(), thisDevice()]).toEqual([false, "this Mac"]);
+    markPhone(root, PIXEL, { width: 412, height: 915 }, true);
+    expect([phoneKind(), thisDevice()]).toEqual([true, "this phone"]);
+    markPhone(root, PIXEL, { width: 1280, height: 800 }, true);
+    expect([phoneKind(), thisDevice()]).toEqual(["tablet", "this tablet"]);
+  });
+
+  it("an Android device at least 600 dp wide, whichever way it is held, is a tablet; nothing else is (owner decision 2026-12-23)", () => {
+    for (const [size, kind] of [[{ width: 1280, height: 800 }, "tablet"], [{ width: 600, height: 960 }, "tablet"], [{ width: 960, height: 599 }, true], [{ width: 412, height: 915 }, true]] as const) {
+      asTablet(size);
+      expect([size.width, phoneKind()]).toEqual([size.width, kind]);
+    }
+    // A folding phone opened while Ozzie runs keeps the word it started with, so one run never says both (review round 49).
+    const fold = { width: 412, height: 915 };
+    asTablet(fold);
+    Object.assign(fold, { width: 850, height: 915 });
+    expect([phoneKind(), thisDevice()]).toEqual([true, "this phone"]);
+    asTablet(fold);
+    expect([phoneKind(), thisDevice()]).toEqual(["tablet", "this tablet"]);
+    // Drawn again as a phone, or with no screen said: not a tablet.
+    asPhone();
+    expect(phoneKind()).toBe(true);
+    markPhone({ classList: { add: () => {} } }, IPHONE, { width: 1024, height: 1366 });
+    expect(phoneKind()).toBe("iPhone");
+    markPhone({ classList: { add: () => {} } }, { userAgent: MAC.userAgent, maxTouchPoints: 5 }, { width: 1024, height: 1366 });
+    expect(phoneKind()).toBe("iPad");
+    markPhone({ classList: { add: () => {} } }, MAC, { width: 1512, height: 982 });
+    expect([phoneKind(), thisDevice()]).toEqual([false, "this Mac"]);
   });
 });
 
@@ -152,6 +193,34 @@ describe("an iPhone's \"stays on this phone\" says Ozzie asks it to leave its da
       "Try again in a moment. If it keeps happening, restart your iPad, then try again.",
       "This iPad didn't let Ozzie remove the key just now. Try again in a moment. If it keeps happening, restart your iPad, then try again.",
       "The names Ozzie reads from Planning Center stay on this iPad (Ozzie asks your iPad to leave them out of backups), and Ozzie never sends them to an AI."]);
+    // The messages a person copies for their administrator name the device in their hand (review round 47).
+    const messages = () => [adminMessage(), productsAdminMessage(["Groups"])].map(m => /an app on my (\w+) that reads/u.exec(m)?.[1]);
+    expect(messages()).toEqual(["iPad", "iPad"]);
+    // A job's time missed while the device slept, before the job ended or not (review round 48).
+    const asleep = (before_end?: true) => noticedTitle({ id: "1", kind: "missed", at: "2026-11-23T15:00:00Z", responsibility: "r1", template: "morning-briefing",
+      scheduled_for: "2026-11-23T13:00:00Z", ran_at: "2026-11-23T15:00:00Z", missed_reason: "asleep", ...(before_end ? { before_end } : {}) } as never, "2026-11-23T15:00:00Z");
+    expect([asleep(), asleep(true)]).toEqual([expect.stringMatching(/^Your iPad was asleep at /u), expect.stringMatching(/^Your iPad was asleep at .+ ended before Ozzie could check again\.$/u)]);
+    // A service's own name is never reworded (review round 49).
+    expect(stopQuestion("Watch the phone lines")).toBe("Stop watching Watch the phone lines? Ozzie forgets its saved checks and your decisions for it on this iPad. Planning Center doesn't change.");
+    asIphone();
+    expect(messages()).toEqual(["iPhone", "iPhone"]);
+    asPhone();
+    expect(messages()).toEqual(["phone", "phone"]);
+    expect(asleep()).toMatch(/^Your phone was asleep at /u);
+    // An Android tablet: "this tablet", with nothing about backups (owner decision 2026-12-23).
+    asTablet();
+    expect(messages()).toEqual(["tablet", "tablet"]);
+    expect(asleep()).toMatch(/^Your tablet was asleep at /u);
+    expect(helpers()).toEqual(["this tablet", "This tablet", "It stays on this tablet.", "Restart your tablet.", "On this tablet. The tablet closes it.", "Kept on this tablet.",
+      "in this tablet's own secure storage, locked to this tablet and never copied to another device",
+      "Try again in a moment. If it keeps happening, restart your tablet, then try again.",
+      "This tablet didn't let Ozzie remove the key just now. Try again in a moment. If it keeps happening, restart your tablet, then try again.",
+      "The names Ozzie reads from Planning Center stay on this tablet, and Ozzie never sends them to an AI."]);
+    expect(onThisCalendarDevice(LINK_PROBLEMS.locked, phoneKind())).toBe(
+      "This tablet's secure storage couldn't be opened just now. Try again in a moment. If it keeps happening, restart your tablet, then try again.");
+    expect(onThisListDevice(SOURCE_PROBLEMS["keychain-locked"], phoneKind())).toBe(
+      "This tablet's secure storage couldn't be opened just now. Try again in a moment. If it keeps happening, restart your tablet, then try again.");
+    asPhone();
     // "a phone" in general, and words that only contain "phone", are left alone.
     expect(onThisPhone("Ozzie for phones works on a phone; phone notices.")).toBe("Ozzie for phones works on a phone; phone notices.");
   });
@@ -363,9 +432,11 @@ describe("the review of the phone pass (2026-12-03): each phone sentence pinned 
   });
 
   it("Settings' sections, for its index and Find alike: a phone's leave out what it never shows", () => {
-    expect(settingsSections(false)).toBe(SETTINGS_SECTIONS);
+    // The Mac's leave out only the phone stores' privacy policy row (public release, owner decision 2026-12-19).
+    expect(settingsSections(false).map(s => s.id)).toEqual(["pco-title", "systems-title", "your-name-title", "ai-title", "runs-title", "calendars-title", "lists-title", "other-ai-title", "updates-title", "saved-title", "check-setup"]);
     const phone = settingsSections(true);
-    expect(phone.map(s => s.id)).toEqual(["pco-title", "your-name-title", "ai-title", "runs-title", "calendars-title", "lists-title", "saved-title", "check-setup"]);
+    expect(phone.map(s => s.id)).toEqual(["pco-title", "your-name-title", "ai-title", "runs-title", "calendars-title", "lists-title", "saved-title", "check-setup", "privacy-title"]);
+    expect(phone.at(-1)!.label).toBe("Privacy policy");
     // The Mac's name, notices and all, now that every phone has its own (review round 1, P6).
     expect(phone.find(s => s.id === "runs-title")!.label).toBe("What Ozzie runs and notices");
   });
@@ -408,6 +479,7 @@ describe("the review of the phone pass (2026-12-03): each phone sentence pinned 
     expect(connectionProblem({ "switch-unchecked": "locked" })).toBe("The Mac’s credential storage is locked, so Ozzie couldn't check that sign-in. Nothing changed. Unlock it, then try again.");
     expect(sundayProblem({ "sign-in-not-renewed": "denied" })).toContain("this Mac didn't let Ozzie use it, so nothing was read. Allow access when macOS asks, then check again.");
     expect(adminMessage()).toContain("an app on my Mac that reads");
+    expect(productsAdminMessage(["Groups"])).toContain("an app on my Mac that reads");
     asPhone();
     expect(connectFailure("browser-unavailable")!.text).toBe(FIRST_RUN_FAILURE_PHONE.browser);
     expect(connectFailure("transport")!.text).toBe("Planning Center said yes, but the internet connection dropped before Ozzie could finish. Nothing was saved. Check that this phone is online, then try again.");

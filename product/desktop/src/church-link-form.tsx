@@ -28,14 +28,14 @@ export const NOT_NOW = "Not now";
  * (core/test/sources/stays-on-this-mac.test.ts), so App says whether it is a phone and the words are chosen here, as
  * phone-words.ts `onDeviceStore` chooses them elsewhere.
  */
-export const onThisListDevice = (mac: string, phone: boolean | "iPhone" | "iPad"): string => !phone ? mac
+export const onThisListDevice = (mac: string, phone: boolean | "iPhone" | "iPad" | "tablet"): string => !phone ? mac
   : onThisListPhone(LISTS_ON_PHONE.get(mac) ?? mac.replace(/\bthis Mac's Keychain\b/gu, "this phone's secure storage").replace(/\bthis Mac\b/gu, "this phone").replace(/\bThis Mac\b/gu, "This phone"), phone);
 /**
- * A phone sentence on an iPhone or iPad ("iPhone" or "iPad", phone.ts `phoneKind`): "this iPhone", "your iPad", "the
- * iPad" (review of 2026-12-04, M2; owner decision 2026-12-09, item 2; phone-words.ts `onThisPhone`, spelled out here
+ * A phone sentence on an iPhone, an iPad or an Android tablet (phone.ts `phoneKind`): "this iPhone", "your iPad", "this
+ * tablet" (review of 2026-12-04, M2; owner decision 2026-12-09, item 2; phone-words.ts `onThisPhone`, spelled out here
  * because this module's imports stay closed).
  */
-export const onThisListPhone = (text: string, phone: boolean | "iPhone" | "iPad"): string =>
+export const onThisListPhone = (text: string, phone: boolean | "iPhone" | "iPad" | "tablet"): string =>
   typeof phone === "string" ? text.replace(/\b([Tt]his|[Yy]our|[Tt]he) phone\b/gu, `$1 ${phone}`) : text;
 /**
  * The lists' problems a phone says in its own words (issue 76): unlocking isn't a step while Ozzie is open
@@ -49,7 +49,7 @@ export const LISTS_ON_PHONE: ReadonlyMap<string, string> = new Map([
   [SOURCE_PROBLEMS["list-unreadable"], "Ozzie couldn't read which lists you added on this phone (they may have been saved by a newer Ozzie). Nothing was removed."],
 ]);
 
-export function LinkForm({ sources, onDone, phone = false }: { sources: ChurchSources; onDone: () => void; phone?: boolean | "iPhone" | "iPad" }) {
+export function LinkForm({ sources, onDone, phone = false }: { sources: ChurchSources; onDone: () => void; phone?: boolean | "iPhone" | "iPad" | "tablet" }) {
   const [label, setLabel] = useState("");
   const [address, setAddress] = useState("");
   const [adding, setAdding] = useState(false);

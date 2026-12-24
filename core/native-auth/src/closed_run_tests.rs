@@ -78,6 +78,8 @@ struct Reads {
     saved: usize,
     /// Run during a read: the page writing meanwhile.
     meanwhile: Option<Box<dyn FnMut()>>,
+    /// Run while the turn is waited for: the page writing before the run holds it.
+    before_turn: Option<Box<dyn FnMut()>>,
     /// The phone's last held notice shown, which the page's releases go through too.
     held: std::sync::Arc<HeldOnce>,
     /// Another check of the same phone asked this run to give way (an iPhone's longer run waking while a refresh runs).
@@ -88,7 +90,7 @@ impl Reads {
         Self {
             church: Ok(Some("1001".into())), turn: true, captures: captures.iter().map(|(p, c)| ((*p).to_owned(), c.clone())).collect(), connect: true,
             stopped: false, needed: 0, latest: HashMap::new(), elapsed: Rc::new(Cell::new(0)), cost_ms: 0, taken: 0, asked: Vec::new(), read: Vec::new(), saved: 0,
-            meanwhile: None, held: Default::default(), gave_way: Rc::default(),
+            meanwhile: None, before_turn: None, held: Default::default(), gave_way: Rc::default(),
         }
     }
     /// The first service's read only.
@@ -104,6 +106,9 @@ impl ClosedReads for Reads {
         self.needed
     }
     fn take_turn(&mut self) -> Option<Box<dyn Send>> {
+        if let Some(write) = self.before_turn.as_mut() {
+            write();
+        }
         self.taken += 1;
         self.turn.then(|| Box::new(()) as Box<dyn Send>)
     }
@@ -479,6 +484,179 @@ fn two_services_worse_bring_one_notice_and_each_says_what_became_of_it() {
     for (key, v) in unseen["writes"].as_object().unwrap() {
         assert_eq!(value(&folder.0, key).as_deref(), v.as_str(), "{key}");
     }
+}
+
+#[test]
+fn watch_json_lists_a_service_while_settings_or_the_others_name_it_for_that_church() {
+    let snapshot = |settings: Option<&str>, also: Option<&str>| watch_file::Snapshot {
+        copied: true,
+        entries: [(SETTINGS, settings), (ALSO_WATCHED, also)]
+            .into_iter()
+            .filter_map(|(k, v)| {
+                v.map(|v| {
+                    (
+                        k.to_owned(),
+                        watch_file::Entry {
+                            value: v.to_owned(),
+                            rev: 1,
+                        },
+                    )
+                })
+            })
+            .collect(),
+    };
+    let settings = r#"{"organization":"1001","serviceTypeId":"1500","planId":"1"}"#;
+    let also = r#"{"organization":"1001","services":[{"serviceTypeId":"1600","planId":"2"}]}"#;
+    let both = snapshot(Some(settings), Some(also));
+    assert!(lists_service(&both, "1001", "1500"));
+    assert!(lists_service(&both, "1001", "1600"));
+    assert!(!lists_service(&both, "1001", "1700"));
+    // Another church's list names nothing for this one.
+    assert!(!lists_service(&both, "2002", "1600"));
+    // Settings half-typed (no plan yet): its service isn't watched.
+    let half = snapshot(
+        Some(r#"{"organization":"1001","serviceTypeId":"1500","planId":""}"#),
+        None,
+    );
+    assert!(!lists_service(&half, "1001", "1500"));
+    // Nor with a plan id that isn't digits; one a run would still read (a leading 0) counts, as the run reads it.
+    let odd = |plan: &str| {
+        let settings =
+            format!(r#"{{"organization":"1001","serviceTypeId":"1500","planId":"{plan}"}}"#);
+        lists_service(&snapshot(Some(&settings), None), "1001", "1500")
+    };
+    assert!(!odd("x1"));
+    assert!(odd("01"));
+    // Gone from the others: no longer listed.
+    let stopped = snapshot(
+        Some(settings),
+        Some(r#"{"organization":"1001","services":[]}"#),
+    );
+    assert!(!lists_service(&stopped, "1001", "1600"));
+    // Nothing kept, or a value that can't be read: nothing listed (as a run reads it).
+    assert!(!lists_service(&snapshot(None, None), "1001", "1600"));
+    assert!(!lists_service(
+        &snapshot(Some("{"), Some("not json")),
+        "1001",
+        "1600"
+    ));
+}
+
+#[test]
+fn settings_changed_before_the_run_holds_the_turn_ends_it_busy_too() {
+    let Some((input, _)) = case("two services worse: one notice") else {
+        return;
+    };
+    let folder = Folder::new("settings-moved");
+    kept(&folder.0, &input["values"]);
+    let dir = folder.0.clone();
+    let mut reads = Reads::new(&[
+        ("92902197", capture(&input, 0)),
+        ("93000001", capture(&input, 1)),
+    ]);
+    reads.before_turn = Some(Box::new(move || {
+        let entry = watch_file::read(&dir)
+            .unwrap()
+            .entries
+            .get(SETTINGS)
+            .cloned()
+            .unwrap();
+        let moved = entry.value.replace("92902197", "92902198");
+        watch_file::write(&dir, SETTINGS, Some(&moved), entry.rev).unwrap();
+    }));
+    let (end, told) = run_told(
+        &folder.0,
+        &mut NoEngine,
+        &mut reads,
+        &mut Shown::default(),
+        LATER,
+        240_000,
+    );
+    assert_eq!(end, RunEnd::Busy);
+    assert!(reads.read.is_empty() && reads.saved == 0 && told.is_empty());
+}
+
+#[test]
+fn a_service_stopped_before_the_run_holds_the_turn_is_never_read_or_kept() {
+    let Some((input, _)) = case("two services worse: one notice") else {
+        return;
+    };
+    let folder = Folder::new("stopped");
+    kept(&folder.0, &input["values"]);
+    assert!(value(&folder.0, ALSO_WATCHED).is_some_and(|v| v.contains("93000001")));
+    let dir = folder.0.clone();
+    let mut reads = Reads::new(&[
+        ("92902197", capture(&input, 0)),
+        ("93000001", capture(&input, 1)),
+    ]);
+    // After the run read watch.json, the page stops watching the second service (and deletes its saved checks while it
+    // holds the turn); the run gets the turn after that.
+    reads.before_turn = Some(Box::new(move || {
+        let rev = watch_file::read(&dir)
+            .unwrap()
+            .entries
+            .get(ALSO_WATCHED)
+            .map_or(0, |e| e.rev);
+        watch_file::write(
+            &dir,
+            ALSO_WATCHED,
+            Some(r#"{"organization":"1001","services":[]}"#),
+            rev,
+        )
+        .unwrap();
+    }));
+    let before = watch_file::read(&folder.0).unwrap();
+    let (end, told) = run_told(
+        &folder.0,
+        &mut NoEngine,
+        &mut reads,
+        &mut Shown::default(),
+        LATER,
+        240_000,
+    );
+    // Busy: nothing read, nothing kept, nothing written; the next run reads the new list.
+    assert_eq!(end, RunEnd::Busy);
+    assert!(
+        reads.read.is_empty() && reads.saved == 0,
+        "{:?}",
+        reads.read
+    );
+    assert!(told.is_empty(), "{told:?}");
+    // Only the page's own write changed watch.json.
+    let after = watch_file::read(&folder.0).unwrap();
+    let others = |s: &watch_file::Snapshot| {
+        s.entries
+            .iter()
+            .filter(|(k, _)| k.as_str() != ALSO_WATCHED)
+            .map(|(k, e)| (k.clone(), e.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(others(&after), others(&before));
+    assert_eq!(
+        value(&folder.0, ALSO_WATCHED).as_deref(),
+        Some(r#"{"organization":"1001","services":[]}"#)
+    );
+    // The same run with nothing changed meanwhile goes on to read both (the check above is what stopped it).
+    let Some(mut engine) = engine() else { return };
+    let again = Folder::new("stopped-not");
+    kept(&again.0, &input["values"]);
+    let mut unchanged = Reads::new(&[
+        ("92902197", capture(&input, 0)),
+        ("93000001", capture(&input, 1)),
+    ]);
+    unchanged.before_turn = Some(Box::new(|| {}));
+    assert!(matches!(
+        run(
+            &again.0,
+            engine.as_mut(),
+            &mut unchanged,
+            &mut Shown(Vec::new(), false),
+            LATER,
+            240_000
+        ),
+        RunEnd::Ran { .. }
+    ));
+    assert_eq!(unchanged.read.len(), 2);
 }
 
 #[test]

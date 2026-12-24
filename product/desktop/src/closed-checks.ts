@@ -11,7 +11,7 @@ import { listen as tauriListen } from "@tauri-apps/api/event";
 import { useSyncExternalStore } from "react";
 import type { ConnectionStatus } from "./connection.js";
 import { onAndroid, onPhone } from "./phone.js";
-import { appleDevice } from "./phone-words.js";
+import { appleDevice, onThisPhone } from "./phone-words.js";
 import type { Readiness } from "./proactive.js";
 
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
@@ -248,8 +248,10 @@ export const CLOSED_OFF_CHROME = "Checks while Ozzie is closed are off on this p
 export const CLOSED_OFF_ANDROID = "Checks while Ozzie is closed are off on this phone: this version of Android can't run them. Ozzie still checks whenever it's open.";
 
 /** Keeping watch's sentence for native's word when this phone can't run checks while Ozzie is closed; none otherwise. */
-export const closedOff = (closed: ClosedState): string | null =>
-  closed === "webview" ? CLOSED_OFF_WEBVIEW : closed === "chrome" ? CLOSED_OFF_CHROME : closed === "android" ? CLOSED_OFF_ANDROID : null;
+export const closedOff = (closed: ClosedState): string | null => {
+  const said = closed === "webview" ? CLOSED_OFF_WEBVIEW : closed === "chrome" ? CLOSED_OFF_CHROME : closed === "android" ? CLOSED_OFF_ANDROID : null;
+  return said && onThisPhone(said);
+};
 
 /**
  * What Keeping watch says on Android when checks while Ozzie is closed are on and the phone blocks Ozzie's background
@@ -335,7 +337,7 @@ export const closedDecides = (device: "iPhone" | "iPad"): string =>
  */
 export const closedHowOften = (): string => {
   const apple = appleDevice();
-  if (!apple) return CLOSED_HOW_OFTEN;
+  if (!apple) return onThisPhone(CLOSED_HOW_OFTEN);
   return `${CLOSED_WHEN} ${closedDecides(apple)} ${CLOSED_IPHONE_SWIPE}`;
 };
 /**
@@ -349,19 +351,19 @@ export const closedSetupLine = (service: string): string =>
 /** Next check's ending with checks while closed on (2.8: "Fri, Nov 20, 2:00 PM, or later: your phone decides."). Proposed. */
 export const CLOSED_NEXT = ", or later: your phone decides";
 /** The same on this device: an iPhone's says "your iPhone" and an iPad's "your iPad", as their How often does (review round
- *  2, W2); Android's "your phone". */
+ *  2, W2); Android's "your phone", or "your tablet" on a tablet. */
 export const closedNext = (): string => {
   const apple = appleDevice();
-  return apple ? `, or later: your ${apple} decides` : CLOSED_NEXT;
+  return apple ? `, or later: your ${apple} decides` : onThisPhone(CLOSED_NEXT);
 };
 /**
  * A failed check made while Ozzie was closed, as Keeping watch's couldn't-finish line and What changed say it (owner
  * decision 2026-12-09, item 8): only the first sentence of the page's failure words (sunday-problem.ts, which a check
  * while Ozzie is closed words as the page does), so nothing about a button; the page then says when Ozzie tries again.
  * Chosen when drawn, from the check's own record (its trigger "closed"), so what was kept is never changed. A check made
- * with Ozzie open keeps all its words.
+ * with Ozzie open keeps all its words. On an Android tablet the check, which can't tell its size, wrote "this phone".
  */
-export const closedRunProblem = (problem: string): string => /^.*?[.!?](?=\s|$)/su.exec(problem)?.[0] ?? problem;
+export const closedRunProblem = (problem: string): string => onThisPhone(/^.*?[.!?](?=\s|$)/su.exec(problem)?.[0] ?? problem);
 /** The check's card on Keeping watch, with checks while closed on (2.8, the How often words' first part). Proposed. */
 export const CLOSED_EYE_ABOUT = "Runs when you open Ozzie, while it is on your screen, and now and then while it is closed.";
 
@@ -372,7 +374,7 @@ export const NOTICES_OFF = "Notices from Ozzie are turned off in this phone's se
 /** The same on this device: an iPhone's says "this iPhone's settings" (owner decision 2026-12-09, item 2), an iPad's "this iPad's". */
 export const noticesOff = (): string => {
   const apple = appleDevice();
-  return apple ? `Notices from Ozzie are turned off in this ${apple}'s settings.` : NOTICES_OFF;
+  return apple ? `Notices from Ozzie are turned off in this ${apple}'s settings.` : onThisPhone(NOTICES_OFF);
 };
 /** Its button: the Mac's own words for its fix (check-setup.tsx "open-notices"). */
 export const OPEN_NOTICE_SETTINGS = "Open Notifications settings";

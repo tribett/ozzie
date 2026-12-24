@@ -5,6 +5,21 @@ use ozzie_native_auth::watch_file::{self, Snapshot, WatchError, Written};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+/// Whether watch.json still lists `service_type_id` as watched for `organization` (closed_run.rs `lists_service`).
+#[cfg(mobile)]
+pub fn lists_service(
+    app: &tauri::AppHandle,
+    organization: &str,
+    service_type_id: &str,
+) -> Result<bool, WatchError> {
+    let snapshot = watch_file::read(&folder(app)?)?;
+    Ok(ozzie_native_auth::closed_run::lists_service(
+        &snapshot,
+        organization,
+        service_type_id,
+    ))
+}
+
 #[tauri::command]
 pub async fn watch_read(app: tauri::AppHandle) -> Result<Snapshot, WatchError> {
     let dir = folder(&app)?;

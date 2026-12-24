@@ -1,5 +1,5 @@
 import { shouldRefreshStale } from "./stale-refresh.js";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type SetStateAction } from "react";
 import {
   churchShort, connection, followInUse, foundOrganization, fresher, granted as scopesGranted, needsSignIn, operationsAsked, operationsGranted, parseInUse, parseSwitchQuestion, pendingSettings, seenInUse, yourName,
   type ConnectionStatus,
@@ -15,12 +15,12 @@ import { buildSundayBrief, roleWithService, sundayShownCount, teamLeaders, type 
 import { captureToCoverage, LIVE_CHECK_VALID_MS, type PositionLabel, type SundayCapture, type SundayRules } from "../../../core/src/sunday-capture.js";
 import type { SystemCapture } from "../../../core/src/church-systems/types.js";
 import { exampleCapture, exampleLaterCapture, exampleSystem } from "../../../core/src/example.js";
-import { exampleFirstCheck, exampleNow, leaveExampleVisit, openExample } from "./example-now.js";
+import { exampleFirstCheck, exampleNow, exampleStore, leaveExampleVisit, openExample } from "./example-now.js";
 import { captureRooms, sundayOperations } from "../../../core/src/operations-capture.js";
 import { applyDecisions, decisionsStorageKey, loadDecisions, type SundayDecision } from "../../../core/src/sunday-decisions.js";
 import { pruneOldDecisions } from "./decisions-kept.js";
 import { CHECKING_LINE, PageControls, SERVICE_UNNAMED, STUCK_LINE, SundayPage, useDecisionsMap, useSundayDecisions, type WhoCouldHelp } from "./sunday-page.js";
-import { addServices, alsoWatched, MAX_WATCHED, movedOn, readDay, removeService, type AlsoWatched, type ServiceChoice } from "./watched-services.js";
+import { addServices, alsoWatched, MAX_PLANS, MAX_WATCHED, movedOn, newestPlans, putBackWatched, readDay, readWatched, removeService, removeWatched, stopsOwed, type AlsoWatched, type ServiceChoice } from "./watched-services.js";
 import { alsoOperations, askServices, findingServices, firstRoomsWith, fromPartKey, harnessOperations, holdsDayRooms, partKey, mergeDecisions, mergedNames, mergeParts, MANY_SERVICES, otherOperations, teamServices,
   withOthers, type OtherPart } from "./services-merge.js";
 import { acrossText, inDateOrder, ServicesPage } from "./services-page.js";
@@ -29,12 +29,12 @@ import { WatchedServices } from "./watch-another.js";
 import { RulesPage } from "./rules-page.js";
 import { ActivityPage } from "./activity-page.js";
 import { ConnectionPage, settingsSections } from "./connection-page.js";
-import { TodayPage } from "./today-page.js";
+import { briefReadWhole, sundayItemIds, sundayValues, TodayPage, unreadLines } from "./today-page.js";
 import { sundayCount, sundayCountText } from "./today-groups.js";
 import { Icon } from "./icons.js";
 import { model } from "./model.js";
 import { devChurchRules, devKidsRules, responsibilityAutopilot, runAutopilot } from "./autopilot.js";
-import { loadRules, loadSettings, refusedRead, saveRules, saveSettings, sundayProblem, sundaySource, type RecordingSummary, type Settings } from "./sunday-source.js";
+import { loadRules, loadSettings, loadSettingsStrict, refusedRead, saveRules, saveSettings, sundayProblem, sundaySource, type RecordingSummary, type Settings } from "./sunday-source.js";
 import {
   browserStore, desktopProactive, proactiveReadiness, reloadWhenStored, SystemReadFailure, verifySavedOnLaunch, type ProactiveHooks, type ProactivePrefs, type Readiness, type SystemWatch,
 } from "./proactive.js";
@@ -60,7 +60,8 @@ import { cardsApply, markKidsTeams, parseCardAnswers, PhoneStartCards, PhoneShar
 import { NotMyChurchSheet } from "./first-run-screens.js";
 import { aiStillOpen, firstRunScreen, isConnected, setupMemory, type FirstRunScreen } from "./first-run-state.js";
 import { decideService, type KnownPlan, type PhoneKept, type ResultView } from "./your-service.js";
-import { decisionLines, type RegularCheck } from "./today-groups.js";
+import { SERVICE_LIST, servicesIn } from "./ledger-triggers.js";
+import { decisionLines, newestCheck, serviceChecks, todayMemory, type RegularCheck, type SundayToShow } from "./today-groups.js";
 import { DayProvider, dayWords, UNKNOWN_WORDS, type DayWords } from "./day-words.js";
 import { BUILD_FORM, promise } from "./promises.js";
 import { AiChoice, AiFlow, type AiStep } from "./ai-choice.js";
@@ -75,7 +76,7 @@ import { PhoneMoment, phoneMomentNow } from "./phone-moment.js";
 import { onAndroid, onPhone, phoneKind } from "./phone.js";
 import { onScreenFirst, thisPageOnScreen } from "./on-screen-first.js";
 import { backStep, closeTop, openCount, remember, useBackButton, useBackCloses, useOpenCount, wentBackTo } from "./back-button.js";
-import { appleDevice, onDevice, PHONE_STORE_AGAIN, staysOnPhone, ThisDevice, thisDevice } from "./phone-words.js";
+import { onDevice, onThisDevice, PHONE_STORE_AGAIN, staysOnPhone, ThisDevice, thisDevice } from "./phone-words.js";
 import { CheckMySetup } from "./check-setup.js";
 import { hasPassed, moveOn, WAIT_AGAIN_MS, waitingText, type WatchedPlan } from "./move-on.js";
 import { useBiggerTextKey } from "./text-size.js";
@@ -98,7 +99,7 @@ import { allowanceSpent, createRunner, handChanges, nativeResponsibilities, resp
 import { createJobsGate, forSystem, isSystemCheck, systemJobCheck, systemJobHarness } from "./system-jobs.js";
 import { JobsAtStakeContext } from "./jobs-at-stake.js";
 import { ResponsibilityList, useRunnerView, type PlanActions, type PlanContext } from "./responsibility-views.js";
-import { feedbackOf } from "../../../core/src/finding-feedback.js";
+import { applyFeedback, briefTarget, feedbackOf } from "../../../core/src/finding-feedback.js";
 import type { FeedbackSource } from "./finding-feedback.js";
 import { roleNumbersOf, useSharing, type ShareContext } from "./share-check.js";
 import { useOpenedPage, useShortcuts } from "./siri-shortcuts.js";
@@ -129,7 +130,9 @@ import { ACTIVITY_LEDE_ON, quitUndo, SETTINGS_BANNER_ON, SETTINGS_BANNER_ON_PHON
 import { FindBox, FindRow, useFindOpener, useFoundFocus, usePageLanding, type AskRow } from "./find-box.js";
 import { listsForFind, rulesHeadings, type FindInput, type FindTarget } from "./find-items.js";
 import { buildVariant, TEST_COPY_BANNER, TEST_COPY_NOTE } from "./build-variant.js";
-import { deviceStorage } from "./device-storage.js";
+import { deviceStorage, inLine, refreshDeviceStorage, resendOutOfLine, whenWritten } from "./device-storage.js";
+import { SETTINGS } from "./stored-values.js";
+import { keptChecks, PC_KEYS, readHistory, WAITING_KEY, waitingOf } from "./check-compare.js";
 import { keepFieldInSight } from "./card-in-sight.js";
 import { MORE, MORE_PAGES, moreRowId, MoreList, PhoneTabs, PhoneTop, tabOf, type PhoneTab } from "./phone-shell.js";
 import { FindingSheet, recipientsFor } from "./phone-sheet.js";
@@ -155,6 +158,18 @@ export const backToName = (page: Page, day: DayWords): string => page === "more"
 export const SETTING_UP = "Setting up";
 /** The last "Moved on to …" sentence and when, shown on Today for a day. */
 const MOVED_ON = "ozzie.moved-on.v1";
+/** That sentence, when, and the Planning Center service type it names ("" on another system; none from an earlier version). */
+interface MovedLine { line: string; at: number; service?: string }
+/** The sentence as `text` keeps it, whatever its age (unreadable text: none). */
+function movedLineOf(text: string | null | undefined): MovedLine | null {
+  try {
+    const v = JSON.parse(text ?? "null") as { line?: unknown; at?: unknown; service?: unknown } | null;
+    return v && typeof v.line === "string" && v.line.length <= 200 && typeof v.at === "number"
+      ? { line: v.line, at: v.at, ...(typeof v.service === "string" ? { service: v.service } : {}) } : null;
+  } catch { return null; }
+}
+/** Whether what is kept may name that service: its own line, one that doesn't say whose it is, or text that can't be read. */
+const movedLineNames = (text: string | null, service: string): boolean => text !== null && (movedLineOf(text)?.service ?? service) === service;
 /**
  * The watched plan's date and service times (no names), kept so the pages name its real day from launch, before this
  * session's first check has read it. Only for the plan Settings watch.
@@ -193,6 +208,9 @@ const pickedService: PhoneKept["picked"] = {
 };
 /** What a phone keeps of the service it watches, for its first answer and its service step (your-service.tsx `PhoneKept`). */
 const phoneKept: PhoneKept = { planOf: id => watchedDay.get(id), picked: pickedService };
+/** The keys a Stop watching depends on, as the modules that write them name them (watched-services.ts, asked.ts,
+ * phone-skips.ts). */
+const ALSO_KEY = "ozzie.also-watched.v1", ASKED_KEY = "ozzie.asked.v1", SKIPS_KEY = "ozzie.phone.skips.v1";
 const proactive = desktopProactive();
 // A church on B1 Church or Breeze is kept watch over by its own schedule, beside Planning Center's (system-watch.ts).
 const systemProactive = desktopSystemProactive();
@@ -224,6 +242,9 @@ const onSystemKey = (state: ChurchSystemState): string | null =>
   isOtherSystem(state.main) && state.connection ? `${state.connection.system}:${state.connection.church_id}` : null;
 /** This Mac's date, YYYY-MM-DD: a system's service day is the system's own calendar day, compared with it. */
 const macToday = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+/** A Stop watching's delete refused after its first batch (its saved checks gone): still owed, never undone. */
+class LaterBatch extends Error {}
+
 /** Whether Ozzie is on screen: being "seen in Ozzie" needs a person who can see it (window-visible.ts), and on an iPhone
  *  or iPad iOS's word as well as the document's (on-screen-first.ts; review round 2, R7). */
 function useWindowVisible(): boolean {
@@ -347,16 +368,43 @@ export function App() {
   const [savedRules, setRules] = useState(loadRules);
   // Rules saved before they were kept per church belong to the church in Settings, where they were set (review S2, M3).
   const [rulesByChurch, setRulesByChurch] = useState(() => adoptRules(loadRulesByChurch(), loadSettings().organization));
-  const [heldCapture, setCapture] = useState<SundayCapture | null>(null);
+  const [heldCapture, setHeldCapture] = useState<SundayCapture | null>(null);
+  /** Plans forgotten by a Stop watching this session ("church:plan"), and when: a check of one started before is never shown. */
+  const forgottenHere = useRef(new Map<string, number>());
+  // The check on screen, set from any path (a check coming back, a saved one loading, Check now): one of a plan forgotten
+  // after that check started (its Stop watching finished while it was read) is never shown, with its names and decisions.
+  const [stale] = useState(() => (c: SundayCapture | null) => {
+    const at = c ? forgottenHere.current.get(`${c.organization}:${c.plan_id}`) : undefined;
+    return at !== undefined && !(Date.parse(c!.started_at) >= at);
+  });
+  const [setCapture] = useState(() => (next: SetStateAction<SundayCapture | null>) => setHeldCapture(prev => {
+    const value = typeof next === "function" ? next(prev) : next;
+    return stale(value) ? (stale(prev) ? null : prev) : value;
+  }));
   // The other services Ozzie watches (watched-services.ts, owner decision 2026-11-19), kept per church, and what the latest
   // round read of each (by plan), or why it couldn't, or that no next plan exists yet. Planning Center only.
-  const [alsoStore] = useState(() => alsoWatched(browserStore));
+  // Read through a store whose reads say when they fail (browserStore's answer nothing then): the owed notes, and the
+  // list's removal and put-back (removeWatched, putBackWatched), never replace what they couldn't read. alsoStore.get
+  // still answers nothing then (what is on screen is still watched).
+  const [strictStore] = useState(() => ({ get: (key: string) => { const s = deviceStorage(); if (!s) throw new Error("no storage"); return s.getItem(key) ?? null; }, set: browserStore.set }));
+  const [alsoStore] = useState(() => alsoWatched(strictStore));
+  const [owedStore] = useState(() => stopsOwed(strictStore));
+  /**
+   * Keeps a service's owed Stop watching once watch.json holds `key` as the page does (on the Mac at once): until then it
+   * stays owed, kept when the writes on their way are answered if `still()` holds then (another try keeps it otherwise).
+   */
+  const keepInLine = (org: string, serviceTypeId: string, key: string, still: () => boolean) => {
+    if (inLine([key])) { owedStore.keep(org, serviceTypeId); return; }
+    void whenWritten().then(() => { if (still() && inLine([key])) owedStore.keep(org, serviceTypeId); });
+  };
   const [alsoKept, setAlsoList] = useState<AlsoWatched[]>(() => alsoStore.get(loadSettings().organization));
   // Never the service Settings watches first (Settings' picker can choose one that was also watched): it is read once.
   const also = useMemo(() => alsoKept.filter(s => s.serviceTypeId !== settings.serviceTypeId), [alsoKept, settings.serviceTypeId]);
   const [alsoCaptures, setAlsoCaptures] = useState<Readonly<Record<string, SundayCapture>>>({});
   const [alsoProblems, setAlsoProblems] = useState<Readonly<Record<string, string>>>({});
   const [alsoWaiting, setAlsoWaiting] = useState<Readonly<Record<string, string>>>({});
+  // Why the last Stop watching couldn't remove a service's saved checks, until another try or an added service.
+  const [stopRefused, setStopRefused] = useState<string | null>(null);
   // The same, for checks and jobs that read them between renders (the round's hook keeps the captures here first).
   const alsoNow = useRef({ also, captures: alsoCaptures as Readonly<Record<string, SundayCapture>> });
   alsoNow.current.also = also;
@@ -597,18 +645,42 @@ export function App() {
   // The list follows the church in Settings: another church's is never read, and what was read of the last one goes.
   const alsoOrg = useRef(org);
   alsoOrg.current = org;
+  // A Stop watching under way (the service type), or an owed one being finished: nothing is added or stopped until it
+  // answers, so the list it puts back on a refusal is the list it took it from.
+  const [stopping, setStopping] = useState<string | null>(null);
+  const stoppingNow = useRef<string | null>(null);
+  /** The church of the one being stopped, and whether its saved checks have gone (its delete answered). */
+  const stoppingOrg = useRef<string | null>(null);
+  const stopDeleted = useRef(false);
   const listedFor = useRef(loadSettings().organization);
   useEffect(() => {
     if (listedFor.current === org) return;
     listedFor.current = org;
     alsoNow.current.captures = {};
-    setAlsoList(alsoStore.get(org)); setAlsoCaptures({}); setAlsoProblems({}); setAlsoWaiting({});
+    // Read by this commit's other effects (what is watched, told to native) before the list's next render (never
+    // Settings' own service, as the list on screen never holds it).
+    alsoNow.current.also = alsoStore.get(org).filter(s => s.serviceTypeId !== current.current.settings.serviceTypeId);
+    setAlsoList(alsoStore.get(org)); setAlsoCaptures({}); setAlsoProblems({}); setAlsoWaiting({}); setStopRefused(null);
   }, [org, alsoStore]);
   const setAlso = useCallback((change: (list: AlsoWatched[]) => AlsoWatched[]) => setAlsoList(list => {
     const next = change(list);
     if (next !== list) alsoStore.set(alsoOrg.current, next);
     return next;
   }), [alsoStore]);
+  // One watched again whose Stop watching is still owed (Watch another service, or a refusal put it back): once the list
+  // kept on this device holds it, nothing of it is deleted, and its plans are kept for its next Stop watching (whatever
+  // list this church has later). Only what the list really holds: an add that didn't happen or didn't stick keeps none.
+  useEffect(() => {
+    if (!org) return;
+    // On a phone, only once watch.json holds that list too (a quit before then would bring back the list without it,
+    // and a kept note would never let its saved checks go): until then it stays owed, kept once that write is answered.
+    // (Never the service Settings names: it leaves the list (below), and is kept only by a read of it while Settings
+    // watches it whole; one half-typed there stays owed.)
+    for (const s of alsoStore.get(org)) if (s.serviceTypeId !== settings.serviceTypeId && alsoKept.some(k => k.serviceTypeId === s.serviceTypeId)) {
+      keepInLine(org, s.serviceTypeId, ALSO_KEY, () => alsoOrg.current === org && alsoStore.get(org).some(x => x.serviceTypeId === s.serviceTypeId)
+        && onScreen(org).some(x => x.serviceTypeId === s.serviceTypeId));
+    }
+  }, [alsoKept, org, alsoStore, owedStore, settings.serviceTypeId]);
   // The first service changed to one also watched: it is the first one now, and its saved checks and decisions stay.
   useEffect(() => {
     if (alsoKept.some(s => s.serviceTypeId === settings.serviceTypeId)) setAlso(list => list.filter(s => s.serviceTypeId !== settings.serviceTypeId));
@@ -687,9 +759,14 @@ export function App() {
     onStatus: setStatus,
     onCapture: (c, trigger) => {
       // Responsibilities due soon share this check rather than reading Planning Center again.
-      if (belongs(c)) runner.captured(c);
-      if (belongs(c) && c.kind === "live") {
+      // (Never one of a plan forgotten while it was read: setCapture.)
+      if (belongs(c) && !stale(c)) runner.captured(c);
+      if (belongs(c) && c.kind === "live" && !stale(c)) {
         mainNow.current = c;
+        // Settings' service read, and still Settings' own: watched, so any Stop watching of it still owed is kept, not
+        // finished.
+        // (On a phone, once watch.json holds those Settings: until then it stays owed, and is left alone while watched.)
+        if (keptService(c.organization) === c.service_type_id) keepInLine(c.organization, c.service_type_id, SETTINGS, () => keptService(c.organization) === c.service_type_id);
         // A successful phone check supersedes the last manual error, including a scheduled retry.
         if (onPhone()) { setProblem(""); setRefused(false); }
       }
@@ -716,7 +793,18 @@ export function App() {
     // One that ended after the leader stopped watching it: the copy native saved as it ended is deleted too, so nothing of
     // it stays, as the question said. Never the first service's plan.
     onAlsoDropped: c => {
-      if (c.plan_id !== current.current.settings.planId) void sundaySource.deletePlanRecordings(c.organization, [c.plan_id]).catch(() => undefined);
+      // Only a service whose Stop watching is still owed (native saves no copy of one once its stop is done): one let go
+      // another way (made Settings' own, even if changed back since), or watched again since, keeps its saved checks.
+      const owed = owedStore.get(c.organization).find(o => o.serviceTypeId === c.service_type_id);
+      if (!owed || owed.kept) return;
+      // Still watched another way (made Settings' own, the example open, another system in front), or being made Settings'
+      // own (its number typed there, its plan not yet): nothing of it goes.
+      const s = current.current.settings;
+      if (watchingNow(c.organization).has(c.service_type_id) || (s.organization === c.organization && s.serviceTypeId === c.service_type_id)) return;
+      // Its copy is noted with its stop and goes as any owed Stop watching does: by its service (never another service's
+      // check of that plan), while its church is on screen, with native told what is watched (owedStore, finishOwed; one
+      // under way now leaves it for the stop's own end or the next try).
+      if (owedStore.add(c.organization, { serviceTypeId: c.service_type_id, plans: [c.plan_id] })) void finishOwed();
     },
   }), []);
   // A church on B1 Church or Breeze: the connection this Mac keeps when each check starts (never render state), and the
@@ -880,7 +968,8 @@ export function App() {
         if (!job) throw new SystemReadFailure(held.main, "invalid-response", held.connection?.church_id ?? null);
         return job;
       }
-      const c = await proactive.checkNow("automatic");
+      // (One of a service whose Stop watching finished while it was read: asked once more, for what is watched now.)
+      const c = await proactive.checkNow("automatic").catch(e => e === "stopped" ? proactive.checkNow("automatic") : Promise.reject(e));
       if (!current.current.fictional) { setCapture(c); setNow(new Date().toISOString()); }
       void desktopRecorder().idle().then(() => setLedgerVersion(v => v + 1));
       return c;
@@ -893,8 +982,11 @@ export function App() {
       if (!s.procedures || !jobBelongs(c)) return null;
       // Every service watched, as the job's count says them (owner decision 2026-11-19). A church on B1 Church or Breeze:
       // its own check, as Ask reads it.
-      const data = isSystemCheck(c) ? systemJobHarness(c, s.rules, decisionsOf(c), new Date().toISOString()) : mergedHarness(c, new Date().toISOString(), s);
+      const at = new Date().toISOString();
+      const data = isSystemCheck(c) ? systemJobHarness(c, s.rules, decisionsOf(c), at) : mergedHarness(c, at, s);
       if (!data) return null;
+      // Every service it is made from (mergedHarness's own), so Stop watching one of them forgets the write-up.
+      const services = isSystemCheck(c) ? undefined : [...new Set([c.service_type_id, ...othersNow(at, c).captures.map(o => o.service_type_id)])];
       const h = createAppHarness({ workspace_id: s.workspace, data, skills: s.procedures, session: harnessSession, loop: s.loop, recorder: desktopRecorder(), step: responsibilityStep(grant.run_id) });
       const observer = desktopRecorder().task("skill", r.skill_id, trigger ? `job:${r.template}:${trigger}` : undefined);
       // A pause aborts the run's signal, which stops the AI work at once (the loop cancels its step and tools).
@@ -908,13 +1000,13 @@ export function App() {
         // A pause right after the refusal: no write-up of Ozzie's own and no record of one, as with Ask's fallback (review L1).
         const own = signal?.aborted ? null : writeupAfterTooMany(h, outcome, native, r.skill_id, desktopRecorder());
         void desktopRecorder().idle().then(() => setLedgerVersion(v => v + 1));
-        return { status: outcome.status, code: outcome.code, writeup: own, ai_steps, allowance: allowanceSpent(native), noCredit: native === "no-credit" };
+        return { status: outcome.status, code: outcome.code, writeup: own, ai_steps, allowance: allowanceSpent(native), noCredit: native === "no-credit", ...(services ? { services } : {}) };
       }
       void desktopRecorder().idle().then(() => setLedgerVersion(v => v + 1));
       const writeup = keptWriteup(h, outcome);
       const task = outcome.events[0]?.task_id;
       if (task) desktopRecorder().ended(task, composeAnswer(outcome.answer, outcome.evidence).kind);
-      return { status: "verified", code: null, writeup, ai_steps };
+      return { status: "verified", code: null, writeup, ai_steps, ...(services ? { services } : {}) };
     },
   }), [harnessSession]);
   // The native timer wakes the page (even with the window closed), reports Mac sleep, Pause everything
@@ -1182,10 +1274,10 @@ export function App() {
   /** What Today says of the day Ozzie can't tell which B1 plan is this service's (system-setup.ts `unclearAt`, `unclearLine`); null while it simply waits. */
   const [systemUnclear, setSystemUnclear] = useState<string | null>(null);
   const forgetMovedLine = () => { setMovedLine(null); try { deviceStorage()?.removeItem(MOVED_ON); } catch { /* per-device convenience only */ } };
-  const [movedLine, setMovedLine] = useState<{ line: string; at: number } | null>(() => {
+  const [movedLine, setMovedLine] = useState<MovedLine | null>(() => {
     try {
-      const v = JSON.parse(deviceStorage()?.getItem(MOVED_ON) ?? "null") as { line?: unknown; at?: unknown } | null;
-      return v && typeof v.line === "string" && v.line.length <= 200 && typeof v.at === "number" && Date.now() - v.at < 86_400_000 ? { line: v.line, at: v.at } : null;
+      const v = movedLineOf(deviceStorage()?.getItem(MOVED_ON));
+      return v && Date.now() - v.at < 86_400_000 ? v : null;
     } catch { return null; }
   });
   const moveAsked = useRef(0);
@@ -1203,7 +1295,7 @@ export function App() {
       if (r.kind === "moved") {
         watchedDay.set(r.plan.id, r.plan.sort_date, r.plan.times, zone, watched.serviceName);
         setSettings(s => s.planId === watched.planId && s.serviceTypeId === watched.serviceTypeId ? { ...s, planId: r.plan.id } : s);
-        const moved = { line: r.line, at: Date.now() };
+        const moved: MovedLine = { line: r.line, at: Date.now(), service: watched.serviceTypeId };
         try { deviceStorage()?.setItem(MOVED_ON, JSON.stringify(moved)); } catch { /* per-device convenience only */ }
         setWaitingLine(null); setMovedLine(moved); setWatchVersion(v => v + 1);
         // Read the new plan as soon as Settings hold it (the checks read Settings as App renders).
@@ -1224,10 +1316,12 @@ export function App() {
       if (Date.now() - (alsoAsked.current.get(s.serviceTypeId) ?? 0) < (alsoWaiting[s.serviceTypeId] ? WAIT_AGAIN_MS : 60_000)) continue;
       alsoAsked.current.set(s.serviceTypeId, Date.now());
       void moveOn(watched, zone, now, onboarding.nextPlan).then(r => {
+        // (Stopped while it was asked: nothing says it moved.)
+        if (!alsoNow.current.also.some(x => x.serviceTypeId === s.serviceTypeId)) return;
         if (r.kind === "moved") {
           setAlso(list => movedOn(list, s.serviceTypeId, s.planId, { id: r.plan.id, sort_date: r.plan.sort_date, times: r.plan.times }, zone));
           setAlsoWaiting(w => Object.fromEntries(Object.entries(w).filter(([k]) => k !== s.serviceTypeId)));
-          const moved = { line: r.line, at: Date.now() };
+          const moved: MovedLine = { line: r.line, at: Date.now(), service: s.serviceTypeId };
           try { deviceStorage()?.setItem(MOVED_ON, JSON.stringify(moved)); } catch { /* per-device convenience only */ }
           setMovedLine(moved);
           // Read the new plan with the others as soon as the list holds it.
@@ -1427,7 +1521,7 @@ export function App() {
   const latestState = useRef({ rules, decisions, status, configured: false });
   latestState.current = { rules, decisions, status, configured: Boolean(org && configured) };
   const refreshForHarness = useCallback(async function refresh(): Promise<HarnessData> {
-    const c = await proactive.checkNow();
+    const c = await proactive.checkNow().catch(e => e === "stopped" ? proactive.checkNow() : Promise.reject(e));
     if (!ofChurchInUse(c, current.current.settings.organization, current.current.inUseOrg)) throw "not-connected";
     const at = new Date().toISOString();
     setCapture(c); setFictional(false); setNow(at);
@@ -1441,6 +1535,15 @@ export function App() {
   // The same object until a check changes it (not every second), so a copy for other apps is written once per check.
   const harnessCapture = useMemo(() => capture && alsoShownCaptures.length ? mergedNames(capture, alsoShownCaptures.map(p => p.capture)) : capture, [capture, alsoShownCaptures]);
   const harnessBrief = merged?.brief ?? brief, harnessDecisions = offPc ? decisions : mergedDecisions;
+  // Each other service's own check and times, for Today's Sunday card (FLO-3488 F2, F3, F9): the merged brief keeps the first's.
+  // The first service's last error, for Today's Check now: not once a later check of it has finished (the Mac keeps it on
+  // Services until the next manual check).
+  const problemSince = useRef({ text: "", at: 0 });
+  if (problemSince.current.text !== problem) problemSince.current = { text: problem, at: Date.now() };
+  const mainProblem = problem && !(brief && Date.parse(brief.completed_at) > problemSince.current.at) ? problem : "";
+  const alsoChecks = useMemo(() => alsoParts.map(p => ({ plan_id: p.capture.plan_id, completed_at: p.capture.completed_at, times: p.brief.times, time_zone: p.brief.time_zone, plan: p.brief.plan, failed: !briefReadWhole(p.brief) })), [alsoParts]);
+  // Having Services open is seeing what a newer check changed there: Today's "Changed"/"New" marks go, and a check read
+  // while it is open is never marked on Today later (FLO-3488 F3).
   // Answers written on this Mac name each role's service when more than one is watched ("Greeter (Youth Night)").
   const serviceOfTeam = useMemo(() => brief && !offPc ? teamServices({ brief, name: watchedDay.get(settings.planId)?.service ?? null },
     alsoParts.map(p => ({ brief: p.brief, name: p.service.name }))) : undefined, [brief, offPc, alsoParts, settings.planId]);
@@ -1464,6 +1567,16 @@ export function App() {
     alsoParts.map(p => ({ plan_id: p.capture.plan_id, brief: p.brief, name: p.service.name })), alsoOps,
     fictional ? [] : also.filter(s => !alsoParts.some(p => p.service.serviceTypeId === s.serviceTypeId)).map(s => s.name)) : undefined,
   [brief, offPc, alsoParts, alsoOps, also, fictional, settings.planId]);
+  // What Services shows, by line, as Today counts it: the next check is compared with it.
+  // Another service watched whose check isn't on the page (not read since Ozzie opened, failed, or of a plan it moved on
+  // from): nothing on Today can be vouched for about it (Antigravity round 10).
+  const alsoUnread = !offPc && !fictional && also.some(s => !alsoShownCaptures.some(p => p.service.planId === s.planId));
+  // A saved copy is a past check: never one that shows an item left Today (Antigravity round 11).
+  const seenWhole = !harnessBrief || (briefReadWhole(harnessBrief) && !alsoChecks.some(c => c.failed) && !alsoUnread);
+  const seenNow = Boolean(harnessBrief) && seenWhole && harnessBrief!.mode !== "recording";
+  const seenValues = useMemo(() => page === "sunday" && harnessBrief ? JSON.stringify({ plan_id: harnessBrief.plan.id,
+    checked_at: newestCheck(harnessBrief.completed_at, alsoChecks.map(c => c.completed_at)), checks: serviceChecks(harnessBrief.completed_at, alsoChecks),
+    values: sundayValues(applyDecisions(harnessBrief, harnessDecisions).items, operations, alsoOpsWords), unknown: unreadLines(operations, alsoOpsWords) }) : null, [page, harnessBrief, harnessDecisions, operations, alsoOpsWords, alsoChecks]);
   // Native's own check refuses any request that still holds one of those names (name_guard.rs `service_named`): told
   // when the page starts (so a page loaded again never leaves native an older list) and whenever they change, held in
   // memory only; with one service it holds none. Kept as told only once native took it, and tried again up to three
@@ -1564,8 +1677,13 @@ export function App() {
   const act = async (work: () => Promise<SundayCapture>, isFictional = false): Promise<boolean> => {
     setBusy(true); setProblem(""); setRefused(false);
     // A real check ends any visit to the example, even one opened and never shown (review of 3faec11b).
-    try { const read = await work(); if (!isFictional) leaveExampleVisit(); setCapture(read); setFictional(isFictional); setNow(new Date().toISOString()); return true; }
-    catch (error) { setProblem(sundayProblem(error)); setRefused(refusedRead(error)); return false; }
+    // A check of a service whose Stop watching finished while it was read: asked once more (it reads what is watched now).
+    try { const read = await work().catch(e => e === "stopped" ? work() : Promise.reject(e)); if (!isFictional) leaveExampleVisit(); setCapture(read); setFictional(isFictional); setNow(new Date().toISOString()); return true; }
+    catch (error) {
+      // A check of a service whose Stop watching finished while it was read: nothing to say, nothing of it shown.
+      if (error === "stopped") return false;
+      setProblem(sundayProblem(error)); setRefused(refusedRead(error)); return false;
+    }
     finally { setBusy(false); }
   };
   // Same check as always (re-verify a saved connection, then read), through the one path that
@@ -1598,6 +1716,27 @@ export function App() {
   const deciding = setup === "auto" && (!org || sys.state.choosing === true) && !fictional;
   const showSetup = setup !== "auto" && setup !== null;
   const showingPage = !showSetup && !aiChoosing && !checking && !deciding;
+  useEffect(() => {
+    // Only while Services is on screen: a setup screen or a check over it hides what it shows.
+    // And only while the window is on screen, as every other "seen in Ozzie" is (useWindowVisible). A check with a read
+    // that failed is no change: the marks go, what was shown stays.
+    if (page === "sunday" && showingPage && visible) todayMemory(fictional ? exampleStore() : browserStore).servicesSeen(seenWhole && seenValues ? JSON.parse(seenValues) as SundayToShow : null);
+  }, [page, seenValues, fictional, showingPage, visible, seenWhole]);
+  // The Sunday card leaves Today when a check finds nothing to decide; Today, not on screen then, can't see it go. Noted here,
+  // so a card back days later says how long it has been back, not since it was first there (FLO-3488 F19). Only a check read
+  // whole says so: an out-of-date or failed one shows no decisions because it says nothing (Fable round 8).
+  // Back on it meanwhile (an Undo on Services), it never left if within the hour (Antigravity round 9). The same for the
+  // check's roster and answers items (Fable round 9).
+  // Rooms or follow-ups unread now go too, unless they were unread when it was last on Today (noteAway).
+  const sundayItemsOff = page !== "today" && harnessBrief && open && seenNow
+    ? JSON.stringify({ ...sundayItemIds(harnessBrief, applyDecisions(harnessBrief, harnessDecisions), open.decisions), unread: unreadLines(operations, alsoOpsWords) }) : null;
+  useEffect(() => {
+    if (!sundayItemsOff) return;
+    const { all, on, unread } = JSON.parse(sundayItemsOff) as { all: string[]; on: string[]; unread: string[] };
+    const memory = todayMemory(fictional ? exampleStore() : browserStore), at = new Date().toISOString();
+    memory.noteAway(all.filter(id => !on.includes(id)), at, unread);
+    memory.noteBack(on, at, unread);
+  }, [sundayItemsOff, fictional]);
   // The church's own changes never stand among the example's made-up people; they are kept, and back when it is left.
   const showChanges = !offPc && !fictional;
   const changes = useChanges({ organization: offPc ? "" : org, connected: connected && !offPc, disconnected: status?.state === "disconnected", kidsTeamIds,
@@ -1721,7 +1860,8 @@ export function App() {
       if (first && first.id !== c.service_id && still && still.church_id === c.church_id && still.system === c.system && still.service_id === c.service_id) {
         // The person's choice of an untyped series beside typed plans goes on with it, to an untyped plan only.
         sysNow.current.setState({ ...churchSystem.get(), connection: watchingPlan(still, first, still.untyped_series === true && !first.kind) });
-        const moved = { line: `Moved on to ${choiceLine(first)} because ${longDate(c.service_day)} has passed.`, at: Date.now() };
+        // (No Planning Center service's: a Stop watching there leaves it.)
+        const moved: MovedLine = { line: `Moved on to ${choiceLine(first)} because ${longDate(c.service_day)} has passed.`, at: Date.now(), service: "" };
         try { deviceStorage()?.setItem(MOVED_ON, JSON.stringify(moved)); } catch { /* per-device convenience only */ }
         setMovedLine(moved);
       }
@@ -1807,7 +1947,9 @@ export function App() {
 
   // The first read is the same check as every other (recorded, one at a time), and its result is shown as the check on screen.
   // A phone's that Ozzie started itself is recorded as Ozzie's (`source`, App's `readFirst`); a Mac's step never says one.
-  const firstRead = useCallback((source?: "automatic") => started.ready.then(() => proactive.checkNow(source)).then(c => {
+  // (One of a service whose Stop watching finished while it was read: asked once more, for what is watched now.)
+  const firstRead = useCallback((source?: "automatic") => started.ready.then(() => proactive.checkNow(source)
+    .catch(e => e === "stopped" ? proactive.checkNow(source) : Promise.reject(e))).then(c => {
     if (belongs(c)) { setCapture(c); setFictional(false); setNow(new Date().toISOString()); }
     return c;
   }), []);
@@ -1871,7 +2013,7 @@ export function App() {
     last: automatic.schedule.last_run ? { at: automatic.schedule.last_run.finished_at, ok: automatic.schedule.last_run.outcome === "ok" } : null,
     next: automatic.schedule.next_run_at,
     missed: automatic.history.filter(e => e.kind === "missed" && e.scheduled_for && Date.parse(now) - Date.parse(e.at) < 86_400_000).map(e => e.scheduled_for!),
-    phone: appleDevice() ?? phoneKind(), retrying: automatic.schedule.failures > 0,
+    phone: phoneKind(), retrying: automatic.schedule.failures > 0,
     // A phone with checks while Ozzie is closed on (closed-checks.ts): Today says so.
     closed: onPhone() && !offPc && closedView.closed === "on",
   };
@@ -2025,7 +2167,7 @@ export function App() {
     && Date.parse(b.checked_at) <= Date.parse(now) && Date.parse(now) <= Date.parse(b.checked_at) + LIVE_CHECK_VALID_MS
     && !b.stale && !b.sources.failed.length && (!b.partial || Boolean(b.standing_gaps))
     && b.findings.every(f => f.kind !== "worth-a-look" || Boolean(f.role_facts));
-  const cardsReady = cardChurchReady && !phoneRead.holds && !busy && !cardAdding && !pcAutomatic.running && !pcAutomatic.schedule.failures
+  const cardsReady = cardChurchReady && !phoneRead.holds && !busy && !cardAdding && !stopping && !pcAutomatic.running && !pcAutomatic.schedule.failures
     && !problem && Boolean(ofWatched && capture?.organization === org && capture.service_type_id === settings.serviceTypeId && currentEnough(ofWatched))
     // Secondary service failures don't count against the scheduler. Every watched service must have its own
     // current, usable check and no outstanding failure before the cards can offer its teams.
@@ -2039,8 +2181,8 @@ export function App() {
   // the saved answers, even if device storage is unavailable.
   const answerStartCard: StartCards["answer"] = (card, answer) => {
     if (!sameCardChurch() || answersNow.current[card]) return;
-    startCardAnswers.answer(card, answer);
     answersNow.current = parseCardAnswers({ ...answersNow.current, [card]: answer });
+    startCardAnswers.save(answersNow.current);
     setCardAnswers(answersNow.current);
   };
   const cachedPick = cardPick?.org === org ? cardPick : null;
@@ -2074,19 +2216,26 @@ export function App() {
   const incompleteList = (limitedList && !failedList) || (!expiredPick && cardPickFailures >= 2);
   const cardServices = cardAnswers.services || servicesCannotApply ? null : offer?.choices.length ? offer
     : incompleteList ? { choices: [], beyond: 0, zone: null, incomplete: true } : "pending";
+  // What the cards do by themselves (reading the service list, settling a card that can't apply) waits until Ozzie is
+  // on screen: a first check that finishes in the background doesn't move the cards on before the person is back (issue 104).
+  const cardsActNow = cardsReady && visible;
+  // Not gated itself: a check counts the first read's list as its attempt even while Ozzie is in the background (no read is
+  // made for that), so a second check there still reads the list once the person is back (review of issue 104, Low 2).
   const needsCardPick = cardsReady && cardServices === "pending";
   useEffect(() => {
-    if (!cardsReady || cardAnswers.services || !servicesCannotApply || !sameCardChurch() || answersNow.current.services) return;
+    if (!cardsActNow || cardAnswers.services || !servicesCannotApply || !sameCardChurch() || answersNow.current.services) return;
     // Confirmed absence (or no room under the watch limit) needs no more automatic list reads,
     // including on the next launch. This records a disposition, not any service or church details.
     answerStartCard("services", "not-applicable");
-  }, [cardsReady, cardAnswers.services, servicesCannotApply]);
+  }, [cardsActNow, cardAnswers.services, servicesCannotApply]);
   useEffect(() => {
     if (!needsCardPick || !capture || !sameCardChurch() || answersNow.current.services
       || pickingCardServices.current || (!expiredPick && attemptedCardPick.current === capture)) return;
     // A partial list from the first read is already this check's attempt. Give it until the next
     // check to recover if no additional service could be offered from it.
     const alreadyPicked = pickedForCards !== null && attemptedCardPick.current === null;
+    // A read of the list waits until Ozzie is on screen; this check stays unattempted until then.
+    if (!alreadyPicked && !visible) return;
     attemptedCardPick.current = capture;
     // Drop an expired list before refreshing so a failed request remains pending and is retried
     // only after another check; it cannot fall back to settling absence from the expired list.
@@ -2110,7 +2259,7 @@ export function App() {
     }).finally(() => {
       if (sameCardChurch()) pickingCardServices.current = false;
     });
-  }, [needsCardPick, org, capture, pickedForCards, expiredPick]);
+  }, [needsCardPick, org, capture, pickedForCards, expiredPick, visible]);
   const startCards: StartCards = {
     answers: cardAnswers, services: cardServices,
     kids: suggestedKids.map(t => ({ ...t, ...(t.name ? { label: kidsTeamName(t.name, serviceOfTeamFor(t.id, serviceOfTeam)) } : {}) })),
@@ -2120,7 +2269,7 @@ export function App() {
   };
   const cardApplies = cardsApply(startCards);
   useEffect(() => {
-    if (!cardsReady || !sameCardChurch() || !answersNow.current.services) return;
+    if (!cardsActNow || !sameCardChurch() || !answersNow.current.services) return;
     // Only settle a step when every predecessor is settled. In particular, adding a service
     // may reveal additional kids teams, and a permission question must finish before we skip it.
     if (!answersNow.current.kids) {
@@ -2131,7 +2280,7 @@ export function App() {
       && cardProgress.view().working !== "notices") {
       answerStartCard("notices", "not-applicable");
     }
-  }, [cardsReady, cardAnswers, cardApplies.kids, cardApplies.notices, cardProgress]);
+  }, [cardsActNow, cardAnswers, cardApplies.kids, cardApplies.notices, cardProgress]);
 
   // ---- More than one service (owner decision 2026-11-19) ----
   // The first service's own Planning Center name, as first run and the last check kept it.
@@ -2139,20 +2288,19 @@ export function App() {
   // Planning Center only (never B1 Church, Breeze or Genesis), a church's own services, more than one: the Services page holds each as a part, in date order.
   const servicesShown = !offPc && !fictional && also.length > 0;
   // Read the list with the others at once, as Check now does (one round, one at a time).
-  // A round already under way read the list as it was when it started: then one more round follows it.
+  // A round already under way read the list as it was when it started: one more round follows it (proactive.ts `checkNow`).
   const checkAll = (finished?: () => void, stillWatching = () => true) => {
     const show = (c: SundayCapture) => { if (belongs(c)) { setCapture(c); setNow(new Date().toISOString()); } };
     setTimeout(() => {
       if (!stillWatching()) return;
-      const after = proactive.view().running;
-      void proactive.checkNow("automatic").then(c => {
-        show(c);
-        if (after && stillWatching()) return proactive.checkNow("automatic").then(show);
-      }).catch(() => undefined).finally(finished);
+      void proactive.checkNow("automatic").then(show).catch(() => undefined).finally(finished);
     }, 1000);
   };
   // "Watch another service" (watch-another.tsx): kept for this church, then read with the others.
   const addWatched = (choices: readonly ServiceChoice[], finished?: () => void, stillWatching?: () => boolean) => {
+    // Never while a Stop watching is under way (its refusal puts the service back into the list it took it from).
+    if (stoppingNow.current) { finished?.(); return; }
+    setStopRefused(null);
     setAlso(list => addServices(list, choices, settings.serviceTypeId, brief?.time_zone ?? null));
     checkAll(finished, stillWatching);
   };
@@ -2162,44 +2310,440 @@ export function App() {
     setCardAdding(true);
     addWatched(choices, () => { if (sameCardChurch()) setCardAdding(false); }, sameCardChurch);
   };
+  // What a stopped service leaves on this device once its saved checks are gone: its decisions, its "Looks good — I'll
+  // send it" marks (asked.ts forget), on a phone its skips for that church (phone-skips.ts forget), and what is shown of
+  // it. By plan: the plans remembered and the plans whose saved checks went.
+  // Settings' service for that church, once both its numbers are whole ids (a half-typed one isn't watched yet), else null.
+  const serviceOf = (s: Settings, church: string): string | null => {
+    const id = /^[1-9]\d{0,31}$/u;
+    return s.organization === church && id.test(s.serviceTypeId) && id.test(s.planId) ? s.serviceTypeId : null;
+  };
+  const settingsService = (church: string) => serviceOf(current.current.settings, church);
+  // Settings' own as kept on this device too (a write that didn't stick is lost at the next start): only that keeps a
+  // note; on screen only, it is watched now but keeps none.
+  const keptService = (church: string) => { const s = settingsService(church); return s && serviceOf(loadSettings(), church) === s ? s : null; };
+  // The services watched now for that church: Settings' own once it has a plan, the others the list kept here holds,
+  // and those on screen (what a check reads).
+  const watchingNow = (church: string, saved: Settings = loadSettings()) => new Set([...listedNow(church), ...[settingsService(church) ?? [], serviceOf(saved, church) ?? []].flat(),
+    ...onScreen(church).map(x => x.serviceTypeId)]);
+  // Settings' (as kept on this device too) and the stored list's, part of what is watched (watchingNow). Settings' or the
+  // list on screen alone (a write this device didn't keep), or Settings as kept alone (a change away that didn't stick:
+  // the next start watches it again), counts as watched too. A note is kept only for the stored list, or by a read.
+  const listedNow = (church: string) => new Set([...[keptService(church) ?? []].flat(), ...alsoStore.get(church).map(x => x.serviceTypeId)]);
+  const onScreen = (church: string) => alsoOrg.current === church ? alsoNow.current.also : [];
+  // Native is told each time what is watched changes, and once more just before each Stop watching's delete: a delete
+  // that waited for a check leaves alone a service chosen meanwhile, by any way Settings or the list can change.
+  const watchSeq = useRef(0);
+  // The words this page sent, by church (the last 64): a later one of these held by native is this page's own, newer.
+  const sentFor = useRef(new Map<string, number[]>());
+  const tellWatching = async (church: string) => {
+    for (let again = false; ; again = true) {
+      // Microseconds since 1970 (a web view without timeOrigin: the clock's milliseconds).
+      const clock = typeof performance.timeOrigin === "number" ? performance.timeOrigin + performance.now() : Date.now();
+      const seq = watchSeq.current = Math.max(watchSeq.current + 1, Math.floor(clock * 1000));
+      // Settings as kept and the list kept here, read strictly. Either unreadable just now: the word still goes (what is
+      // known to be watched), naming too the service being stopped (a delete of it waiting for its turn is refused),
+      // and this tell fails (so is the delete after it).
+      const saved = loadSettingsStrict();
+      const listed = readWatched(strictStore, church);
+      const sure = saved !== null && listed !== null;
+      // Each read once (at most 9: Settings in memory and as kept, 3 kept here, 3 on screen, and the one being stopped of
+      // this church: unsure, until its delete has answered; or its note kept meanwhile, a read of it having come back
+      // while Settings watched it, so a delete of it waiting for its turn is refused).
+      // Its note unreadable (or gone) counts as kept until its delete has answered (as keptNow).
+      const beingStopped = stoppingOrg.current === church ? stoppingNow.current : null;
+      const note = beingStopped === null ? undefined : owedStore.get(church).find(o => o.serviceTypeId === beingStopped);
+      // Its note unreadable just now counts as unsure too: the word goes, and this tell fails (so does the delete after it).
+      const noteUnsure = beingStopped !== null && !note && !stopDeleted.current;
+      const named = beingStopped !== null && (note?.kept === true || noteUnsure || (!stopDeleted.current && !sure));
+      const ids = new Set([...[settingsService(church) ?? [], (saved && serviceOf(saved, church)) ?? []].flat(),
+        ...(listed?.list ?? []).map(s => s.serviceTypeId), ...onScreen(church).map(s => s.serviceTypeId),
+        ...(named && beingStopped ? [beingStopped] : [])]);
+      sentFor.current.set(church, [...(sentFor.current.get(church) ?? []), seq].slice(-64));
+      const held = await sundaySource.watching(church, seq, [...ids]);
+      // Taken, or a later word this page sent for that church is held: done (failing when unsure, after it went).
+      if (typeof held !== "number" || held <= seq || sentFor.current.get(church)?.includes(held)) {
+        if (!sure || noteUnsure) throw new Error("not readable");
+        return;
+      }
+      // A later word from before this page (the clock stepped back since): sent again past it, once, and only while that
+      // church is on screen (what another church's Settings watch isn't known here).
+      watchSeq.current = Math.max(watchSeq.current, held);
+      if (again || alsoOrg.current !== church) throw new Error("not taken");
+    }
+  };
+  // The plans what is watched now for that church reads (Settings' and the others'): never forgotten with a stopped one.
+  // Settings as kept or the list kept here unreadable just now: it fails (nothing is forgotten, the stop stays owed).
+  const plansInUse = (church: string) => {
+    const saved = loadSettingsStrict();
+    const listed = readWatched(strictStore, church);
+    if (!saved || !listed) throw new Error("not readable");
+    return new Set([...[current.current.settings, saved].flatMap(s => s.organization === church ? [s.planId] : []),
+      ...[...listed.list, ...onScreen(church)].flatMap(s => [s.planId, ...s.past])]);
+  };
+  // Fails, once all of it is done, when a plan's decisions couldn't be removed (the stop stays owed, tried again later).
+  // On a phone, nothing is forgotten until watch.json holds Settings and the list as the page does (a check while Ozzie
+  // is closed reads them there, and may read an older plan until then): it fails then too.
+  // `service`: the one stopped, whose job write-ups go too (owner decision 2026-12-23), even with no plan to forget, and
+  // whatever watch.json holds: they aren't in it, and both callers have made sure the service is no longer watched.
+  const forgetStopped = (church: string, service: string, plans: readonly string[]) => {
+    let kept = Boolean(church) && runner.forgetService?.(church, service) === false;
+    // Nor which of What happened's checks read it (ids only), with no plan to forget too.
+    if (church && !triggers.forgetService(service)) kept = true;
+    // Nor the "Moved on to …" line that names it (one from an earlier version, which doesn't say whose it is, goes too).
+    if (church) {
+      setMovedLine(m => m && (m.service ?? service) === service ? null : m);
+      try {
+        const store = deviceStorage();
+        if (!store) kept = true;
+        else if (movedLineNames(store.getItem(MOVED_ON), service)) store.removeItem(MOVED_ON);
+      } catch { kept = true; }
+    }
+    if (!plans.length) { if (kept) throw new Error("write-ups, ids or the moved line kept"); return; }
+    if (!inLine([SETTINGS, ALSO_KEY])) throw new Error("not in line");
+    if (church) {
+      const store = deviceStorage();
+      // Storage blocked just now: nothing removed, so it fails too.
+      if (!store) kept = true;
+      else for (const plan of plans) try { store.removeItem(decisionsStorageKey("live", church, plan)); } catch { kept = true; }
+      setAskedMarks(askedStore.forget(plans));
+      if (askedStore.holds(plans)) kept = true;
+      // What Today last showed of it (its roles' numbers, and when it was checked).
+      if (!todayMemory(browserStore).forgetPlans(plans)) kept = true;
+      // The example's skips stay on screen while it is open.
+      if (phoneNow) {
+        const left = skipsKept.forget(skipChurch("live", church), plans);
+        if (!current.current.fictional) setSkips(left);
+        if (skipsKept.holds(skipChurch("live", church), plans)) kept = true;
+      }
+    }
+    proactive.forgetPlans([...plans]);
+    if (runner.forgetPlans?.(plans) === false) kept = true;
+    alsoNow.current.captures = Object.fromEntries(Object.entries(alsoNow.current.captures).filter(([k]) => !plans.includes(k)));
+    setAlsoCaptures(alsoNow.current.captures);
+    // A check of one of them on screen (such as the last one saved, shown at start) goes too, with the names and decisions
+    // it holds, and one of them started before now is never shown (setCapture), whichever way it comes.
+    const now = Date.now();
+    for (const plan of plans) forgottenHere.current.set(`${church}:${plan}`, now);
+    if (mainNow.current && mainNow.current.organization === church && plans.includes(mainNow.current.plan_id)) mainNow.current = null;
+    setCapture(held => held && held.organization === church && plans.includes(held.plan_id) ? null : held);
+    setAlsoProblems(p => Object.fromEntries(Object.entries(p).filter(([k]) => !plans.includes(k))));
+    if (kept) throw new Error("decisions, write-ups or what Today showed kept");
+  };
+  // Every key a forget of those plans touches (decisions, marks, skips, what Keeping watch remembers of them); those not
+  // kept in watch.json (marks, skips) are always in line.
+  // (Only which checks read the service, and the line that names it, when no plan is forgotten.)
+  const forgetKeys = (church: string, plans: readonly string[]) => !plans.length ? [SERVICE_LIST, MOVED_ON]
+    : [SERVICE_LIST, MOVED_ON, ...plans.map(p => decisionsStorageKey("live", church, p)), ASKED_KEY, SKIPS_KEY, PC_KEYS.history, PC_KEYS.memory, WAITING_KEY];
+  // Any of those plans' decisions here again (taken back from watch.json, which kept them), or unreadable just now.
+  // Nor which checks read the service (a check while Ozzie was closed writes that list too), nor the line that names it.
+  const decisionsBack = (church: string, service: string, plans: readonly string[]) => {
+    const store = deviceStorage();
+    if (!store) return true;
+    try {
+      if (church && servicesIn(store.getItem(SERVICE_LIST)).some(([, s]) => s === service)) return true;
+      if (church && movedLineNames(store.getItem(MOVED_ON), service)) return true;
+      if (!plans.length) return false;
+      if (plans.some(p => store.getItem(decisionsStorageKey("live", church, p)) !== null)) return true;
+      // Nor in What changed or what the checks remember, as kept (a write of them lost, on a Mac too: still there).
+      const history = store.getItem(PC_KEYS.history), memory = store.getItem(PC_KEYS.memory);
+      if (history !== null && readHistory({ get: () => history, set: () => {} }, PC_KEYS.history).some(e => e.plan_id && plans.includes(e.plan_id))) return true;
+      if (memory !== null && Object.entries(keptChecks({ get: () => memory, set: () => {} }, PC_KEYS.memory).sundays)
+        .some(([k, m]) => plans.includes(m?.latest.plan_id ?? k.slice(k.indexOf(":") + 1)))) return true;
+      // Nor what a check while Ozzie was closed left of them for Keep services covered (unreadable: back).
+      const raw = store.getItem(WAITING_KEY);
+      return raw !== null && waitingOf({ get: () => raw, set: () => {} }).some(w => plans.includes(w.plan_id));
+    } catch { return true; }
+  };
+  // One service's delete, naming every plan given (native takes 128 at a time): the plans whose files went. Before each
+  // later batch `inUse` is asked again: null (the church changed, or the stop isn't to go on now), or one of its plans in
+  // use now, fails it (still owed).
+  const deleteService = async (church: string, serviceTypeId: string, plans: readonly string[], inUse: () => Set<string> | null) => {
+    const went: string[] = [];
+    let i = 0;
+    try {
+      for (; i === 0 || i < plans.length; i += MAX_PLANS) {
+        const batch = plans.slice(i, i + MAX_PLANS);
+        // A plan of it in use now: not now either (the next try leaves that one out of its delete and its forget alike).
+        if (i > 0) {
+          const used = inUse();
+          if (!used || batch.some(p => used.has(p))) throw new Error("not now");
+        }
+        went.push(...await sundaySource.deleteServiceRecordings(church, serviceTypeId, batch));
+      }
+    } catch (error) {
+      // A later batch's failure is told apart: the first batch went by service, so its saved checks are gone by then and
+      // the stop isn't undone.
+      throw i > 0 ? new LaterBatch() : error;
+    } finally {
+      // What went is noted with the stop still owed, before anything else (forgotten at its next try if this one ends
+      // early: a copy saved after its plans were listed included), never a plan in use now. What is in use unreadable:
+      // every plan that went is noted (its file is gone, so no later try could find it again), and each try's forget
+      // leaves out what is in use then.
+      let used: Set<string> | null = null;
+      try { used = plansInUse(church); } catch { /* as said */ }
+      const noted = used ? went.filter(p => !used.has(p)) : went;
+      if (noted.length) owedStore.addNoted(church, { serviceTypeId, plans: noted }, true);
+    }
+    return went;
+  };
   // "Stop watching": its saved checks on this Mac and the leader's decisions for it are forgotten first, as the question
   // said; if this Mac doesn't let Ozzie remove the saved checks, it stays watched and says so.
   const removeAlso = async (serviceTypeId: string): Promise<string | null> => {
     const gone = also.find(s => s.serviceTypeId === serviceTypeId);
-    if (!gone) return null;
+    if (!gone || stoppingNow.current) return null;
+    setStopRefused(null);
+    const refused = onThisDevice("Ozzie couldn't remove that service's saved checks from this Mac just now, so it is still watched. Try again in a moment.");
     // Never the first service's own plan, whatever the list holds.
     const plans = removeService(also, serviceTypeId).plans.filter(p => p !== settings.planId);
-    // It stops being read first, at once (a round under way reads only what is watched; one already reading it hands back
-    // the copy native saves, which is deleted again: onAlsoDropped), then its saved checks go.
-    const without = (list: AlsoWatched[]) => removeService(list, serviceTypeId).list;
-    alsoNow.current.also = without(alsoNow.current.also);
-    current.current = { ...current.current, also: current.current.also.filter(p => p.serviceTypeId !== serviceTypeId) };
-    setAlso(without);
-    if (org && plans.length) {
-      try { await sundaySource.deletePlanRecordings(org, plans); }
-      catch {
-        setAlso(list => list.some(s => s.serviceTypeId === serviceTypeId) ? list : [...list, gone]);
-        return "Ozzie couldn't remove that service's saved checks from this Mac just now, so it is still watched. Try again in a moment.";
+    // All of its saved checks, however old: the plans remembered here and any older one of that service type (never
+    // the first service's own type, whose checks stay).
+    const otherType = gone.serviceTypeId !== settings.serviceTypeId;
+    // Noted first, with any plans noted at an earlier Stop watching of it: Ozzie quit while this waits, the next start
+    // finishes it. Not noted (no room, or this device keeps nothing): nothing has changed yet, and it says so.
+    // Every plan it is noted with, as read back (never read again later: a read that fails then would forget too little).
+    const notedFirst = org && otherType ? owedStore.addNoted(org, { serviceTypeId, plans }) : [];
+    if (!notedFirst) {
+      // A note that may have been written though it couldn't be read back: the service is still watched, so kept (once
+      // watch.json holds the list with it), never a stop left owed that a later change of Settings would finish.
+      // (Only when the stored list holds it now, read strictly: one shown but never stored stays owed.)
+      if (org) {
+        const stillThere = () => alsoOrg.current === org && (readWatched(strictStore, org)?.list ?? []).some(x => x.serviceTypeId === serviceTypeId)
+          && onScreen(org).some(x => x.serviceTypeId === serviceTypeId);
+        const keepIfThere = () => { try { if (stillThere()) keepInLine(org, serviceTypeId, ALSO_KEY, stillThere); } catch { /* as it was */ } };
+        keepIfThere();
+        // Once more a moment later, for a list that couldn't be read just now (nothing else of this church is touched).
+        setTimeout(keepIfThere, 2_000);
       }
-      for (const plan of plans) try { deviceStorage()?.removeItem(decisionsStorageKey("live", org, plan)); } catch { /* per-device convenience only */ }
-      // Its "Looks good — I'll send it" marks go with its decisions (asked.ts forget); the other services' stay.
-      setAskedMarks(askedStore.forget(plans));
-      // And on a phone its skips, for this church only (phone-skips.ts forget).
-      if (phoneNow) setSkips(skipsKept.forget(skipChurch("live", org), plans));
+      setStopRefused(refused); return refused;
     }
-    proactive.forgetPlans(plans);
-    alsoNow.current.captures = Object.fromEntries(Object.entries(alsoNow.current.captures).filter(([k]) => !plans.includes(k)));
-    setAlsoCaptures(alsoNow.current.captures);
-    setAlsoProblems(p => Object.fromEntries(Object.entries(p).filter(([k]) => !plans.includes(k))));
-    setAlsoWaiting(w => Object.fromEntries(Object.entries(w).filter(([k]) => k !== serviceTypeId)));
-    refreshRecordings();
-    return null;
+    stoppingNow.current = serviceTypeId; stoppingOrg.current = org; stopDeleted.current = false; setStopping(serviceTypeId);
+    try {
+      // It stops being read first, at once (a round under way reads only what is watched; one already reading it hands
+      // back the copy native saves, which is deleted again: onAlsoDropped), then its saved checks go.
+      const without = (list: AlsoWatched[]) => removeService(list, serviceTypeId).list;
+      alsoNow.current.also = without(alsoNow.current.also);
+      current.current = { ...current.current, also: current.current.also.filter(p => p.serviceTypeId !== serviceTypeId) };
+      setAlso(without);
+      let forgotten: string[] = newestPlans([...plans, ...notedFirst]);
+      let fresh = true;
+      if (org && (plans.length || otherType)) {
+        // On a phone, the list without it reaches watch.json first: a check while Ozzie is closed that gets the turn
+        // after the delete reads that list again and leaves the service alone (closed_run.rs), and native deletes
+        // nothing while watch.json still lists it. On the Mac this waits for nothing.
+        // Chosen meanwhile as Settings' own service (its picker stays open while this waits): its saved checks and
+        // decisions are that service's now, so nothing more of it is deleted.
+        // Half-typed (its plan not given yet) it isn't watched, by native either: it is stopped as asked.
+        const chosenFirst = () => settingsService(org) === gone.serviceTypeId;
+        // Its note isn't kept here (a number typed by hand passes through the old plan, and looks chosen): a read of it that comes back
+        // while Settings still watches it keeps it; Settings moving on first lets this stop finish at its next try.
+        // Or its note kept meanwhile (a read of it came back while Settings watched it): it stays kept, nothing more goes.
+        // (A note it can't read counts as kept: nothing more goes.)
+        const keptNow = () => { const n = owedStore.get(org).find(o => o.serviceTypeId === serviceTypeId); return otherType && (!n || n.kept === true); };
+        const asFirst = () => chosenFirst() || keptNow();
+        // Another church came in meanwhile: what this church's Settings read is no longer known here, so nothing more is
+        // done now; it stays owed, finished the next time this church is on screen.
+        const left = () => alsoOrg.current !== org;
+        try {
+          // A list that didn't take the change (this device kept nothing), or couldn't be read just now (nothing written over
+          // it): it would be watched again at the next start.
+          if (!removeWatched(strictStore, org, serviceTypeId)) throw new Error("not written");
+          // And every plan its saved checks are of, noted before any goes, so a delete cut short still forgets all their
+          // decisions. Not known (a file it couldn't read) or not noted: refused, as the delete would be.
+          if (otherType) {
+            // Never a plan what is watched reads (a saved check whose ids were typed to disagree could name one).
+            const listed = await sundaySource.serviceRecordingPlans(org, gone.serviceTypeId, plans);
+            if (left()) return null;
+            const inUse = plansInUse(org);
+            const found = listed.filter(p => !inUse.has(p));
+            if (asFirst()) return null;
+            // Only to its stop still owed (kept meanwhile: refused, and it stays kept).
+            const noted = owedStore.addNoted(org, { serviceTypeId, plans: found }, true);
+            if (!noted) throw new Error("not noted");
+            forgotten = newestPlans([...forgotten, ...found, ...noted]);
+          }
+          await whenWritten();
+          if (left()) return null;
+          if (asFirst()) return null;
+          // Native told what is watched now, last thing before the delete (it leaves alone one chosen while it waits).
+          await tellWatching(org);
+          if (left()) return null;
+          if (asFirst()) return null;
+          // The plans remembered here first, then the others noted (native finds those by their service type anyway,
+          // and never takes a file whose start says it is another service's).
+          // (Never Settings' own service type, whose checks stay: nothing goes. Not reached: the list never holds it.)
+          if (!otherType) return null;
+          const used = plansInUse(org);
+          const named = [...plans, ...forgotten.filter(p => !plans.includes(p))].filter(p => !used.has(p));
+          const went = await deleteService(org, gone.serviceTypeId, named, () => left() || asFirst() ? null : plansInUse(org));
+          stopDeleted.current = true;
+          // Told again at once (a word built just before the delete answered may still name it).
+          if (!left()) void tellWatching(org).catch(() => undefined);
+          // Settings' own by the time its delete ran: what it has now is kept, its decisions included.
+          if (asFirst()) { current.current.refreshRecordings(); return null; }
+          if (left()) return null;
+          forgotten = newestPlans([...forgotten, ...went]).filter(p => !used.has(p));
+        } catch (error) {
+          // Some of its files may have gone before native stopped (watched again meanwhile): shown as they are now.
+          current.current.refreshRecordings();
+          // Refused after its saved checks went (more plans named than one call takes): stopped, and owed for the rest.
+          if (error instanceof LaterBatch) return null;
+          // Another church came in while it waited: what is on screen is that church's, and stays as it is. The stop
+          // stays owed, and is finished the next time that church is on screen.
+          if (alsoOrg.current !== org) return null;
+          // Chosen as Settings' own meanwhile (native left it alone): nothing of it goes now (a read of it keeps its note).
+          if (asFirst()) return null;
+          // Named in Settings but half-typed: not put back (the list lets go of Settings' own service), and not kept: it
+          // stays owed, finished at its next try unless Settings by then watches it.
+          if (current.current.settings.organization === org && current.current.settings.serviceTypeId === serviceTypeId) return null;
+          // Watched again, its note kept with every plan found (the next Stop watching forgets them all, even those whose
+          // files went already). Not written back (no room, or this device keeps nothing): it stays stopped and owed.
+          const back = putBackWatched(strictStore, org, gone);
+          // Not read back: taken off the list kept here again, as the page shows it (best effort: one the list still
+          // holds is watched, and stays owed; a later list written from the page's lets go of it).
+          if (otherType && !back) { removeWatched(strictStore, org, serviceTypeId); return null; }
+          // Kept once watch.json holds the list with it (on a phone, once that write is answered).
+          if (back) keepInLine(org, serviceTypeId, ALSO_KEY, () => alsoStore.get(org).some(x => x.serviceTypeId === serviceTypeId)
+            && onScreen(org).some(x => x.serviceTypeId === serviceTypeId));
+          setAlso(list => list.some(s => s.serviceTypeId === serviceTypeId) ? list : [...list, gone]);
+          setStopRefused(refused);
+          return refused;
+        }
+        // On a phone, what watch.json holds now is taken first (a check while Ozzie is closed may have written what
+        // Keeping watch remembers of it meanwhile), so the forget below forgets that too; not read, or not all taken:
+        // it stays owed.
+        fresh = await refreshDeviceStorage();
+        if (asFirst()) { current.current.refreshRecordings(); return null; }
+        if (left()) return null;
+      }
+      // Forgotten before its note goes (Ozzie stopped in between: the next start forgets them again), never what is
+      // watched now (Settings may have moved on to another plan meanwhile).
+      // A failure here (or what is in use unreadable) leaves it owed: the next try forgets them again (its files as they are now).
+      let dropped: string[];
+      try {
+        const inUse = plansInUse(org);
+        dropped = forgotten.filter(p => !inUse.has(p));
+        forgetStopped(org, serviceTypeId, dropped);
+        // A write of those the file didn't take before (a forget with nothing left to change sends no write of it) goes
+        // again, as the forget left it (one the forget wrote just now is on its way already).
+        resendOutOfLine(forgetKeys(org, dropped));
+      } catch { current.current.refreshRecordings(); return null; }
+      // On a phone its note goes only once watch.json holds every key the forget touches as the page does (a quit before
+      // then would bring them back), with Settings and the list in step, and none of those decisions came back meanwhile.
+      await whenWritten();
+      if (!fresh || !inLine([SETTINGS, ALSO_KEY, ...forgetKeys(org, dropped)]) || decisionsBack(org, serviceTypeId, dropped)) { current.current.refreshRecordings(); return null; }
+      if (org) owedStore.drop(org, serviceTypeId);
+      if (alsoOrg.current === org) setAlsoWaiting(w => Object.fromEntries(Object.entries(w).filter(([k]) => k !== serviceTypeId)));
+      // The church on screen now (another may have come in while it waited).
+      current.current.refreshRecordings();
+      return null;
+    } finally {
+      stoppingNow.current = null; stoppingOrg.current = null; stopDeleted.current = false; setStopping(null);
+      // Native told again now it is over (a word sent while something couldn't be read named it as watched), while its
+      // church is on screen (another's Settings and list aren't known here: its own tell comes when it is back).
+      if (org && alsoOrg.current === org) void tellWatching(org).catch(() => undefined);
+      // An owed one that stood aside while this ran (another church came in meanwhile, or this one) goes now.
+      void finishOwed();
+    }
   };
+  // A Stop watching not finished (Ozzie quit while it waited, or another church came in): once its church is on screen,
+  // its saved checks are deleted then, unless it is watched again (its note is then kept for its next Stop watching). A
+  // refusal leaves it owed for the next time. One at a time, as a Stop watching (nothing added or stopped meanwhile);
+  // the church on screen changed meanwhile, that church's owed ones next.
+  const owedRunning = useRef(false);
+  const finishOwed = async () => {
+    if (owedRunning.current) return;
+    owedRunning.current = true;
+    try {
+      for (let church = alsoOrg.current; church && !current.current.fictional; ) {
+        // The example opened, or another church came in: the rest wait for the next time.
+        const away = () => alsoOrg.current !== church || current.current.fictional;
+        // Read afresh at each step (a check that comes back meanwhile may keep it).
+        const note = (id: string) => owedStore.get(church).find(n => n.serviceTypeId === id);
+        // Left as it is: no longer owed, or kept, or watched. On the list kept here and on screen, its note is kept for its
+        // next Stop watching; otherwise watched (Settings', or on screen or stored only), nothing of it goes now but it
+        // stays owed (a read of it that comes back keeps it).
+        const leave = (id: string) => {
+          const n = note(id);
+          if (!n || n.kept) return true;
+          // Kept only for the list kept here that the page shows too (a stop whose list write is still on its way, or
+          // couldn't be put back, isn't shown): Settings' service is kept by a read of it that comes back (a number typed
+          // by hand passes through the old plan, and looks chosen), and is left alone meanwhile.
+          // (On a phone, once watch.json holds that list: until then left alone, still owed.)
+          if (alsoStore.get(church).some(s => s.serviceTypeId === id) && onScreen(church).some(s => s.serviceTypeId === id)) { if (inLine([ALSO_KEY])) owedStore.keep(church, id); return true; }
+          return watchingNow(church).has(id);
+        };
+        for (const { serviceTypeId: id } of owedStore.get(church)) {
+          if (away() || stoppingNow.current) break;
+          if (leave(id)) continue;
+          // On a phone whose watch.json isn't in step yet, its forget would fail: not tried until it is (once what is on its
+          // way has been answered: a start or a church coming in writes Settings just before this).
+          if (!inLine([SETTINGS, ALSO_KEY])) {
+            await whenWritten();
+            if (away() || stoppingNow.current || !inLine([SETTINGS, ALSO_KEY])) break;
+          }
+          stoppingNow.current = id; stoppingOrg.current = church; stopDeleted.current = false; setStopping(id);
+          try {
+            await whenWritten();
+            if (away()) break;
+            if (leave(id)) continue;
+            // Every plan its saved checks are of, noted before any goes, as a Stop watching does.
+            const found = await sundaySource.serviceRecordingPlans(church, id, (note(id)?.plans ?? []).slice(0, MAX_PLANS));
+            // Asked again after each wait, up to the delete; native is told what is watched now, and leaves alone one
+            // chosen while its delete waits for a check.
+            if (away()) break;
+            if (leave(id)) continue;
+            const inUse = plansInUse(church);
+            // Every plan it is noted with, as read back with the note (a read that fails then: tried again later).
+            const noted = owedStore.addNoted(church, { serviceTypeId: id, plans: found.filter(p => !inUse.has(p)) }, true);
+            if (!noted) continue;
+            const plans = noted.filter(p => !inUse.has(p));
+            await tellWatching(church);
+            if (away()) break;
+            if (leave(id)) continue;
+            // What is watched now, as removeAlso asks it after its own tell.
+            const used = plansInUse(church);
+            const went = await deleteService(church, id, plans.filter(p => !used.has(p)), () => away() || leave(id) ? null : plansInUse(church));
+            stopDeleted.current = true;
+            if (!away()) void tellWatching(church).catch(() => undefined);
+            // On a phone, what watch.json holds now first, as removeAlso (not read, or not all taken: it stays owed).
+            const fresh = await refreshDeviceStorage();
+            // Another church came in meanwhile: still owed, forgotten the next time (its Settings aren't known now).
+            if (away()) break;
+            if (leave(id)) { current.current.refreshRecordings(); continue; }
+            // Forgotten before its note goes, never what is watched now or was just before the delete.
+            const keep = plansInUse(church);
+            const dropped = newestPlans([...plans, ...went]).filter(p => !keep.has(p) && !inUse.has(p) && !used.has(p));
+            forgetStopped(church, id, dropped);
+            resendOutOfLine(forgetKeys(church, dropped));
+            // On a phone, once watch.json holds every key the forget touches, as removeAlso.
+            await whenWritten();
+            if (!fresh || !inLine([SETTINGS, ALSO_KEY, ...forgetKeys(church, dropped)]) || decisionsBack(church, id, dropped)) { current.current.refreshRecordings(); continue; }
+            owedStore.drop(church, id);
+            if (alsoOrg.current === church) setAlsoWaiting(w => Object.fromEntries(Object.entries(w).filter(([k]) => k !== id)));
+            current.current.refreshRecordings();
+          } catch {
+            // Still owed: tried again later (the next time this church is on screen, or within half an hour). Some of its
+            // files may have gone before native stopped: shown as they are now.
+            current.current.refreshRecordings();
+          }
+          finally { stoppingNow.current = null; stoppingOrg.current = null; stopDeleted.current = false; setStopping(null); if (alsoOrg.current === church) void tellWatching(church).catch(() => undefined); }
+        }
+        if (alsoOrg.current === church) break;
+        church = alsoOrg.current;
+      }
+    } finally { owedRunning.current = false; }
+  };
+  // Once per church on screen (and when the example is put away), not on every render; and every half hour while Ozzie
+  // is open, so one refused (a check under way, a file busy) isn't left for weeks on a Mac that stays open.
+  useEffect(() => { void finishOwed(); }, [org, fictional]);
+  useEffect(() => { if (org) tellWatching(org).catch(() => undefined); }, [org, settings.organization, settings.serviceTypeId, settings.planId, alsoKept]);
+  useEffect(() => { const t = setInterval(() => { void finishOwed(); }, 30 * 60_000); return () => clearInterval(t); }, []);
   // Which services Ozzie watches, with Watch another service: on Settings and at the end of the Services page, once a
   // first service is watched (first run chooses that one, as before).
   // Its list of services is read once the connection is checked (issue 72).
   const pcWatch = !offPc && !fictional && org && configured ? <WatchedServices mainName={mainName} mainTypeId={settings.serviceTypeId} also={also}
-    connected={connected && status?.state === "connected"} zone={brief?.time_zone ?? null} pick={() => onboarding.pickService()} onAdd={addAlso} onRemove={removeAlso}
+    connected={connected && status?.state === "connected"} zone={brief?.time_zone ?? null} pick={() => onboarding.pickService()} onAdd={addAlso} onRemove={removeAlso} refused={stopRefused} clearRefused={() => setStopRefused(null)} stopping={stopping !== null}
     // Kept for the plan Settings watch when the list comes back (it may have moved on meanwhile), only while that is still
     // the same service and its name isn't known (review of polish 3, L3).
     onMainName={(name, typeId) => {
@@ -2306,20 +2850,30 @@ export function App() {
     if (!currentBrief) return null;
     const localKey = part ? part.key : key;
     const decided = p ? alsoDecisions[decisionsStorageKey(p.brief.mode, p.capture.organization, p.capture.plan_id)] ?? [] : decisions;
-    const item = applyDecisions(currentBrief, decided).items.find(i => i.finding.key === localKey && i.state !== "resolved");
+    const relevant = decided.filter(d => d.key === localKey);
+    const openItem = (check: SundayBrief) => applyDecisions(check, relevant).items.find(i => i.finding.key === localKey && i.state !== "resolved");
+    const item = openItem(currentBrief);
     // An expired check can't tell us why Today no longer lists the finding.
     const hidden = currentBrief.stale ? undefined : currentBrief.hidden?.find(h => h.finding.key === localKey);
     const names = p ? p.capture.names : shownNames ?? {};
     const open = item && { item, brief: currentBrief, names, people: !!p || !onSystem,
       asked: fictional ? null : p ? askedSlotFor(p.brief, askedLinesFor(p.brief, names)) : askedSlot };
-    return { open, hidden };
+    // A stop takes precedence over a correction. Check what Undo would reveal using this check's facts.
+    const soleStop = ({ entriesAfterUndo }: ReturnType<typeof useFeedback>) => {
+      if (hidden?.entry.type !== "stop") return null;
+      const remaining = entriesAfterUndo(hidden.entry);
+      if (!remaining) return null;
+      const { shown } = applyFeedback([hidden.finding], f => briefTarget(f, currentBrief.plan.id, currentBrief.plan.dates), remaining);
+      return shown.length && openItem({ ...currentBrief, findings: shown }) ? hidden.entry : null;
+    };
+    return { open, soleStop };
   };
   // A saved check and a live one belong to the same church. Losing access closes the current
   // sheet, but the person can still open a fresh sheet on the saved check while signed out.
   const accessLost = !fictional && !offPc && (status?.state === "disconnected" || needsSignIn(status));
   type SheetRow = NonNullable<ReturnType<typeof sheetFor>>;
   type Draft = { sheet: NonNullable<SheetRow["open"]>; facts: string };
-  type Selection = { key: string; church: string | null; offline: boolean; draft?: Draft | null; undone?: boolean };
+  type Selection = { key: string; church: string | null; offline: boolean; draft?: Draft | null };
   const [selection, setSelection] = useState<Selection | null>(null);
   const sheetKey = selection?.key ?? null;
   const active = phone && page === "today" && !showSetup && selection?.church === mainSkipChurch && (!accessLost || selection.offline);
@@ -2333,15 +2887,22 @@ export function App() {
     skipPrint(openSheet.item.finding, openSheet.brief.plan.id),
     recipientsFor(openSheet.item, openSheet.names).map(r => JSON.stringify([r.key, r.name])).sort(),
   ]);
-  const sheetGone = !draft ? false
-    : openSheet ? (draft.facts === sheetFacts ? false : "changed")
-    : row?.hidden?.entry.type === "stop" ? row.hidden.entry : "gone";
-  const sheet = sheetGone ? draft?.sheet : openSheet;
-  if (selection && !sheet) setSelection(null);
+  const keepDraft = draft && (!openSheet || draft.facts !== sheetFacts);
+  const sheet = keepDraft ? draft.sheet : openSheet;
+  // Each close of a finding's sheet that Today's row-or-heading lookup should see (closeSheet below).
+  const [skipBack, setSkipBack] = useState<{ key: string; n: number } | null>(null);
+  // A sheet that closes by itself on Today (its finding settled with nothing being written) is counted for Today's lookup
+  // too: its row is gone with it. Not one closed by another church's check, lost access or another page, which aren't
+  // about its row. Today does nothing while what had the keyboard is still on the page.
+  if (selection && !sheet) {
+    if (active) setSkipBack(b => ({ key: selection.key, n: (b?.n ?? 0) + 1 }));
+    setSelection(null);
+  }
   else if (selection?.offline && !accessLost) setSelection({ ...selection, offline: false });
 
   // "This isn't right" from a sheet: its "Got it…" with Undo, in the sheet while it is open, then on Today.
   const sheetFeedback = useFeedback(feedback, sheet?.names ?? shownNames ?? {}, mainSkipChurch);
+  const sheetGone = !keepDraft ? false : openSheet ? "changed" : row?.soleStop(sheetFeedback) ?? "gone";
   /** A row on a phone's Today: its finding as a sheet, else the Services page at its card, as the Mac's Today opens it. */
   const openFinding = (key: string) => { if (sheetFor(key)?.open) setSelection({ key, church: mainSkipChurch, offline: accessLost }); else { setSundayFocus(key); setPage("sunday"); } };
   /** A row's finding as a skip is kept: its church, its own service's check, and its key there (Today's part key undone). */
@@ -2359,11 +2920,11 @@ export function App() {
   };
   // Each "Skip it" counted, so Today's keyboard goes to its Skipped line once the sheet has closed.
   const [skipLanded, setSkipLanded] = useState(0);
-  // Undoing a skip or stop replaces the opener. Return focus to the restored row when the sheet closes.
-  const markUndone = () => { if (selection) setSelection({ ...selection, undone: true }); };
-  const [skipBack, setSkipBack] = useState<{ key: string; n: number } | null>(null);
+  // A close by ×, Back, the dimmed page or a save that hides it is counted for Today's row-or-heading lookup, used when
+  // the sheet can't give the keyboard back: the row it was opened from was hidden and drawn again while the sheet was
+  // open (a save, Undo, or the finding back with changed facts), so the opener is gone.
   const closeSheet = () => {
-    if (selection?.undone && sheetKey) setSkipBack(b => ({ key: sheetKey, n: (b?.n ?? 0) + 1 }));
+    if (sheetKey) setSkipBack(b => ({ key: sheetKey, n: (b?.n ?? 0) + 1 }));
     setSelection(null);
   };
   const todaySkips: PhoneSkips | null = phone ? { keys: skippedNow, undo: undoSkip, landed: skipLanded, back: skipBack } : null;
@@ -2380,7 +2941,7 @@ export function App() {
         if (made) { setSkips(skipStore.add(made)); setSkipLanded(n => n + 1); }
         setSelection(null);
       },
-      onUndo: () => { undoSkip(key); markUndone(); },
+      onUndo: () => undoSkip(key),
     };
   };
   // Today's tab counts only what isn't skipped: the things to decide, less the open ones skipped on this phone.
@@ -2633,6 +3194,9 @@ export function App() {
             : !stillConnected && !fictional && !checkingSaved && !checkStuck ? { onConnect: () => openSetup(nothingChosen ? "first" : "browser"), onExample: showExample } : null}
           checking={checkingSaved && !connected} stuck={checkStuck ? checkConnection : null}
           regular={fictional ? null : onGenesis ? genesisRegular : regular} asked={todayAsked} onSundayCard={key => { setSundayFocus(key); setPage("sunday"); }}
+          // "Check now" on a Sunday card whose check is older than the regular check's interval (FLO-3488 F2).
+          onCheckNow={fictional || onGenesis ? null : onSystem ? (systemConnected ? systemCheck : null) : connected ? () => { void check(); } : null}
+          checkBusy={onSystem ? sys.busy : busy} checkProblem={fictional ? null : onSystem ? sys.problem || null : mainProblem || also.map(s => alsoProblems[s.planId]).find(Boolean) || null} alsoChecks={alsoChecks} alsoUnread={alsoUnread}
           startQuestion={null}
           finish={!fictional && (onSystem ? systemConnected : onGenesis ? Boolean(sys.state.genesis) : stillConnected) ? <FinishSettingUp facts={finishFacts} startFailed={startFailed} onStartWithMac={answerStart}
             onChooseService={() => openSetup("service")} onKidsRules={() => setPage("rules")} onChooseAi={openAi}
@@ -2644,7 +3208,7 @@ export function App() {
           church={onGenesis ? undefined : <ChurchReadsToday capture={capture} rules={rules} names={capture?.names} feedback={feedback} now={now} />}
           serviceLess={onGenesis ? <GenesisToday capture={genesisShown.capture} view={genesisShown.view} onOpen={() => setPage("sunday")} problem={fictional ? "" : genesis.problem} /> : null}
           firstRead={phoneStart && !fictional && phoneRead.holds && !quietLook ? <PhoneFirstReadCard read={phoneRead} church={firstChurch} rules={hasRules} nowMs={Date.parse(now)} /> : null}
-          startCards={cardChurchReady ? home => <PhoneStartCards cards={startCards} home={home} progress={cardProgress} ready={cardsReady} noticeLine={noticeLine(noticeDayOf(day))}
+          startCards={cardChurchReady ? home => <PhoneStartCards cards={startCards} home={home} progress={cardProgress} ready={cardsReady} onScreen={visible} noticeLine={noticeLine(noticeDayOf(day))}
             kidsMemory={moments} onWatch={addFromCards} onKids={teams => setRules(r => {
               const marked = markKidsTeams(r, teams);
               // Coverage counts only: the old default turns background checks on with the first team.
@@ -2813,7 +3377,7 @@ export function App() {
         <FindingSheet key={sheetKey} item={sheet.item} names={sheet.names} checkedAt={sheet.brief.checked_at} zone={sheet.brief.time_zone}
           occurrence={{ id: sheet.brief.plan.id, label: sheet.brief.plan.dates ?? null }} sunday={sheet.brief.plan.date} sender={yourName.get()} canReword={modelReady}
           people={sheet.people ? { granted: operationsGranted(status), onAdd: () => goTo("connection") } : null} asked={sheetGone ? null : sheet.asked}
-          feedback={sheetFeedback.controls && { ...sheetFeedback.controls, undoStop: stop => { sheetFeedback.controls?.undoStop?.(stop); markUndone(); } }}
+          feedback={sheetFeedback.controls}
           notice={sheetFeedback.notice} skip={sheetKey && !sheetGone ? sheetSkip(sheetKey) : null} gone={sheetGone}
           onWriting={writing => {
             if (selection && openSheet && sheetFacts && !sheetGone && writing !== Boolean(draft)) setSelection({ ...selection, draft: writing ? { sheet: openSheet, facts: sheetFacts } : null });

@@ -36,8 +36,8 @@ describe("telling a phone from the Mac", () => {
 
   it("is marked before the first render", () => {
     const main = src("src/main.tsx");
-    expect(main.indexOf("markPhone(document.documentElement, navigator)")).toBeGreaterThan(-1);
-    expect(main.indexOf("markPhone(document.documentElement, navigator)")).toBeLessThan(main.indexOf("createRoot("));
+    expect(main.indexOf("markPhone(document.documentElement, navigator, screen, \"ozzieOnIPad\" in window)")).toBeGreaterThan(-1);
+    expect(main.indexOf("markPhone(document.documentElement, navigator, screen, \"ozzieOnIPad\" in window)")).toBeLessThan(main.indexOf("createRoot("));
   });
 });
 

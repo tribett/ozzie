@@ -3,7 +3,7 @@
 // Tests stay on the phone user agents and check DOM structure, CSS cascade, accessibility, and plain-English wording.
 import React from "react";
 import { readFileSync, existsSync, readdirSync } from "node:fs";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { installFakeDom } from "./fake-dom.js";
 import { fieldsSaying } from "./field-words.js";
 import { nov22Capture, withFictionalBackgroundChecks } from "../../../core/src/fictional-sunday.js";
@@ -11,6 +11,7 @@ import { withFictionalOperationsOff } from "../../../core/src/fictional-operatio
 import { wednesdayCapture, WEDNESDAY_PLAN, WEDNESDAY_ZONE } from "../../../core/test/fixtures/service-days/wednesday.js";
 import { readLines } from "../../../core/src/card-fields.js";
 import { CardReviewController } from "../../src/card-review/controller.js";
+import type { AskTurn } from "../src/harness-bridge.js";
 import type { Proposed } from "../src/planning-center-changes.js";
 
 const ORG = "1001";
@@ -489,6 +490,10 @@ function threeServices() {
   native.saved.set(path, { ...withFictionalOperationsOff(clearWednesdayCapture()), plan_id: EMPTY_YOUTH_PLAN, kind: "recording" });
 }
 
+const props = (n: unknown) => (n as Record<string, Record<string, (e: unknown) => void>>)[Object.keys(n as object).find(k => k.startsWith("__reactProps$"))!]!;
+/** A tap on a box: the fake document moves the focus without its focus event, so React's own handler is called too. */
+const tapBox = (n: unknown) => { (n as { focus(): void }).focus(); props(n).onFocus!({}); };
+
 async function start(nav: { userAgent: string; maxTouchPoints: number }) {
   native.phone = await markHtmlPhone(nav);
   const { act } = await import("react");
@@ -504,7 +509,6 @@ async function start(nav: { userAgent: string; maxTouchPoints: number }) {
     }
   };
   await settle(20);
-  const props = (n: unknown) => (n as Record<string, Record<string, (e: unknown) => void>>)[Object.keys(n as object).find(k => k.startsWith("__reactProps$"))!]!;
   const click = async (n: El) => { await act(async () => { props(n).onClick!({ preventDefault() {}, stopPropagation() {}, currentTarget: n, target: n }); await tick(); }); await settle(); };
   const type = async (n: El, value: string) => { await act(async () => { props(n).onChange!({ target: { value } }); await tick(); }); await settle(2); };
   const toggleCheck = async (n: El, checked: boolean) => { await act(async () => { props(n).onChange!({ target: { checked } }); await tick(); }); await settle(2); };
@@ -1133,6 +1137,31 @@ describe.each([PIXEL, IPHONE])("PR A pages on $name", ({ nav, platformClass }) =
     expect(forbidden(shown())).toBeNull();
   }, 120_000);
 
+  function askView(askPanel: El, end: number) {
+    // Where the question's line and its card are, in an answers list that ends at `end`.
+    const panel = askPanel, input = byClass("ask-input", askPanel)[0]!, answers = byClass("ask-scroll", askPanel)[0]!;
+    const list = answers as unknown as { scrollTop: number };
+    list.scrollTop = 0;
+    panel.getBoundingClientRect = () => ({ top: 12, bottom: end + 8 });
+    answers.getBoundingClientRect = () => ({ top: 12, bottom: end });
+    const proto = Object.getPrototypeOf(dom.root) as FakeEl, rect = proto.getBoundingClientRect;
+    const geometry = vi.spyOn(proto, "getBoundingClientRect").mockImplementation(function (this: FakeEl) {
+      const box = rect.call(this), of = (top: number, bottom: number) => ({ ...box, top: top - list.scrollTop, bottom: bottom - list.scrollTop, height: bottom - top });
+      const its = this.getAttribute("class") ?? "";
+      return its === "ask-current" ? of(24, 400) : /ask-(?:q|asked)/u.test(its) ? of(60, 103) : box;
+    });
+    const doc = dom.root.ownerDocument!;
+    doc.keepsFocus = true;
+    // Compared here: a failed toBe would print the whole page.
+    const at = (el: unknown) => dom.focused() === el;
+    onTestFinished(() => {
+      geometry.mockRestore();
+      doc.keepsFocus = false;
+      doc.activeElement = doc.body;
+    });
+    return { panel, input, list, at, doc, resize: (bottom: number) => { end = bottom; } };
+  }
+
   it("opens Find as a full-screen search dialog and Ask as a sheet-styled panel with shade and grabber", async () => {
     connected();
     const app = await start(nav);
@@ -1153,57 +1182,194 @@ describe.each([PIXEL, IPHONE])("PR A pages on $name", ({ nav, platformClass }) =
     expect(byClass("phone-grabber", askPanel)).toHaveLength(1);
     expect(forbidden(shown(askPanel))).toBeNull();
 
-    // Where the question's line and its card are, in an answers list that ends at `end`.
-    const panel = askPanel!, input = byClass("ask-input", askPanel)[0]!, answers = byClass("ask-scroll", askPanel)[0]!;
-    let end = 380;
-    panel.getBoundingClientRect = () => ({ top: 12, bottom: end + 8 });
-    answers.getBoundingClientRect = () => ({ top: 12, bottom: end });
-    const proto = Object.getPrototypeOf(dom.root) as FakeEl, rect = proto.getBoundingClientRect;
-    const geometry = vi.spyOn(proto, "getBoundingClientRect").mockImplementation(function (this: FakeEl) {
-      const box = rect.call(this), of = (top: number, bottom: number) => ({ ...box, top, bottom, height: bottom - top });
-      const its = this.getAttribute("class") ?? "";
-      return its === "ask-current" ? of(24, 400) : /ask-(?:q|asked)/u.test(its) ? of(60, 103) : box;
-    });
-    const doc = dom.root.ownerDocument!;
-    doc.keepsFocus = true;
-    // Compared here: a failed toBe would print the whole page.
-    const at = (el: unknown) => dom.focused() === el;
-    const list = answers as unknown as { scrollTop: number };
+    const { panel, input, list, at, doc, resize } = askView(askPanel!, 380);
     const send = async () => {
       list.scrollTop = 0;
       await app.type(input, "What can you do?");
       doc.activeElement = input as unknown as FakeEl;
       await app.act(async () => { app.props(input).onKeyDown!({ key: "Enter", preventDefault() {} }); });
     };
-    try {
-      // Room to read beside the keyboard: the box keeps it, for the next question.
-      await send();
-      expect(at(input)).toBe(true);
-      expect(list.scrollTop).toBe(0); // The whole card from its top.
-      // Sideways none is left: the question's own line takes the focus, so the keyboard goes and the answer has its place.
-      end = 100;
+    // Room to read beside the keyboard: the box keeps it, for the next question.
+    await send();
+    expect(at(input)).toBe(true);
+    expect(list.scrollTop).toBe(0); // The whole card from its top.
+    // Sideways none is left: the question's own line takes the focus, so the keyboard goes and the answer has its place.
+    resize(100);
+    await send();
+    expect(at(byClass("ask-q", askPanel)[0])).toBe(true);
+    expect(list.scrollTop).toBeGreaterThanOrEqual(36); // The question at the top, not the label over it.
+    // With a keyboard of its own plugged in, typing on goes to the box; keys that only move or command don't.
+    const key = async (init: object) => app.act(async () => { app.props(panel).onKeyDown!({ key: "a", stopPropagation() {}, preventDefault() {}, ...init }); });
+    for (const init of [{ key: "Tab" }, { key: "ArrowDown" }, { key: " " }, { metaKey: true }, { ctrlKey: true }]) await key(init);
+    expect(at(byClass("ask-q", askPanel)[0])).toBe(true);
+    for (const init of [{}, { key: "v", metaKey: true }, { key: "v", ctrlKey: true }]) {
+      await key(init);
+      expect(at(input), JSON.stringify(init)).toBe(true);
       await send();
       expect(at(byClass("ask-q", askPanel)[0])).toBe(true);
-      expect(list.scrollTop).toBeGreaterThanOrEqual(36); // The question at the top, not the label over it.
-      // With a keyboard of its own plugged in, typing on goes to the box; keys that only move or command don't.
-      const key = async (init: object) => app.act(async () => { app.props(panel).onKeyDown!({ key: "a", stopPropagation() {}, preventDefault() {}, ...init }); });
-      for (const init of [{ key: "Tab" }, { key: "ArrowDown" }, { key: " " }, { metaKey: true }, { ctrlKey: true }]) await key(init);
-      expect(at(byClass("ask-q", askPanel)[0])).toBe(true);
-      for (const init of [{}, { key: "v", metaKey: true }, { key: "v", ctrlKey: true }]) {
-        await key(init);
-        expect(at(input), JSON.stringify(init)).toBe(true);
-        await send();
-        expect(at(byClass("ask-q", askPanel)[0])).toBe(true);
-      }
-      // A tap on the box brings it back, and it stays.
-      await app.act(async () => { (input as unknown as FakeEl & { focus(): void }).focus(); app.props(input).onFocus!({}); });
-      expect(at(input)).toBe(true);
-    } finally {
-      geometry.mockRestore();
-      doc.keepsFocus = false;
-      doc.activeElement = doc.body;
     }
+    // A tap on the box brings it back, and it stays.
+    await app.act(async () => { tapBox(input); });
+    expect(at(input)).toBe(true);
   }, 120_000);
+
+  async function waitingForAnswer(end: number) {
+    await markHtmlPhone(nav);
+    const { act } = await import("react");
+    const { createRoot } = await import("react-dom/client");
+    const { buildSundayBrief } = await import("../../../core/src/sunday-brief.js");
+    const { AskPanel } = await import("../src/ask-panel.js");
+    const capture = nov22Capture();
+    const brief = buildSundayBrief(capture, { sundayLeads: [], checkInAfterSundaysInARow: 3 }, capture.completed_at, true);
+    let resolve!: (turn: AskTurn) => void;
+    const root = createRoot(dom.root as unknown as Element);
+    unmount = async () => { await act(async () => { root.unmount(); }); };
+    await act(async () => { root.render(React.createElement(AskPanel, {
+      open: true, onClose() {}, onOpen() {}, brief, modelReady: true, ask: () => new Promise<AskTurn>(r => { resolve = r; }),
+      initialTurns: [{ id: 1, question: "What can you do?", state: "help", checked: true }],
+    })); });
+    const view = askView(byClass("ask-panel")[0]!, end);
+    await act(async () => { dom.press(dom.button("Who could cover Greeter?")!); });
+    expect(attr(view.input, "aria-disabled")).toBe("true");
+    const finish = async () => {
+      const body = "Greeter still needs one person.";
+      await act(async () => { resolve({ state: "answered", answer: { body, draft: null, notCovered: false,
+        basedOn: "Planning Center Services", gaps: [], procedure: null, steps: [], aiSteps: 1, page: "sunday" } }); });
+      expect(attr(view.input, "aria-disabled")).toBeNull();
+    };
+    const tap = async () => act(async () => { tapBox(view.input); });
+    const reopen = async () => act(async () => { dom.press(byClass("ask-reopen")[0] as unknown as FakeEl); });
+    return { ...view, act, finish, tapBox: tap, reopen };
+  }
+
+  it("a late answer leaves focus in the box after a typing key brings it back sideways", async () => {
+    const { at, panel, input, act, finish } = await waitingForAnswer(100);
+    expect(at(byClass("ask-q")[0])).toBe(true);
+    // The box is read-only while waiting. A hardware key can still return focus to it.
+    await act(async () => { props(panel).onKeyDown!({ key: "a" }); });
+    expect(at(input)).toBe(true);
+    // The fake document doesn't dispatch the focus event.
+    await act(async () => { props(input).onFocus!({}); });
+    await finish();
+    expect(at(input)).toBe(true);
+    expect(byClass("ask-current")[0]!.textContent).toContain("Greeter still needs one person.");
+  });
+
+  it("reopening an earlier question sideways keeps its own line at the top", async () => {
+    const { at, list, finish, reopen } = await waitingForAnswer(100);
+    await finish();
+    list.scrollTop = 320;
+    await reopen();
+    expect(byClass("ask-q")[0]!.textContent).toBe("What can you do?");
+    expect(at(byClass("ask-q")[0])).toBe(true);
+    expect(list.scrollTop).toBe(36);
+  });
+
+  it.todo("after tapping the box, reopening an earlier question sideways shows its line first (issue 163 item 2)", async () => {
+    const { list, finish, tapBox, reopen } = await waitingForAnswer(100);
+    await finish();
+    await tapBox();
+    list.scrollTop = 320;
+    await reopen();
+    expect(list.scrollTop).toBe(36);
+  });
+
+  /** A finger on the list moves it to `top`, then lifts. */
+  const swipe = async (act: (fn: () => Promise<void>) => Promise<void>, list: { scrollTop: number }, top: number) => {
+    const win = windowHears();
+    await act(async () => {
+      const on = props(byClass("ask-scroll")[0]!);
+      on.onTouchStart!({ target: touched(), touches: [{ clientY: 300 }] }); list.scrollTop = top; on.onScroll!({}); win.fire("touchend", { touches: [] });
+    });
+  };
+
+  it("a late answer respects a scroll by hand to earlier questions (issue 163 item 3)", async () => {
+    const { list, act, finish } = await waitingForAnswer(380);
+    await swipe(act, list, 320);
+    await finish();
+    expect(list.scrollTop).toBe(320);
+  });
+
+  it("a late answer still comes to the top when the list moved by itself (the keyboard going, a turn)", async () => {
+    const { list, act, finish } = await waitingForAnswer(380);
+    const left = list.scrollTop;
+    // A tap that doesn't move the list (blank space, to put the keyboard away), then the list moves on its own.
+    const win = windowHears();
+    await act(async () => { props(byClass("ask-scroll")[0]!).onTouchStart!({ target: touched(), touches: [{ clientY: 300 }] }); win.fire("touchend", { touches: [] }); });
+    list.scrollTop = left + 30;
+    await act(async () => { props(byClass("ask-scroll")[0]!).onScroll!({}); });
+    await finish();
+    expect(list.scrollTop).toBe(left);
+  });
+
+  it("a flick that glides on after the finger lifts is still the person's", async () => {
+    const { list, act, finish } = await waitingForAnswer(380);
+    const win = windowHears(), on = () => props(byClass("ask-scroll")[0]!);
+    await act(async () => { on().onTouchStart!({ target: touched(), touches: [{ clientY: 300 }] }); list.scrollTop = 200; on().onScroll!({}); win.fire("touchend", { touches: [] }); });
+    for (const top of [260, 300, 320]) { vi.advanceTimersByTime(100); await act(async () => { list.scrollTop = top; on().onScroll!({}); }); }
+    await finish();
+    expect(list.scrollTop).toBe(320);
+    expect(win.listening()).toBe(0);
+  });
+
+  it("a finger's hold isn't ended by the phone cancelling its pointer as the scroll starts, or by the box losing focus", async () => {
+    const { list, act, finish } = await waitingForAnswer(380);
+    const win = windowHears(), on = () => props(byClass("ask-scroll")[0]!);
+    await act(async () => {
+      on().onTouchStart!({ target: touched(), touches: [{ clientY: 300 }] }); win.fire("pointercancel"); win.fire("blur", { target: {} });
+      list.scrollTop = 320; on().onScroll!({}); win.fire("touchend", { touches: [] });
+    });
+    expect(win.listening()).toBe(0);
+    await finish();
+    expect(list.scrollTop).toBe(320);
+  });
+
+  it("a touch that ends on a line which has left the page still lets go", async () => {
+    const { list, act, finish } = await waitingForAnswer(380);
+    const left = list.scrollTop, win = windowHears(), line = touched(), on = () => props(byClass("ask-scroll")[0]!);
+    await act(async () => { on().onTouchStart!({ target: line, touches: [{ clientY: 300 }] }); line.fire("touchend", { touches: [] }); });
+    expect(win.listening() + line.listening()).toBe(0);
+    vi.advanceTimersByTime(400);
+    await act(async () => { list.scrollTop = left + 30; on().onScroll!({}); });
+    await finish();
+    expect(list.scrollTop).toBe(left);
+  });
+
+  it("a quick flick that lifts before the list's first scroll still counts its glide, a tap (even a wobbly one) doesn't", async () => {
+    for (const [moved, flicked] of [[60, true], [4, false], [0, false]] as const) {
+      await unmount?.(); unmount = null;
+      const { list, act, finish } = await waitingForAnswer(380);
+      const left = list.scrollTop, win = windowHears(), on = () => props(byClass("ask-scroll")[0]!);
+      await act(async () => {
+        on().onTouchStart!({ target: touched(), touches: [{ clientY: 300 }] });
+        if (moved) on().onTouchMove!({ touches: [{ clientY: 300 + moved }] });
+        win.fire("touchend", { touches: [] });
+        list.scrollTop = 320; on().onScroll!({});
+      });
+      await finish();
+      expect(list.scrollTop, `moved ${moved}px`).toBe(flicked ? 320 : left);
+    }
+  });
+
+  it("a second finger lifting doesn't end the first one's hold", async () => {
+    const { list, act, finish } = await waitingForAnswer(380);
+    const win = windowHears(), on = () => props(byClass("ask-scroll")[0]!);
+    await act(async () => { on().onTouchStart!({ target: touched(), touches: [{ clientY: 300 }] }); win.fire("touchend", { touches: [{}] }); });
+    // The first finger still holds the list, so its scroll is the person's.
+    await act(async () => { list.scrollTop = 320; on().onScroll!({}); win.fire("touchcancel", { touches: [] }); });
+    expect(win.listening()).toBe(0);
+    await finish();
+    expect(list.scrollTop).toBe(320);
+  });
+
+  it("sideways with no room, a late answer keeps a scroll by hand and the question's line keeps the keyboard", async () => {
+    const { list, at, act, finish } = await waitingForAnswer(100);
+    expect(at(byClass("ask-q")[0])).toBe(true);
+    await swipe(act, list, 320);
+    await finish();
+    expect(list.scrollTop).toBe(320);
+    expect(at(byClass("ask-q")[0])).toBe(true);
+  });
 
   it("keeps ChangeCard confirmation inline on phones: unadvised has Add primary; advised-against keeps Don't add primary and Add disabled/secondary", async () => {
     await markHtmlPhone(nav);
@@ -1277,5 +1443,168 @@ describe.each([PIXEL, IPHONE])("PR A pages on $name", ({ nav, platformClass }) =
     expect(attr(addAnyway, "disabled")).toBeNull();
     expect(isVisiblyFilled(addAnyway)).toBe(false);
     expect(topLevelEnabledPrimaryButtons().map(b => b.textContent.trim())).toEqual([`Don't add ${first1}`]);
+  });
+});
+
+/** The answers list's own handlers, as React was given them. */
+type On = Record<string, ((e: object) => void) | undefined>;
+/** Something a finger touched in the list: it hears its own touch end. */
+function touched() {
+  const heard = new Map<string, Set<(e: object) => void>>();
+  return {
+    addEventListener(name: string, fn: (e: object) => void, opts?: { signal?: AbortSignal }) {
+      const all = heard.get(name) ?? new Set();
+      heard.set(name, all.add(fn));
+      opts?.signal?.addEventListener("abort", () => all.delete(fn));
+    },
+    fire: (name: string, e: object = {}) => { for (const fn of [...heard.get(name) ?? []]) fn({ type: name, ...e }); },
+    listening: () => [...heard.values()].reduce((n, all) => n + all.size, 0),
+  };
+}
+/** What the made-up window is told to listen for (it hears nothing by itself), so a test can let go of the list. */
+function windowHears() {
+  const heard = new Map<string, Set<(e: object) => void>>();
+  const spy = vi.spyOn(window, "addEventListener").mockImplementation(((name: string, fn: (e: object) => void, opts?: { signal?: AbortSignal }) => {
+    const all = heard.get(name) ?? new Set();
+    heard.set(name, all.add(fn));
+    opts?.signal?.addEventListener("abort", () => all.delete(fn));
+  }) as typeof window.addEventListener);
+  onTestFinished(() => spy.mockRestore());
+  return {
+    fire: (name: string, e: object = {}) => { for (const fn of [...heard.get(name) ?? []]) fn({ type: name, ...e }); },
+    listening: () => [...heard.values()].reduce((n, all) => n + all.size, 0),
+  };
+}
+describe("Ask on a Mac, an answer that comes later", () => {
+  // The Mac brings the card on show into view with scrollIntoView (issue 163 item 3, the same as a phone).
+  async function waiting(before?: (on: On, list: { scrollTop: number }) => void) {
+    await markHtmlPhone(MAC);
+    const { act } = await import("react");
+    const { createRoot } = await import("react-dom/client");
+    const { buildSundayBrief } = await import("../../../core/src/sunday-brief.js");
+    const { AskPanel } = await import("../src/ask-panel.js");
+    const capture = nov22Capture();
+    const brief = buildSundayBrief(capture, { sundayLeads: [], checkInAfterSundaysInARow: 3 }, capture.completed_at, true);
+    let resolve!: (turn: AskTurn) => void;
+    const root = createRoot(dom.root as unknown as Element);
+    unmount = async () => { await act(async () => { root.unmount(); }); };
+    await act(async () => { root.render(React.createElement(AskPanel, {
+      open: true, onClose() {}, onOpen() {}, brief, modelReady: true, ask: () => new Promise<AskTurn>(r => { resolve = r; }),
+      initialTurns: [{ id: 1, question: "What can you do?", state: "help", checked: true }],
+    })); });
+    const el = byClass("ask-scroll")[0]!, list = el as unknown as { scrollTop: number };
+    const on = () => props(el) as On;
+    list.scrollTop = 0; // A page's own starting place (the made-up page has none).
+    if (before) await act(async () => { before(on(), list); });
+    await act(async () => { dom.press(dom.button("Who could cover Greeter?")!); });
+    const finish = async () => act(async () => { resolve({ state: "answered", answer: { body: "Greeter still needs one person.",
+      draft: null, notCovered: false, basedOn: "Planning Center Services", gaps: [], procedure: null, steps: [], aiSteps: 1, page: "sunday" } }); });
+    /** Something the person does, then the list scrolls to `top`. */
+    const byHandThen = async (does: (on: On) => void, top = 320) => act(async () => {
+      does(on()); list.scrollTop = top; on().onScroll!({});
+    });
+    return { el, list, finish, byHandThen };
+  }
+  const brought = () => {
+    const spy = vi.spyOn(Object.getPrototypeOf(dom.root) as FakeEl, "scrollIntoView");
+    onTestFinished(() => spy.mockRestore());
+    return spy;
+  };
+
+  it("brings the card into view when nobody has scrolled", async () => {
+    const spy = brought();
+    const { finish } = await waiting();
+    const before = spy.mock.calls.length;
+    expect(before).toBeGreaterThan(0);
+    await finish();
+    expect(byClass("ask-current")[0]!.textContent).toContain("Greeter still needs one person.");
+    expect(spy.mock.calls.length).toBe(before + 1);
+  });
+
+  it("leaves someone where they scrolled by hand: a wheel, a key, the mouse on the scroll bar", async () => {
+    const spy = brought();
+    for (const [name, does] of [
+      ["wheel", (on: On) => on.onWheel!({})],
+      ["Page Up", (on: On) => on.onKeyDown!({ key: "PageUp" })],
+      ["scroll bar", (on: On) => on.onPointerDown!({ pointerType: "mouse", button: 0, target: byClass("ask-scroll")[0], currentTarget: byClass("ask-scroll")[0] })],
+    ] as const) {
+      await unmount?.(); unmount = null;
+      const { list, finish, byHandThen } = await waiting();
+      const before = spy.mock.calls.length;
+      await byHandThen(does);
+      await finish();
+      expect(byClass("ask-current")[0]!.textContent).toContain("Greeter still needs one person.");
+      expect(spy.mock.calls.length, name).toBe(before);
+      expect(list.scrollTop, name).toBe(320);
+    }
+  });
+
+  it("still brings the answer when the scroll wasn't the person's", async () => {
+    const spy = brought();
+    for (const [name, does] of [
+      ["no gesture", () => {}],
+      ["another key", (on: On) => on.onKeyDown!({ key: "a" })],
+      ["a press on something in the list", (on: On) => on.onPointerDown!({ pointerType: "mouse", button: 0, target: {}, currentTarget: byClass("ask-scroll")[0] })],
+      ["a finger's press on the list", (on: On) => on.onPointerDown!({ pointerType: "touch", button: 0, target: byClass("ask-scroll")[0], currentTarget: byClass("ask-scroll")[0] })],
+      ["a Control-click on the list", (on: On) => on.onPointerDown!({ pointerType: "mouse", button: 0, ctrlKey: true, target: byClass("ask-scroll")[0], currentTarget: byClass("ask-scroll")[0] })],
+      ["a right-click on the list", (on: On) => on.onPointerDown!({ pointerType: "mouse", button: 2, target: byClass("ask-scroll")[0], currentTarget: byClass("ask-scroll")[0] })],
+      ["a wheel turn too long ago", (on: On) => { on.onWheel!({}); vi.advanceTimersByTime(400); }],
+    ] as const) {
+      await unmount?.(); unmount = null;
+      const { finish, byHandThen } = await waiting();
+      const before = spy.mock.calls.length;
+      await byHandThen(does);
+      await finish();
+      expect(spy.mock.calls.length, name).toBe(before + 1);
+    }
+  });
+
+  it("a press on the scroll bar ends when let go, cancelled or the window is left", async () => {
+    const spy = brought();
+    for (const end of ["pointerup", "pointercancel", "blur"]) {
+      await unmount?.(); unmount = null;
+      const win = windowHears();
+      const { finish, byHandThen } = await waiting();
+      const el = byClass("ask-scroll")[0]!, before = spy.mock.calls.length;
+      await byHandThen(on => { on.onPointerDown!({ pointerType: "mouse", button: 0, target: el, currentTarget: el }); win.fire(end, end === "blur" ? { target: window } : {}); vi.advanceTimersByTime(400); }, 280);
+      expect(win.listening(), end).toBe(0);
+      await finish();
+      expect(spy.mock.calls.length, end).toBe(before + 1);
+    }
+  });
+
+  it("a press on the scroll bar isn't ended by the question box losing focus", async () => {
+    const spy = brought(), win = windowHears();
+    const { list, finish, byHandThen } = await waiting();
+    const el = byClass("ask-scroll")[0]!, before = spy.mock.calls.length;
+    await byHandThen(on => { on.onPointerDown!({ pointerType: "mouse", button: 0, target: el, currentTarget: el }); win.fire("blur", { target: {} }); });
+    expect(win.listening()).toBeGreaterThan(0);
+    await finish();
+    expect(spy.mock.calls.length).toBe(before);
+    expect(list.scrollTop).toBe(320);
+  });
+
+  it("a press whose end never came is let go at the next question", async () => {
+    const spy = brought();
+    windowHears();
+    // Pressed on the scroll bar, released outside the window: no end is heard.
+    const { finish, byHandThen } = await waiting((on, list) => {
+      const el = byClass("ask-scroll")[0]!;
+      on.onPointerDown!({ pointerType: "mouse", button: 0, target: el, currentTarget: el }); list.scrollTop = 100; on.onScroll!({});
+    });
+    const before = spy.mock.calls.length;
+    await byHandThen(() => {}, 260); // The list moves by itself while the answer is on its way.
+    await finish();
+    expect(spy.mock.calls.length).toBe(before + 1);
+  });
+
+  it("forgets a scroll by hand once a question is asked", async () => {
+    const spy = brought();
+    // Scrolled by hand before asking; then, while waiting, the list moves by itself.
+    const { finish, byHandThen } = await waiting((on, list) => { on.onWheel!({}); list.scrollTop = 200; on.onScroll!({}); });
+    const before = spy.mock.calls.length;
+    await byHandThen(() => {}, 260);
+    await finish();
+    expect(spy.mock.calls.length).toBe(before + 1);
   });
 });

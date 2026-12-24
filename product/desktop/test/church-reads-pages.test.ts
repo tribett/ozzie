@@ -246,6 +246,27 @@ describe("Today, Sunday and Church rules", () => {
     expect(t).toContain("Fall retreat: registration is open;");
   });
 
+  it("says whose time zone the dates are in, by the device in hand, when the church's wasn't read (review round 48)", async () => {
+    const { markPhone } = await import("../src/phone.js");
+    const root = { classList: { add: () => {} } }, PIXEL = { userAgent: "Mozilla/5.0 (Linux; Android 16; Pixel 10) Mobile", maxTouchPoints: 5 };
+    const MAC = { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", maxTouchPoints: 0 };
+    const unread = church();
+    unread.reads = unread.reads.filter(r => r.collection !== "organization");
+    const said = (nav: typeof MAC, size?: { width: number; height: number }) => { markPhone(root, nav, size); return today(unread, kids()); };
+    try {
+      for (const [device, words] of [["this Mac", said(MAC)], ["this phone", said(PIXEL)], ["this tablet", said(PIXEL, { width: 1280, height: 800 })]] as const) {
+        expect(words, device).toContain(`Dates for forms are in ${device}'s time zone: the church's time zone wasn't read.`);
+        expect(words, device).toContain(`Dates for signups are in ${device}'s time zone: the church's time zone wasn't read.`);
+      }
+      // The church's own names stay as the church wrote them (review round 49).
+      const named = church();
+      named.labels!["form:610"] = "Sign up for the phone tree";
+      named.reads = named.reads.map(r => { if (r.collection !== "people_form_submissions") return r; const unread: SundayRead = { ...r, outcome: "denied" }; delete unread.body; return unread; });
+      markPhone(root, PIXEL, { width: 1280, height: 800 });
+      expect(today(named, kids())).toContain("New submissions for Sign up for the phone tree: Planning Center didn't allow it.");
+    } finally { markPhone(root, MAC); }
+  });
+
   it("Sunday sets Check-Ins beside the kids rule, and never says the rule held without a full comparison", () => {
     const sunday = (capture: SundayCapture, rules: SundayRules) =>
       text(renderToStaticMarkup(React.createElement(CheckInsSunday, { capture, rules, now: NOW, feedback: { entries: [], onEntries: () => {} } })));

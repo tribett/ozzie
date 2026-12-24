@@ -8,9 +8,11 @@
 // of day stays what it was across daylight-saving changes:
 // - what belongs to the Sunday (the plan, its times, schedules, blockouts, rooms, earlier Sundays) moves by whole
 //   weeks, so every weekday stays the weekday it was;
-// - what belongs to the check (the check's own times, the email import the day before, a follow-up already past
-//   due) moves by the same weeks less a few days, so the check is never in the future: on a Wednesday the example
-//   was checked this Wednesday (or Tuesday, early in the day), not "next Friday".
+// - what belongs to the check (the check's own times, a follow-up already past due) moves by the same weeks less a
+//   few days, so the check is never in the future: on a Wednesday the example was checked this Wednesday (or Tuesday,
+//   early in the day), not "next Friday".
+// The email import keeps to its own day instead: it is shown on the day it is looked at, read then (example.ts
+// exampleAttention, FLO-3488 F1), so its "tonight" is tonight on the page's clock.
 // The fixtures themselves are not changed: every test still reads the fixed November 22 data.
 import { localDate, offsetAt } from "./church-time.js";
 
@@ -72,11 +74,12 @@ const PLAN_DATES = new RegExp(`^(${MONTHS.join("|")}) (\\d{1,2}), (\\d{4})$`, "u
 /** A day named in running text: "Friday, November 27". */
 const NAMED_DAY = new RegExp(`\\b(${WEEKDAYS.join("|")}), (${MONTHS.join("|")}) (\\d{1,2})\\b`, "gu");
 
-function instant(text: string, m: RegExpExecArray, shift: ExampleShift, zone: string): string {
+/** The whole days `at` moves by: what belongs to the check `back` fewer than what belongs to the Sunday. */
+const byShift = (shift: ExampleShift) => (at: number) => shift.weeks * 7 - (at >= CHECK_WINDOW.from && at <= CHECK_WINDOW.to ? shift.back : 0);
+function instant(text: string, m: RegExpExecArray, daysFor: (at: number) => number, zone: string): string {
   const at = Date.parse(text);
   if (!Number.isFinite(at)) return text;
-  const days = shift.weeks * 7 - (at >= CHECK_WINDOW.from && at <= CHECK_WINDOW.to ? shift.back : 0);
-  const moved = moveDays(at, days, zone);
+  const moved = moveDays(at, daysFor(at), zone);
   const [, , , seconds, fraction, suffix] = m;
   if (suffix === "Z") {
     const iso = new Date(moved).toISOString();
@@ -87,15 +90,14 @@ function instant(text: string, m: RegExpExecArray, shift: ExampleShift, zone: st
   const sign = offset < 0 ? "-" : "+", minutes = Math.abs(offset) / 60_000;
   return `${wall.slice(0, 16)}${seconds ? wall.slice(16, 19) : ""}${fraction ? wall.slice(19, 20 + fraction.length - 1) : ""}${sign}${pad(Math.floor(minutes / 60))}:${pad(minutes % 60)}`;
 }
-function text(value: string, key: string | null, shift: ExampleShift, zone: string): string {
-  const days = shift.weeks * 7;
+function text(value: string, key: string | null, days: number, daysFor: (at: number) => number, zone: string): string {
   if (DATE_ONLY.test(value)) return Number.isFinite(dateMs(value)) ? addDays(value, days) : value;
   const at = INSTANT.exec(value);
   if (at) {
     // Planning Center's `sort_date` is the church's wall-clock time with a misleading `Z` (fictional-sunday.ts): its
     // date moves, its time of day never does.
     if (key === "sort_date") return `${addDays(at[1]!, days)}${value.slice(10)}`;
-    return instant(value, at, shift, zone);
+    return instant(value, at, daysFor, zone);
   }
   const plan = key === "dates" ? PLAN_DATES.exec(value) : null;
   if (plan) {
@@ -125,8 +127,19 @@ export function shiftNamedDays(words: string, shift: ExampleShift): string {
  * other word are copied as they are. With no shift it is a plain copy.
  */
 export function shiftExample<T>(value: T, shift: ExampleShift, zone: string = EXAMPLE_ZONE): T {
+  return shift.weeks === 0 && shift.back === 0 ? walkStrings(value, v => v) : walkStrings(value, (v, key) => text(v, key, shift.weeks * 7, byShift(shift), zone));
+}
+/**
+ * The example data `value` with every date and time moved by `days` whole days on `zone`'s clock (the same time of day
+ * across daylight-saving changes): for a part of the example that keeps to its own day, such as the email import Today
+ * shows on the day it is looked at (example.ts exampleAttention). Every other word is copied as it is.
+ */
+export function shiftExampleDays<T>(value: T, days: number, zone: string = EXAMPLE_ZONE): T {
+  return walkStrings(value, (v, key) => days === 0 ? v : text(v, key, days, () => days, zone));
+}
+function walkStrings<T>(value: T, each: (v: string, key: string | null) => string): T {
   const walk = (v: unknown, key: string | null): unknown => {
-    if (typeof v === "string") return shift.weeks === 0 && shift.back === 0 ? v : text(v, key, shift, zone);
+    if (typeof v === "string") return each(v, key);
     if (Array.isArray(v)) return v.map(x => walk(x, key));
     if (v && typeof v === "object") {
       const out: Record<string, unknown> = Object.create(Object.getPrototypeOf(v) === null ? null : Object.prototype) as Record<string, unknown>;

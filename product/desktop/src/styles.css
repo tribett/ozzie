@@ -338,6 +338,10 @@ body { background: #FAF6EE; }
 .oz .today-empty { padding: 14px 18px; border: 1.5px dashed var(--line-strong); border-radius: 14px; color: var(--ink-2); font-size: var(--t-md); text-wrap: pretty; }
 .oz .today-calm { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: var(--t-sm); color: var(--ink-2); }
 .oz .today-calm .ic { color: var(--accent); }
+.oz .find-where.is-old { color: var(--attn); font-weight: 600; }
+.oz .today-mark { margin-left: 4px; vertical-align: 1px; }
+.oz .today-just-aside { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-height: 44px; max-width: none; padding: 4px 14px; border: 1px solid var(--line); border-radius: 12px;
+  background: var(--sunken); color: var(--ink-2); }
 .oz .today-later { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
 .oz .today-watch .find-body { margin-top: 4px; font-size: var(--t-sm); }
 .oz .today-notes { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; margin-top: 10px; font-size: var(--t-sm); color: var(--ink-2); }

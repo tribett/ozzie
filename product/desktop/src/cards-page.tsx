@@ -27,7 +27,7 @@ import {
 } from "./card-lookup.js";
 import { allowPeople, PeopleQuestion, type PeopleAccess } from "./people-question.js";
 import { onAndroid, onPhone } from "./phone.js";
-import { onDevice, onThisDevice, onThisPhone } from "./phone-words.js";
+import { onDevice, onThisDevice, onThisPhone, ThisDevice } from "./phone-words.js";
 import { flushSync } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { fields, type CardView, type FieldName, type Reading } from "../../../core/src/card-review/lifecycle.js";
@@ -979,7 +979,7 @@ export function CardsReview({ controller, ticket, ui, people, noMatches = null, 
     </div>
     {ui.recognizer === "not-available"
       ? <p className="panel-info"><Icon name="info" small />{onThisDevice("This Mac can't read card text, so please type each card.")}</p>
-      : <p className="small">{onThisDevice("If this Mac can read the card text, Ozzie fills in what it reads clearly and marks what it can't. Every field still needs a person to check it.")}{onAndroid() && ` ${HANDWRITING_ANDROID}`}</p>}
+      : <p className="small">{onThisDevice("If this Mac can read the card text, Ozzie fills in what it reads clearly and marks what it can't. Every field still needs a person to check it.")}{onAndroid() && ` ${onThisPhone(HANDWRITING_ANDROID)}`}</p>}
     {ui.recognizer === "preparing" && <p className="small" role="status"><Icon name="spinner" small spin /> {onDevice(PREPARING, PREPARING_PHONE)}</p>}
 
     {!phone && chooseRow}
@@ -1097,7 +1097,7 @@ function CardItem({ card, controller, ticket, state, source, lines, people, onSo
           // "Autofill, content capture and the assistant").
           return <li key={line.readAs ? `as-${line.readAs}` : line.line} className="cards-line">
             <span id={id} className="cards-line-t">{line.text}</span>
-            {line.readAs && <span className="small">{onThisDevice(`This Mac read this as the ${line.readAs}. Ozzie kept what you typed there.`)}</span>}
+            {line.readAs && <span className="small">{`${ThisDevice()} read this as the ${line.readAs}. Ozzie kept what you typed there.`}</span>}
             {line.unclear && <><span className={onPhone() ? "phone-chip is-look" : "badge b-look"}>{!onPhone() && <Icon name="eye" small />}Worth a look</span><span className="small">Hard to read</span></>}
             {used.length > 0 && <span className="small">In {joined(used.map(f => SHORT[f]))}</span>}
             <span className="cards-line-use"><select className="input" aria-label={`Use line ${i + 1} as`} value="" disabled={busy}

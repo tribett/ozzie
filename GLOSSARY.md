@@ -64,7 +64,7 @@ A Church rules entry made from a finding card: a correction ("This isn't right")
 _Avoid_: Learned preference (on user surfaces), training, memory
 
 **Set aside**:
-A Today item the leader has moved out of the way until a stated time ("until tomorrow", "until Monday"). It comes back on time and is never counted as handled.
+A Today item the leader has moved out of the way until a stated time ("until tomorrow", "until Monday", or a time later today when tomorrow is too late). It comes back on time, never later than an hour before its deadline, and is never counted as handled.
 _Avoid_: Dismiss, snooze-forever, done
 
 **Overnight**:

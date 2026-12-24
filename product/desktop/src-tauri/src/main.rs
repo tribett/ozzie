@@ -185,6 +185,16 @@ fn shared_turns() -> SundayChecks {
     static SHARED: std::sync::OnceLock<SundayChecks> = std::sync::OnceLock::new();
     SHARED.get_or_init(SundayChecks::default).clone()
 }
+/// When each service was stopped (Stop watching), so a check of it asked for before then keeps no copy.
+fn stops() -> &'static sunday_check::Stops {
+    static STOPS: std::sync::OnceLock<sunday_check::Stops> = std::sync::OnceLock::new();
+    STOPS.get_or_init(sunday_check::Stops::default)
+}
+/// The services the page watches now (sunday_check::Watching): a Stop watching's delete leaves any it names alone.
+fn watching() -> &'static sunday_check::Watching {
+    static WATCHING: std::sync::OnceLock<sunday_check::Watching> = std::sync::OnceLock::new();
+    WATCHING.get_or_init(sunday_check::Watching::default)
+}
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 enum ConsumerError {
@@ -334,7 +344,8 @@ type SundayChecks = sunday_check::Turns;
 /// for a sign-in or Disconnect under way, then a token request and an identity check, each limited
 /// to 15 s) can take longer, and a check waiting for it then answers `busy`. A check while Ozzie is
 /// closed on Android can hold it longer too (several services at Planning Center's rate limit): a
-/// check that gives up on one answers `busy-closed` (`check_turn`).
+/// check that gives up on one answers `busy-closed` (`check_turn`). Stop watching's delete
+/// (`delete_sunday_service_recordings`) takes it as a picker and waits this long for whoever holds it.
 const CHECK_WAITS_FOR_PICKER: Duration = Duration::from_secs(75);
 /// The turn for a check, waiting up to `wait` for whoever holds it. Given up while a check while Ozzie is closed held
 /// it: `busy-closed`, which the page counts as no failure (that run is checking, and its result reaches the page through
@@ -899,6 +910,8 @@ async fn check_sunday(
     // Church rules: the one Check-Ins event to read, when chosen. A numeric id, validated natively.
     checkins_event_id: Option<String>,
 ) -> Result<SundayCapture, ConsumerError> {
+    // When it was asked for: stopped since (while it waited for its turn), its copy isn't kept.
+    let asked = std::time::Instant::now();
     let consumer = consumer.inner().clone();
     let checks = checks.inner().clone();
     let names = names.inner().clone();
@@ -937,8 +950,12 @@ async fn check_sunday(
         // The guard also learns names the capture pruned; `read` itself is dropped here.
         names.remember_read(&read);
         drop(read);
-        // A failed save never hides a finished check; list_sunday_recordings shows what was kept.
-        if let Ok(dir) = recordings(&app) {
+        // A failed save never hides a finished check; list_sunday_recordings shows what was kept. A service stopped
+        // since it was asked for (Stop watching, which waited for this turn) keeps none: its saved checks are gone. Nor
+        // does one the page's latest word leaves out (no longer watched: its stop may be done already, or soon).
+        let stopped = stops().stopped_since(&capture.organization, &capture.service_type_id, asked)
+            || watching().leaves_out(&capture.organization, &capture.service_type_id);
+        if let (Ok(dir), false) = (recordings(&app), stopped) {
             let _ = sunday_check::save_recording(&dir, &capture);
         }
         Ok(capture)
@@ -1499,22 +1516,115 @@ async fn delete_sunday_recordings(
     .await
     .map_err(|_| ConsumerError::NativeUnavailable)?
 }
-/// Removes this organization's saved recordings of the given plans only: a service the leader
-/// stopped watching, with every plan of it Ozzie watched (watched-services.ts). Never automatic;
-/// at most 32 plans, each a numeric id, or nothing is deleted.
+/// Stop watching one service, before its delete: the plans its saved checks are of, deleting
+/// nothing (sunday_check::service_recording_plans), so the page notes them all as owed first.
 #[tauri::command]
-async fn delete_sunday_plan_recordings(
+async fn sunday_service_recording_plans(
     app: tauri::AppHandle,
     organization: String,
+    service_type_id: String,
     plan_ids: Vec<String>,
-) -> Result<(), ConsumerError> {
-    if plan_ids.len() > 32 {
+) -> Result<Vec<String>, ConsumerError> {
+    if plan_ids.len() > 128 {
         return Err(recording_io(std::io::ErrorKind::InvalidInput.into()));
     }
     tauri::async_runtime::spawn_blocking(move || {
-        sunday_check::delete_plan_recordings(&recordings(&app)?, &organization, &plan_ids)
-            .map(|_| ())
-            .map_err(recording_io)
+        sunday_check::service_recording_plans(
+            &recordings(&app)?,
+            &organization,
+            &service_type_id,
+            &plan_ids,
+        )
+        .map_err(recording_io)
+    })
+    .await
+    .map_err(|_| ConsumerError::NativeUnavailable)?
+}
+/// Which services the page watches now for `organization` (at most 9 ids), `seq` rising with each word it sends. Ids
+/// only; kept in memory for this run. Answers the `seq` held now: a later one than sent means it wasn't taken. Off the
+/// main thread: it waits for a Stop watching's one file going (`Watching::unless_listed`).
+#[tauri::command]
+async fn sunday_watching(
+    organization: String,
+    seq: u64,
+    service_type_ids: Vec<String>,
+) -> Result<u64, ConsumerError> {
+    let id = |s: &str| !s.is_empty() && s.len() <= 32 && s.bytes().all(|b| b.is_ascii_digit());
+    if !id(&organization) || service_type_ids.len() > 9 || !service_type_ids.iter().all(|s| id(s)) {
+        return Err(recording_io(std::io::ErrorKind::InvalidInput.into()));
+    }
+    // Waits for at most one file going (Watching::unless_listed), off the async workers.
+    tauri::async_runtime::spawn_blocking(move || {
+        watching().set(&organization, seq, service_type_ids)
+    })
+    .await
+    .map_err(|_| ConsumerError::NativeUnavailable)
+}
+/// Stop watching one service: every saved check that says it was of this service type, and of the
+/// plans named only a file that isn't a saved check (sunday_check::delete_service_recordings_of).
+#[tauri::command]
+async fn delete_sunday_service_recordings(
+    app: tauri::AppHandle,
+    organization: String,
+    service_type_id: String,
+    plan_ids: Vec<String>,
+) -> Result<Vec<String>, ConsumerError> {
+    // Up to 128 of the plans noted for it at a time (the page sends more in further calls).
+    if plan_ids.len() > 128 {
+        return Err(recording_io(std::io::ErrorKind::InvalidInput.into()));
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        // A check reading now (the page's, or on a phone one while Ozzie is closed) may be reading this service: it is
+        // let finish, its saved check with it, and none starts while they go (up to `CHECK_WAITS_FOR_PICKER`; `busy`
+        // past that, and the service stays watched).
+        let _turn = shared_turns()
+            .take_waiting(Reader::Picker, CHECK_WAITS_FOR_PICKER)
+            .map_err(|_| ConsumerError::SundayCheck("busy"))?;
+        // Watched again while this waited (the page's latest word: Settings, setup or Watch another service chose it):
+        // nothing of it is deleted.
+        if watching().lists(&organization, &service_type_id) {
+            return Err(ConsumerError::SundayCheck("still-watched"));
+        }
+        // On a phone, watch.json must no longer list it, or a check while Ozzie is closed that starts afterwards would
+        // read it again: still listed (the page's write hasn't reached it), nothing is deleted and it stays watched.
+        #[cfg(mobile)]
+        if watch::lists_service(&app, &organization, &service_type_id)
+            .map_err(|_| ConsumerError::SundayCheck("watch-file"))?
+        {
+            return Err(ConsumerError::SundayCheck("still-watched"));
+        }
+        // Asked again as each file goes, holding the page's list meanwhile (a choice the page sends while they go waits
+        // for that one file): nothing more of it goes once it is watched again.
+        let remove = |path: &std::path::Path| {
+            watching()
+                .unless_listed(&organization, &service_type_id, || {
+                    sunday_check::remove_saved(path)
+                })
+                .unwrap_or_else(|| Err(sunday_check::still_watched_error()))
+        };
+        let removed = sunday_check::delete_service_recordings_with(
+            &recordings(&app)?,
+            &organization,
+            &service_type_id,
+            &plan_ids,
+            &remove,
+        )
+        .map_err(|error| {
+            if sunday_check::still_watched(&error) {
+                ConsumerError::SundayCheck("still-watched")
+            } else {
+                recording_io(error)
+            }
+        })?;
+        // Still holding the turn: a check of it already waiting for one keeps nothing (`check_sunday`).
+        // Marked stopped only while still not watched (a check of it asked for meanwhile then keeps its copy).
+        watching()
+            .unless_listed(&organization, &service_type_id, || {
+                stops().stopped(&organization, &service_type_id)
+            })
+            .ok_or(ConsumerError::SundayCheck("still-watched"))?;
+        // The plans whose files went, so the page forgets their decisions too, remembered or not.
+        Ok(removed.plans)
     })
     .await
     .map_err(|_| ConsumerError::NativeUnavailable)?
@@ -1582,9 +1692,9 @@ async fn managed_connect(
     // "personal" starts that plan on the way (sign-in, then Stripe's page, one browser trip; an hour).
     plan: Option<String>,
 ) -> Result<Account, ManagedError> {
-    // On an iPhone or iPad Ozzie starts no program and looks at no file outside its own container (Ozzie's AI is set
-    // up on the Mac).
-    if cfg!(target_os = "ios") {
+    // On a phone Ozzie starts no program, looks at no file outside its own container, and asks ozzie.church nothing (no
+    // AI on a phone yet). Ozzie's AI is set up on the Mac.
+    if cfg!(mobile) {
         return Err(ManagedError::Unavailable);
     }
     let managed = managed.inner().clone();
@@ -2245,7 +2355,9 @@ fn main() {
             list_sunday_recordings,
             load_sunday_recording,
             delete_sunday_recordings,
-            delete_sunday_plan_recordings,
+            delete_sunday_service_recordings,
+            sunday_service_recording_plans,
+            sunday_watching,
             dev_defaults,
             dev_log,
             model_status,
@@ -2419,10 +2531,20 @@ fn main() {
         println!("native-lifecycle: native window and event loop starting");
     }
     app.run(move |app, event| {
+        // iPhone (issue 188): Tauri asks to exit, with no code, only when its last window is gone; on an iPhone that is
+        // iOS taking Ozzie's scene away to free memory. An app can't quit itself on iOS (iOS ends it; then `Exit`
+        // comes), and an exit let through leaves tao's iOS event loop without its handler, so the next wake stops
+        // Ozzie with a panic. So it is held, on an iPhone only (always_on.rs's test allows this one), and none of
+        // Ozzie's work stops: the scene that replaces it gets a new window (phone.rs `on_run_event`).
+        #[cfg(target_os = "ios")]
+        if let tauri::RunEvent::ExitRequested { code: None, api, .. } = &event {
+            api.prevent_exit();
+            return;
+        }
         always_on::on_run_event(app, &event);
         shortcuts::on_run_event(app, &event);
         #[cfg(mobile)]
-        phone::on_run_event(&event);
+        phone::on_run_event(app, &event);
         if matches!(
             event,
             tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
@@ -4299,7 +4421,10 @@ mod phone_link_tests {
         assert!(!CARGO.contains("tauri-plugin-deep-link"));
         assert!(!PHONE.contains("deep_link"));
         assert!(!include_str!("../tauri.conf.json").contains("deep-link"));
-        // phone.rs sends nothing to the page: no event, no script.
+        // phone.rs sends nothing to the page: no event, no script but one fixed line, on an iPad, saying it is one.
+        assert_eq!(PHONE.matches("initialization_script").count(), 1);
+        assert!(PHONE.contains("window.initialization_script(ON_IPAD)"));
+        assert!(PHONE.contains("\nconst ON_IPAD: &str = \"window.ozzieOnIPad = true;\";\n"));
         for call in [".emit", "emit_to", "eval(", "Emitter", "Channel"] {
             assert!(!PHONE.contains(call), "{call}");
         }

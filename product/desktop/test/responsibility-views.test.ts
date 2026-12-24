@@ -578,12 +578,13 @@ describe("Today: what comes to the person", () => {
     expect(at("Needs your attention")).toBeLessThan(at("Ready to review"));
     expect(at("Ready to review")).toBeLessThan(at("In progress"));
     const review = page.slice(at("Ready to review"), at("In progress"));
-    expect(review).toContain("Ready to review 2 items");
+    // A pause before the count, for a screen reader (FLO-3488 F17).
+    expect(review).toContain("Ready to review , 2 items");
     expect(review).toContain("Keep services covered: 2 things need a decision.");
     expect(review).toContain("Your morning briefing is ready.");
     const progress = page.slice(at("In progress"));
     // The same labels as everywhere else: things to decide, and Worth a look apart.
-    expect(progress).toMatch(/In progress 2 items Keeping an eye on it Started at .+ Keep services covered Next check .+ · last check: 2 things to decide and 1 worth a look/u);
+    expect(progress).toMatch(/In progress , 2 items Keeping an eye on it Started at .+ Keep services covered Next check .+ · last check: 2 things to decide and 1 worth a look/u);
     // Without the run's report the count is labeled findings.
     const unlinked = today({ next: { [keep.id]: "2026-11-20T17:00:00.000Z" }, noticed: noticed.map(i => { const copy = { ...i }; delete copy.run_id; return copy; }) });
     expect(unlinked.slice(unlinked.indexOf("In progress"))).toMatch(/Keep services covered Next check .+ · last check: 4 findings/u);

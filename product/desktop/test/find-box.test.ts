@@ -17,7 +17,7 @@ import { ANNOUNCE_AFTER_MS, FIND, FIND_EVENT, FindBox, FindRow, GROUP_ROWS, isFi
 import { useModal } from "../src/modal.js";
 import { PEOPLE_ORDER, rulesHeadings, type FindInput, type FindTarget } from "../src/find-items.js";
 import { systemWords } from "../src/church-system.js";
-import { SETTINGS_SECTIONS } from "../src/connection-page.js";
+import { settingsSections } from "../src/connection-page.js";
 import { buildSundayBrief } from "../../../core/src/sunday-brief.js";
 import { nov22Capture } from "../../../core/src/fictional-sunday.js";
 import { withFictionalOperations } from "../../../core/src/fictional-operations.js";
@@ -41,7 +41,7 @@ let listsNow: FindInput["lists"] = KEY_HOLDERS;
 const capture = withFictionalOperations(nov22Capture());
 const input = (): FindInput => ({
   words: systemWords("planning-center"), pages: [{ id: "today", label: "Today" }, { id: "sunday", label: "Services" }, { id: "connection", label: "Settings" }], settingUp: null,
-  settings: SETTINGS_SECTIONS.map(s => ({ id: s.id, label: s.label })), rules: rulesHeadings({ other: false, systemName: "Planning Center", leads: "Scheduled leads", told: false, procedures: false }),
+  settings: settingsSections(false).map(s => ({ id: s.id, label: s.label })), rules: rulesHeadings({ other: false, systemName: "Planning Center", leads: "Scheduled leads", told: false, procedures: false }),
   procedures: [], example: false, openCards: 0, genesis: null, can: { check: true, ask: true, checkSetup: true },
   lists: listsNow,
   services: [{ name: null, brief: buildSundayBrief(capture, rules, capture.completed_at, true), decisions: [], operations: sundayOperations(capture, rules, {}), names: capture.names, capture, key: k => k }],

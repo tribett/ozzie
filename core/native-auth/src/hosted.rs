@@ -414,7 +414,8 @@ pub struct Offer {
     pub plan: Option<String>,
     pub price_text: Option<String>,
     pub answers_text: Option<String>,
-    /// When not open: "closed" (ozzie.church says so, or sent something Ozzie doesn't accept) or "unreachable".
+    /// When not open: "closed" (ozzie.church says so, or sent something Ozzie doesn't accept; on a phone the app's
+    /// `managed_offer` answers "closed" without calling this) or "unreachable".
     pub reason: Option<&'static str>,
 }
 impl Offer {

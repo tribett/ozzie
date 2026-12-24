@@ -155,9 +155,8 @@ export interface KidsResult {
  *   see, until someone changes its access.
  * - `invalid-response`, `oversized`: "malformed pages are content facts, not a failing provider" (never a strike against
  *   any breaker): the same page comes back the same way next time.
- * - `not-found`: not recorded by the native check today (issue 98): a background check's 404 is recorded as
- *   `provider-failure` (`Check::fetch`), so it passes, as a failing provider can't be told from it. One recorded for one
- *   person would be a fact about that person.
+ * - `not-found`: People has no record for this person, so their background checks answer 404 (`Check::fetch`, issue 98):
+ *   a fact about that one person, which strikes no breaker.
  * - `not-requested`: People isn't part of the connection.
  * - `ok` without a body: an answer with nothing in it. The native check keeps every answered page's body, so only a
  *   check saved some other way has one, and it reads the same again.
@@ -166,7 +165,7 @@ const STANDS: ReadonlySet<string> = new Set(["denied", "invalid-response", "over
 /**
  * Every other ending may not happen next time, so its gap passes (`unfinished`): `timeout` (took too long, or the check's
  * time ran out before it started), `truncated` (pages that didn't tile: only partly read), `provider-failure` (transport,
- * a 5xx, any 404 here), `rate-limited`, `rejected` (Planning Center refused the query, 400/422: not answered, so nothing
+ * a 5xx, any other 404), `rate-limited`, `rejected` (Planning Center refused the query, 400/422: not answered, so nothing
  * about what is on file), `busy`, and anything else. A breaker that tripped records its tripping failure's reason for the
  * reads it held back, so those are sorted by that reason too. Unknown endings pass: the general warning, and a phone
  * holding a changed background check's skip, are the safe side.

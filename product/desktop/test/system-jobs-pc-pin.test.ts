@@ -142,7 +142,11 @@ const PINS: Readonly<Record<string, string>> = {
   list: "f180bac1d1478f4879bb8fc8277ad21f8834d611abecc1ef74da907bddcc7c15",
   listAlone: "8687557d261b312d1627a76b125ffaa450c9d799c4b5c88ba18774f06637e46d",
   cards: "37d06c50943f8d843547c055fa21e69f01a420a6d9fb15077e9664df72f23b75",
-  today: "25c8e49c4c8844c5ff42b0ecacfd0b8f07efb4842b675250f0570a07034338d4",
+  // Changed deliberately with FLO-3488 (Today tells the truth about time and counts, owner decisions 2026-12-18): the lede
+  // names Sunday's decisions, Needs your attention has no count, the Sunday card says when it was checked and "On Today
+  // since", no "Set aside until Monday" past Sunday's service, and a pause before each group's count. Jobs' own words and
+  // cards are unchanged. Before that, 25c8e49c4c8844c5ff42b0ecacfd0b8f07efb4842b675250f0570a07034338d4.
+  today: "fb01bceccd162699dafe870ca58c4be32159fa267d639778a225f8068d44a1a2",
   preview: "d00741522ef7d8b64083389803077b38b536ce2880dc7d6d072926ff8c6416d0",
   words: "2058482cf4ae8aa86c9040e8624f40276c6af6ec23005c2c21c54b33a37824d0",
   // Changed deliberately with the owner's decision of 2026-11-22 (jobs keep the church they were confirmed for): the

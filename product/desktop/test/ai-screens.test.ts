@@ -489,6 +489,38 @@ const allFullSize = () => {
   }
 };
 
+describe("AI on a phone asks ozzie.church nothing", () => {
+  it("the AI screens and Settings' AI section never ask ozzie.church for anything on a phone, which has no AI yet", async () => {
+    const { markPhone } = await import("../src/phone.js");
+    const PIXEL = { userAgent: "Mozilla/5.0 (Linux; Android 16; Pixel 10) AppleWebKit/537.36 Chrome/140.0 Mobile Safari/537.36", maxTouchPoints: 5 };
+    const MAC_UA = { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)", maxTouchPoints: 0 };
+    markPhone({ classList: { add: () => {} } }, PIXEL);
+    try {
+      for (const mode of ["first-run", "settings"] as const) {
+        const { calls } = await mount(base(), mode);
+        expect(calls.map(c => c.command).filter(c => c.startsWith("managed_"))).toEqual([]);
+        await unmount?.(); unmount = null;
+      }
+      const fake = fakeNative(base());
+      native.invoke = fake.invoke as never;
+      const { act } = await import("react");
+      const { createRoot } = await import("react-dom/client");
+      const root = createRoot(dom.root as unknown as Element);
+      await act(async () => { root.render(React.createElement(AiSettings, { onChange() {} })); });
+      await settle();
+      unmount = async () => { await act(async () => { root.unmount(); }); };
+      expect(fake.calls.map(c => c.command).filter(c => c.startsWith("managed_"))).toEqual([]);
+      // Nothing to press, so nothing can be asked later: the phone's one sentence and no button.
+      expect(buttons().map(b => b.textContent)).toEqual([]);
+      expect(seen()).toBe(CHOICE.phone);
+      await unmount(); unmount = null;
+    } finally { markPhone({ classList: { add: () => {} } }, MAC_UA); }
+    // On a Mac the offer is still asked for.
+    const { calls } = await mount(base());
+    expect(calls.map(c => c.command)).toContain("managed_offer");
+  });
+});
+
 describe("S6: Ozzie can do more with AI", () => {
   // Owner decision 2026-12-01 (issue 65), word for word: why AI, with examples, and what each card does.
   const WHY = ["Ask in your own words: “Who could cover Greeter this Sunday?” or “Who hasn't answered yet?”", "Have a note reworded: warmer, shorter, more casual or more formal.",
@@ -631,7 +663,7 @@ describe("S6: Ozzie can do more with AI", () => {
         // Owner, 2026-12-01: with nothing of AI's held, the one sentence, no cards and nothing to choose.
         expect(seen()).toBe("For a church on Genesis, nothing in Ozzie uses AI yet, so there's nothing to set up.");
         expect(CHOICE.genesis).toBe("For a church on Genesis, nothing in Ozzie uses AI yet, so there's nothing to set up.");
-        expect(buttons()).toEqual([]);
+        expect(buttons().map(b => b.textContent)).toEqual([]);
       } else expect(seen()).toContain("Everything else in Ozzie works without AI. With AI you can also:");
       expect(seen()).not.toContain("AI can reword a note");
       if (system === "breeze" || system === "genesis") expect(seen(), system).not.toMatch(/could cover|who could help/u);
@@ -658,7 +690,7 @@ describe("S6: Ozzie can do more with AI", () => {
     const noWayIn = () => {
       expect(seen()).not.toMatch(/AI: |With AI you can also|Ozzie can do more with AI|Choose another way|Start Ozzie's AI|choose Change|See exactly what is sent|Paste my key/u);
       // The AI line's own Change and Check (the month's "Change the limit" manages the key, so it stays).
-      expect(buttons().filter(b => b.textContent === "Change" || b.textContent === "Check")).toEqual([]);
+      expect(buttons().map(b => b.textContent).filter(t => t === "Change" || t === "Check")).toEqual([]);
     };
     // Nothing held: the sentence alone.
     await mountGenesis({ model_status: NONE });

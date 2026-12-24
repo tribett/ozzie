@@ -41,8 +41,8 @@
 // was paused during it). It decides nothing: findings, counts, notices and the native run row are worked out before
 // it and without it, and the notice is decided before the write-up is asked for. The last WRITEUPS_KEPT_PER_JOB of
 // each job are kept; a job's are forgotten when it is stopped or ends, every other church's when Ozzie switches church
-// (keepWriteupsFor), and all of them when saved checks are deleted or Planning Center is disconnected
-// (forgetAllWriteups), one still being prepared included. Nothing else reads that key: not the task record, not the
+// (keepWriteupsFor), those that read a service when Ozzie stops watching it (forgetService), and all of them when saved
+// checks are deleted or Planning Center is disconnected (forgetAllWriteups), one still being prepared included. Nothing else reads that key: not the task record, not the
 // copy for other AI apps or Siri, and never a notice.
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import {
@@ -57,7 +57,7 @@ import { isOperationsRead, type SundayCapture, type SundayRules } from "../../..
 import { applyDecisions, type SundayDecision } from "../../../core/src/sunday-decisions.js";
 import { changeStillHolds, compareSundayCheck, recordSundayCheck, type SundayChange, type SundayCheckMemory, type SundayCheckRecord } from "../../../core/src/sunday-changes.js";
 import { sundayOperations, type SundayOperations } from "../../../core/src/operations-capture.js";
-import { partKey } from "./services-merge.js";
+import { fromPartKey, partKey } from "./services-merge.js";
 import {
   alwaysFor, briefTarget, changeFindingKind, feedbackOf, foundOf, keptForBriefing, routeChanges, routeFindings, stableFindingKey, type FoundKey,
 } from "../../../core/src/finding-feedback.js";
@@ -240,6 +240,8 @@ export interface Prepared {
   allowance?: boolean;
   /** The AI company says the church's account has no credit left (native no-credit), not the run's own limit (review F5). */
   noCredit?: boolean;
+  /** Every service whose check the write-up was made from, by its Planning Center service type (WriteUp `services`). */
+  services?: readonly string[];
 }
 /**
  * Why a run has no write-up: AI help off, AI help's allowance used for now, the answer ran past what one run may use
@@ -256,6 +258,12 @@ export interface WriteUp extends Partial<Written> {
   why?: NoWriteup;
   /** written: how many times the AI was asked. */
   ai_steps?: number;
+  /**
+   * Every service whose check it was made from, by its Planning Center service type, so Stop watching one of them forgets
+   * it (owner decision 2026-12-23). Absent on one kept before this was (any service watched then may be in it), and on a
+   * church that isn't on Planning Center, where there is one service and nothing to stop.
+   */
+  services?: string[];
 }
 /** How many write-ups each job keeps. */
 export const WRITEUPS_KEPT_PER_JOB = 5;
@@ -410,6 +418,11 @@ export interface Runner {
   changes(changes: readonly SundayChange[], about?: HandedChanges): Promise<boolean>;
   /** A check the app just made (the regular Sunday check's included): runs within a couple of minutes share it. */
   captured(capture: JobCheck): void;
+  /**
+   * Plans a Stop watching forgot: a check of one shared from before is shared no more, and what jobs keep of them goes
+   * (which they looked at, what was told of them, and what a check of one found). False when some may still be kept.
+   */
+  forgetPlans?(planIds: readonly string[]): boolean;
   /** "Pause everything" changed somewhere else (the menu bar): takes effect at once, not after a running run. */
   pausedElsewhere(paused: boolean): Promise<void>;
   create(plan: Plan): Promise<Responsibility>;
@@ -425,6 +438,12 @@ export interface Runner {
   keepWriteupsFor(organization: string): void;
   /** Saved checks were deleted, or Planning Center was disconnected: every write-up is forgotten (review H, M4). */
   forgetAllWriteups(): void;
+  /**
+   * Stop watching finished for that church's service: every write-up made from its check is forgotten, one still being
+   * prepared included, and any that doesn't say what it was made from (owner decision 2026-12-23). False when one may
+   * still be kept on this device (it couldn't be written or read back): the stop is then still owed.
+   */
+  forgetService?(organization: string, serviceTypeId: string): boolean;
   /**
    * The church Ozzie uses now (null while none is connected): jobs confirmed for another one pause and are asked about;
    * one confirmed for this one resumes if a question about it was waiting; a notice held about another church is dropped.
@@ -654,6 +673,9 @@ export function createRunner(deps: RunnerDeps): ChurchRunner {
   let next: Record<string, string | null> = {};
   /** The newest live check, shared by runs that need one soon after. */
   let latest: { capture: JobCheck; at: number } | null = null;
+  /** Plans forgotten (a Stop watching finished), with the forget count then: a change queued before runs nothing. */
+  let forgets = 0;
+  const forgottenAt = new Map<string, number>();
   /** Planning Center asked Ozzie to slow down: no new check starts before this. */
   let slowUntil: string | null = null;
   const listeners = new Set<() => void>();
@@ -675,9 +697,14 @@ export function createRunner(deps: RunnerDeps): ChurchRunner {
    * never comes back. One for another church is kept but never shown (build).
    */
   let forgotten = 0;
+  /** Services whose Stop watching finished (forgetService), in the order they did: a run under way then keeps none of theirs. */
+  const servicesForgotten: { organization: string; service: string }[] = [];
+  /** Whether a write-up was made from that church's service, or doesn't say what it was made from. */
+  const madeFrom = (w: WriteUp, organization: string, service: string) =>
+    w.organization === organization && (!Array.isArray(w.services) || w.services.includes(service));
   /** A run's write-up, kept with it: the newest WRITEUPS_KEPT_PER_JOB of each job. Never read by anything that decides. */
-  const keepWriteup = (w: WriteUp, since: number) => {
-    if (since !== forgotten) return;
+  const keepWriteup = (w: WriteUp, since: { all: number; services: number }) => {
+    if (since.all !== forgotten || servicesForgotten.slice(since.services).some(f => madeFrom(w, f.organization, f.service))) return;
     const mine = [w, ...writeups.filter(x => x.responsibility_id === w.responsibility_id && x.item !== w.item)].slice(0, WRITEUPS_KEPT_PER_JOB);
     writeups = [...mine, ...writeups.filter(x => x.responsibility_id !== w.responsibility_id)].slice(0, WRITEUPS_KEPT);
   };
@@ -992,7 +1019,7 @@ export function createRunner(deps: RunnerDeps): ChurchRunner {
     if (!hooks) return { status: "skipped" };
     const started = deps.now();
     // Taken before anything is read: a forget while this run still reads Planning Center drops its write-up too (review K, L3).
-    const since = forgotten;
+    const since = { all: forgotten, services: servicesForgotten.length };
     const s = stateOf(r.id);
     // The church and system this run is for, as they are when it starts: what it says stays theirs whatever happens next.
     const own = churches[r.id];
@@ -1055,7 +1082,13 @@ export function createRunner(deps: RunnerDeps): ChurchRunner {
       if (TEMPLATES[r.template].needs.includes("operations") && !ctx.granted.includes("operations")) return await fail("denied", true);
       let capture: JobCheck;
       try { capture = await guard(check(trigger)); }
-      catch (error) { if (error === CANCELLED) throw error; if (error === FOREIGN) throw MISMATCH; return await fail(checkFailure(error), false, readWord(error)); }
+      catch (error) {
+        if (error === CANCELLED) throw error;
+        if (error === FOREIGN) throw MISMATCH;
+        // A check of a service whose Stop watching finished while it was read (proactive.ts): ends quietly, as cancelled.
+        if (error === "stopped") throw CANCELLED;
+        return await fail(checkFailure(error), false, readWord(error));
+      }
       const now = deps.now();
       // A check of another church than the one this job was confirmed for (the church changed as it started): nothing of
       // it is kept or told; the run ends as if paused, and the switch's question comes next.
@@ -1142,7 +1175,9 @@ export function createRunner(deps: RunnerDeps): ChurchRunner {
         catch (error) { if (error !== CANCELLED && !abort.signal.aborted) ready = null; else why = "stopped"; }
         why ??= !ready ? "unavailable" : ready.writeup && (ready.status === "verified" || ready.writeup.composed) ? null : whyNot(ready.code, ready.allowance, ready.noCredit);
       }
-      const about = { item: item.id, responsibility_id: r.id, run_id: grant.run_id, organization: capture.organization, at: item.at };
+      // What it was made from: as `prepare` says; with nothing written, the run's own check.
+      const services = ready?.writeup ? ready.services : isSystemCheck(capture) ? undefined : [capture.service_type_id];
+      const about = { item: item.id, responsibility_id: r.id, run_id: grant.run_id, organization: capture.organization, at: item.at, ...(services ? { services: [...services] } : {}) };
       if (why !== "off" && why !== "stopped") {
         keepWriteup(ready?.writeup && !why ? { ...about, kind: "written", ...ready.writeup, ai_steps: ready.ai_steps } : { ...about, kind: "none", why: why ?? "unavailable" }, since);
       }
@@ -1336,11 +1371,16 @@ export function createRunner(deps: RunnerDeps): ChurchRunner {
     },
     takes: changes => Boolean(hooks && listing && !listing.paused_all && hooks.context().ready && listing.items.some(r => runsFor(r, changes))),
     changes(changes, about) {
+      // Forgets so far: a change of a plan forgotten while it waited for the turn (its Stop watching finished) runs nothing.
+      const since = forgets;
       return serial(async () => {
         if (!hooks || !listing || listing.paused_all || !hooks.context().ready) return false;
+        if (about && (forgottenAt.get(about.plan_id) ?? -1) > since) return false;
         let decided = false;
         for (const r of listing.items) {
           if (listing?.paused_all) break;
+          // (And again before each job: a forget that lands while an earlier one runs ends the rest.)
+          if (about && (forgottenAt.get(about.plan_id) ?? -1) > since) break;
           if (!runsFor(r, changes)) continue;
           const result = await run(r, "change", null, [], about?.notice === true || about?.told === true, about?.told === true);
           if (about && r.template === "keep-sunday-covered" && result.status === "ok" && result.decided_for === about.plan_id) decided = true;
@@ -1351,6 +1391,36 @@ export function createRunner(deps: RunnerDeps): ChurchRunner {
       });
     },
     captured,
+    forgetPlans(planIds) {
+      if (!planIds.length) return true;
+      forgets += 1;
+      for (const p of planIds) forgottenAt.set(p, forgets);
+      if (latest && planIds.includes(latest.capture.plan_id)) latest = null;
+      const marks = new Set(planIds.map(seenMark));
+      const theirKey = (key: string) => marks.has(key) || planIds.includes(fromPartKey(key)?.plan_id ?? "");
+      // (Another church system's items and jobs have plan numbers of their own.)
+      const theirItem = (i: NoticedItem) => !i.system && planIds.includes(i.check?.plan_id ?? "");
+      const offPc = (id: string) => Object.hasOwn(churches, id) && churches[id]!.system !== "planning-center";
+      const theirState = ([id, s]: [string, Saved]) => !offPc(id) && (planIds.includes(s.memory?.latest.plan_id ?? "") || (s.reported ?? []).some(theirKey));
+      for (const [id, s] of Object.entries(saved).filter(theirState)) {
+        saved[id] = { ...s, memory: planIds.includes(s.memory?.latest.plan_id ?? "") ? null : s.memory, reported: (s.reported ?? []).filter(k => !theirKey(k)) };
+      }
+      const gone = new Set(noticed.filter(theirItem).map(i => i.id));
+      noticed = noticed.filter(i => !gone.has(i.id));
+      // A notice held for quiet hours goes with its item (one whose item went before, at a try that kept this list, too),
+      // and stands only for what it found of the services that stay: with nothing left, the morning's recheck sends none.
+      const about = new Set(noticed.map(i => i.id));
+      const theirHeld = (h: Held) => !about.has(h.item) || (h.found ?? []).some(f => theirKey(f.key));
+      held = held.filter(h => about.has(h.item)).map(h => theirHeld(h) ? { ...h, found: h.found!.filter(f => !theirKey(f.key)) } : h);
+      emit();
+      // As this device keeps them (unreadable, or a write it didn't take: maybe still there, and the stop is tried again).
+      try {
+        const stored = (key: string) => JSON.parse((deps.store.strictGet ? deps.store.strictGet(key) : deps.store.get(key)) ?? "null") as unknown;
+        return !Object.entries((stored(KEYS.state) ?? {}) as Record<string, Saved>).some(theirState)
+          && !((stored(KEYS.noticed) as { items?: NoticedItem[] } | null)?.items ?? []).some(theirItem)
+          && !((stored(KEYS.held) ?? []) as Held[]).some(theirHeld);
+      } catch { return false; }
+    },
     async pausedElsewhere(paused) {
       await refresh();
       await afterPause(paused);
@@ -1409,6 +1479,21 @@ export function createRunner(deps: RunnerDeps): ChurchRunner {
     clearOpenToday() { if (openToday) { openToday = false; emit(); } },
     // Called on every status that is disconnected, so it changes nothing visible unless there is something to forget.
     forgetAllWriteups() { forgotten++; if (writeups.length) { writeups = []; emit(); } },
+    forgetService(organization, service) {
+      servicesForgotten.push({ organization, service });
+      // As this device keeps them (unreadable: maybe still there), so a write it didn't take is never counted as
+      // forgotten, and is written again at the stop's next try.
+      const left = () => {
+        try {
+          const raw = deps.store.strictGet ? deps.store.strictGet(KEYS.writeups) : deps.store.get(KEYS.writeups);
+          return Boolean(raw) && ((JSON.parse(raw!) as { items?: WriteUp[] }).items ?? []).some(w => madeFrom(w, organization, service));
+        } catch { return true; }
+      };
+      const before = writeups.length;
+      forgetWriteups(w => !madeFrom(w, organization, service));
+      if (writeups.length !== before || left()) emit();
+      return !left();
+    },
     keepWriteupsFor(organization) {
       const before = writeups.length, was = church;
       // A switch from another church also drops one still being prepared (review G, N2).

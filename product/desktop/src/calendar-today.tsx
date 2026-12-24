@@ -95,10 +95,10 @@ function EventLine({ entry, date, zone, now, many }: { entry: CalendarEntry; dat
 export function CalendarGroup({ reads, now, zone, reading = false, onSettings, phone = false }: {
   reads: readonly CalendarRead[]; now: string; zone: string; reading?: boolean; onSettings?: (() => void) | undefined;
   /**
-   * Ozzie on a phone, "iPhone" on an iPhone and "iPad" on an iPad (issue 76; Today passes phone.ts `phoneKind()`): "this
+   * Ozzie on a phone, "iPhone" on an iPhone, "iPad" on an iPad and "tablet" on an Android tablet (issue 76; Today passes phone.ts `phoneKind()`): "this
    * phone" ("this iPhone", "this iPad") where the Mac says "this Mac".
    */
-  phone?: boolean | "iPhone" | "iPad";
+  phone?: boolean | "iPhone" | "iPad" | "tablet";
 }) {
   // Worked out again each minute, not on every tick of Today's clock.
   const minute = new Date(Math.floor(Date.parse(now) / 60_000) * 60_000).toISOString();
@@ -112,7 +112,7 @@ export function CalendarGroup({ reads, now, zone, reading = false, onSettings, p
   const cut = view.reads.filter(r => r.truncated);
   return <section className="today-group today-calendar" aria-labelledby="today-group-calendar">
     <h2 id="today-group-calendar" className="h3 today-group-h">On your calendar
-      <span className="today-count">{count === 1 ? "1 event" : `${count} events`}</span></h2>
+      <span className="today-count"><span className="sr-only">, </span>{count === 1 ? "1 event" : `${count} events`}</span></h2>
 
     {view.overlaps.map(o => <OverlapCard key={o.id} overlap={o} reads={reads} today={today} zone={zone} />)}
     {view.overlaps_cut && <p className="small">More things overlap than Ozzie shows here. Your calendar has them all.</p>}
@@ -156,5 +156,5 @@ export const TODAY_HOW = [
 ] as const;
 /** The same on a phone (issue 76): what stays private, without notices or other AI apps, which a phone doesn't have. */
 export const TODAY_STAY_PHONE = "What's on your calendars stays on this phone. Ozzie never sends it to an AI and never changes a calendar.";
-export const todayHow = (phone: boolean | "iPhone" | "iPad"): readonly string[] => phone
+export const todayHow = (phone: boolean | "iPhone" | "iPad" | "tablet"): readonly string[] => phone
   ? TODAY_HOW.map(line => onThisCalendarDevice(line === TODAY_HOW[3] ? TODAY_STAY_PHONE : line, phone)) : TODAY_HOW;

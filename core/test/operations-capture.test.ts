@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { capturePlanDate, captureRooms, operationsFromCapture, operationsNotChecked, roomsReadComplete, sundayOperations, type OperationsOptions } from "../src/operations-capture.js";
+import { capturePlanDate, captureRooms, operationsFromCapture, operationsNotChecked, partsReadWhole, partsUnread, roomsReadComplete, sundayOperations, type OperationsOptions } from "../src/operations-capture.js";
 import {
   FICTIONAL_CARDS, FICTIONAL_GROUP, FICTIONAL_ROOM, FICTIONAL_STEP, FICTIONAL_TIME_ZONE, FICTIONAL_WINDOW, FICTIONAL_WORKFLOW,
   fictionalOperations, withFictionalOperations, withFictionalOperationsOff,
@@ -336,6 +336,38 @@ describe("another service's rooms and group meetings", () => {
     const failed = edit(capture(), "people_workflow_ready_cards", r => { r.outcome = "denied"; delete r.body; });
     expect(roomsOnly(failed).not_checked).toEqual([]);
     expect(ops(failed).not_checked).toEqual(["Follow-ups in 1 workflow: Planning Center didn't allow it."]);
+  });
+
+  it("names each part read whole, found something or not, and never one that failed or is out of date (FLO-3488 F3)", () => {
+    // Every read answered: both parts, though follow-ups found something.
+    expect(partsReadWhole(ops())).toEqual(["rooms", "follow-ups"]);
+    // A clean rooms read with nothing booked is read whole: no overlap there is no overlap.
+    const quiet = edit(capture(), "calendar_resource_bookings", r => { (r.body as { data: unknown[] }).data = []; });
+    expect(partsReadWhole(roomsOnly(quiet))).toEqual(["rooms"]);
+    // The room list refused while follow-ups found something: follow-ups only.
+    const noRooms = edit(capture(), "calendar_rooms", r => { r.outcome = "denied"; delete r.body; });
+    expect(ops(noRooms).result!.findings.length).toBeGreaterThan(0);
+    expect(partsReadWhole(ops(noRooms))).toEqual(["follow-ups"]);
+    // Follow-ups refused: rooms only.
+    const noCards = edit(capture(), "people_workflow_ready_cards", r => { r.outcome = "denied"; delete r.body; });
+    expect(partsReadWhole(ops(noCards))).toEqual(["rooms"]);
+    // Out of date, or nothing at all: none.
+    const live = { ...capture(), kind: "live" as const };
+    expect(partsReadWhole(ops(live, none, { now: "2030-01-01T00:00:00Z" }))).toEqual([]);
+    expect(partsReadWhole(null)).toEqual([]);
+  });
+
+  it("names each part it set out to read and couldn't read whole, never one left out (FLO-3488 F3, F19)", () => {
+    expect(partsUnread(ops())).toEqual([]);
+    expect(partsUnread(ops(edit(capture(), "calendar_rooms", r => { r.outcome = "denied"; delete r.body; })))).toEqual(["rooms"]);
+    expect(partsUnread(ops(edit(capture(), "people_workflow_ready_cards", r => { r.outcome = "denied"; delete r.body; })))).toEqual(["follow-ups"]);
+    // Out of date: every part it read.
+    expect(partsUnread(ops({ ...capture(), kind: "live" }, none, { now: "2030-01-01T00:00:00Z" }))).toEqual(["rooms", "follow-ups"]);
+    // Left out (another service holds the day's rooms), or never requested: nothing unknown.
+    expect(partsUnread(ops(capture(), none, { rooms: false }))).toEqual([]);
+    expect(partsUnread(roomsOnly(edit(capture(), "people_workflow_ready_cards", r => { r.outcome = "denied"; delete r.body; })))).toEqual([]);
+    expect(partsUnread(ops(notRequested()))).toEqual([]);
+    expect(partsUnread(null)).toEqual([]);
   });
 
   it("without rooms too (an earlier service holds that day's rooms): group meetings only, nothing clear, read when its groups were", () => {

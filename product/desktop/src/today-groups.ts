@@ -1,5 +1,5 @@
-// Today's three groups, and setting an item aside until tomorrow or Monday. Pure apart from the small
-// store at the end.
+// Today's three groups, and setting an item aside until later today, tomorrow or Monday, never past the item's own
+// deadline. Pure apart from the small store at the end.
 //
 //   Needs your attention: a finding that needs the person's decision, or something only the person can
 //     fix. An email that disagrees with the calendar, Sunday things to decide, something Ozzie noticed
@@ -74,6 +74,16 @@ export interface TodayItem {
   state: ItemState;
   /** When it started waiting for the person, or (under way) when it started; null shows no age. */
   since: string | null;
+  /**
+   * `since` is only when this Mac first showed it on Today (FLO-3488 F19): its age says "On Today since", never "Waiting
+   * since", because when the finding was first detected isn't known here.
+   */
+  onToday?: true;
+  /**
+   * When it stops mattering: the event's start, or the service's first time (FLO-3488 F9). Setting it aside never brings
+   * it back after this; null or absent when it has none.
+   */
+  deadline?: string | null;
   /** A fictional item is shown at its own fixed clock, never this Mac's. */
   clock?: { now: string; zone: string };
   subject: TodaySubject;
@@ -88,6 +98,8 @@ export interface TodaySunday {
   decisions: number;
   /** Positions with a request Planning Center records as sent and not yet accepted. */
   answers: string[];
+  /** The service's first start time still to come, if one was read: what Sunday's items can't be set aside past. */
+  starts_at?: string | null;
   /**
    * Set for a church system that doesn't share how many people each role needs (round 5): Ozzie can't say whether the
    * service is covered, so Today never calls it clear. `needsYou`: someone hasn't answered, or a role has nobody who said
@@ -105,9 +117,9 @@ export interface RegularCheck {
   /**
    * Ozzie is on a phone (issue 76), which pauses it soon after it is left: a check runs when it is opened once the interval
    * has passed, so its line says that and the next check's time as the earliest one (review 3, M1). "iPad" on an iPad
-   * (phone.ts phoneKind), which its line calls that, and "iPhone" on an iPhone (review round 2, W2).
+   * (phone.ts phoneKind), which its line calls that, "iPhone" on an iPhone (review round 2, W2) and "tablet" on an Android tablet.
    */
-  phone?: boolean | "iPad" | "iPhone";
+  phone?: boolean | "iPad" | "iPhone" | "tablet";
   /**
    * A phone whose checks while Ozzie is closed are on (closed-checks.ts; Android's since slice 4, an iPhone's or iPad's
    * since slice 5): its line says so, and that the phone decides when the next one comes (mobile-checks-while-closed.md
@@ -166,6 +178,7 @@ function onSundayCard(item: NoticedItem, sunday: TodaySunday | null): sunday is 
 export function todayItems(input: TodayInput): TodayItem[] {
   const items: TodayItem[] = [];
   const seen = (id: string) => input.firstSeen[id] ?? input.now;
+  const sundayDeadline = input.sunday?.starts_at ?? null;
   const view = input.watch;
   const known = new Map((view?.items ?? []).map(r => [r.id, r]));
   // A report from a responsibility that has ended, or one Ozzie no longer keeps, isn't current work.
@@ -191,14 +204,17 @@ export function todayItems(input: TodayInput): TodayItem[] {
       if (!foldedIntoSunday || item.at > foldedIntoSunday.at) foldedIntoSunday = item;
       continue;
     }
-    noticed.push({ id: `noticed:${item.id}`, state: reportState(item), since: item.at, subject: { type: "noticed", item } });
+    // A report of the Sunday on the card, not folded into it, is due when that Sunday is (FLO-3488 F9).
+    const due = SUNDAY_CARD.has(item.template) && item.check && item.check.plan_id === (input.sunday as TodaySunday | null)?.plan_id ? { deadline: sundayDeadline } : {};
+    noticed.push({ id: `noticed:${item.id}`, state: reportState(item), since: item.at, ...due, subject: { type: "noticed", item } });
   }
 
   if (input.attention) {
     const { zone, evaluated_at } = input.attention;
     for (const finding of input.attention.findings) {
       const received = input.attention.messages.filter(m => finding.source_ids.includes(m.id)).map(m => m.received_at).sort()[0];
-      items.push({ id: `email:${safeId(finding.id)}`, state: "needs-decision", since: received ?? finding.imported_at, clock: { now: evaluated_at, zone }, subject: { type: "email", finding } });
+      items.push({ id: `email:${safeId(finding.id)}`, state: finding.uncertain ? "needs-you" : "needs-decision", since: received ?? finding.imported_at, clock: { now: evaluated_at, zone },
+        deadline: finding.start_at, subject: { type: "email", finding } });
     }
   }
   // Asked whether or not a check is on screen: Ozzie keeps reading last week's plan meanwhile, and this never ends by
@@ -211,16 +227,17 @@ export function todayItems(input: TodayInput): TodayItem[] {
   } else if (input.sunday.decisions > 0) {
     const id = `sunday:${input.sunday.plan_id}`;
     const writeup = foldedIntoSunday ? view?.writeups[foldedIntoSunday.id] ?? null : null;
-    items.push({ id, state: "needs-decision", since: seen(id), subject: { type: "sunday", decisions: input.sunday.decisions, noticed: foldedIntoSunday, writeup } });
+    items.push({ id, state: "needs-decision", since: seen(id), onToday: true, deadline: sundayDeadline,
+      subject: { type: "sunday", decisions: input.sunday.decisions, noticed: foldedIntoSunday, writeup } });
   } else if (input.sunday.unknownNeed?.needsYou) {
     const id = `roster:${input.sunday.plan_id}`;
-    items.push({ id, state: "needs-you", since: seen(id), subject: { type: "roster" } });
+    items.push({ id, state: "needs-you", since: seen(id), onToday: true, deadline: sundayDeadline, subject: { type: "roster" } });
   }
   items.push(...noticed);
   // A job paused by a switch of church waits on the person: one question each, until it is answered.
   for (const question of view?.questions ?? []) {
     const id = `job-question:${question.responsibility_id}`;
-    items.push({ id, state: "needs-you", since: seen(id), subject: { type: "job-question", question } });
+    items.push({ id, state: "needs-you", since: seen(id), onToday: true, subject: { type: "job-question", question } });
   }
   for (const [rid, item] of access) {
     // A later check that finished shows the access is there now.
@@ -240,7 +257,7 @@ export function todayItems(input: TodayInput): TodayItem[] {
   }
   if (input.sunday && input.sunday.answers.length) {
     const id = `answers:${input.sunday.plan_id}`;
-    items.push({ id, state: "waiting-answer", since: seen(id), subject: { type: "answers", positions: input.sunday.answers } });
+    items.push({ id, state: "waiting-answer", since: seen(id), onToday: true, subject: { type: "answers", positions: input.sunday.answers } });
   }
   return items;
 }
@@ -256,7 +273,10 @@ export function groupToday(items: readonly TodayItem[], setAside: Readonly<Recor
   for (const item of items) {
     const group = GROUP_OF[item.state];
     const until = setAside[item.id];
-    if (until && CAN_SET_ASIDE[group] && ms(until) > ms(now)) out.setAside.push({ item, until });
+    // Never kept aside past an hour before its deadline, whenever it was set aside (FLO-3488 F9): one set aside before the
+    // deadline was known, or before it moved earlier, comes back then.
+    // Once the deadline itself has passed, a time set aside then is kept, as the choices offered then are.
+    if (until && CAN_SET_ASIDE[group] && ms(until) > ms(now) && !backByDeadline(item, now)) out.setAside.push({ item, until });
     else out[group].push(item);
   }
   out.setAside.sort((a, b) => a.until.localeCompare(b.until));
@@ -269,42 +289,96 @@ const zoneOr = (zone: string) => isTimeZone(zone) ? zone : "UTC";
 const daysBetween = (from: string, to: string) => Math.round((ms(`${to}T00:00:00Z`) - ms(`${from}T00:00:00Z`)) / DAY_MS);
 const clock = (iso: string, zone: string) => new Date(iso).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: zoneOr(zone) });
 
-/** An item's age in plain words, by calendar day on `zone`'s clock: "Waiting since 8:15 AM", "Waiting 4 days". */
-export function ageText(item: Pick<TodayItem, "since" | "state">, now: string, zone: string): string | null {
+/**
+ * An item's age in plain words, by calendar day on `zone`'s clock: "Waiting since 8:15 AM", "Waiting 4 days". An item
+ * whose time is only when this Mac first showed it says so (FLO-3488 F19): "On Today since 8:15 AM", "On Today for 4 days".
+ */
+export function ageText(item: Pick<TodayItem, "since" | "state" | "onToday">, now: string, zone: string): string | null {
   if (!item.since || !Number.isFinite(ms(item.since)) || !Number.isFinite(ms(now))) return null;
   const since = ms(item.since) > ms(now) ? now : item.since;
   const z = zoneOr(zone);
   const days = daysBetween(localDate(since, z), localDate(now, z));
   if (item.state === "under-way") return days <= 0 ? `Started at ${clock(since, z)}` : days === 1 ? "Started yesterday" : `Started ${days} days ago`;
+  if (item.onToday) return days <= 0 ? `On Today since ${clock(since, z)}` : days === 1 ? "On Today since yesterday" : `On Today for ${days} days`;
   return days <= 0 ? `Waiting since ${clock(since, z)}` : days === 1 ? "Waiting since yesterday" : `Waiting ${days} days`;
 }
 
-/** "Set aside until tomorrow" and, unless tomorrow is Monday, "until Monday": the start of that day on `zone`'s clock. */
-export function setAsideChoices(now: string, zone: string): { label: string; until: string }[] {
+/** A whole hour said plainly: "11 AM", "3 PM" (with its minutes when it has any: "9:30 AM"). */
+const hourText = (iso: string, zone: string) => new Date(iso).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: zoneOr(zone) }).replace(/:00(?=\s)/u, "");
+/**
+ * The day an event falls on, said from `now` on `zone`'s clock (FLO-3488 F1): "tonight" or "today" (before 5 PM),
+ * "tomorrow", "yesterday", the weekday within the coming week, else the weekday and date.
+ */
+export function eventDayText(start: string, now: string, zone: string): string {
+  const z = zoneOr(zone);
+  const days = daysBetween(localDate(now, z), localDate(start, z));
+  if (days === 0) return Number(new Date(start).toLocaleString("en-US", { hour: "numeric", hourCycle: "h23", timeZone: z })) >= 17 ? "tonight" : "today";
+  if (days === 1) return "tomorrow";
+  if (days === -1) return "yesterday";
+  const weekday = new Date(start).toLocaleDateString("en-US", { weekday: "long", timeZone: z });
+  return days > 1 && days < 7 ? weekday : `${weekday}, ${new Date(start).toLocaleDateString("en-US", { month: "long", day: "numeric", timeZone: z })}`;
+}
+
+/** A set-aside item is back at least this long before its deadline, so there is still time to act on it. */
+export const BACK_BEFORE_DEADLINE_MS = 3_600_000;
+/** Within the hour before an item's deadline (and before it): never kept aside then, whatever time it was set aside until. */
+export const backByDeadline = (item: Pick<TodayItem, "deadline">, now: string): boolean =>
+  Boolean(item.deadline) && Number.isFinite(ms(item.deadline!)) && ms(now) >= ms(item.deadline!) - BACK_BEFORE_DEADLINE_MS && ms(now) < ms(item.deadline!);
+/**
+ * What an item's stored set-aside time becomes once its deadline is known (FLO-3488 F9): "back" within the hour before it,
+ * an hour before it while that is still to come and the stored time is later, or null to keep it. Written as soon as it is
+ * known, so a person who closes Ozzie meanwhile still finds it back by then.
+ */
+export function deadlineCap(item: Pick<TodayItem, "deadline">, until: string, now: string): "back" | string | null {
+  if (!item.deadline || !Number.isFinite(ms(item.deadline)) || ms(item.deadline) <= ms(now)) return null;
+  const latest = ms(item.deadline) - BACK_BEFORE_DEADLINE_MS;
+  if (ms(until) <= latest) return null;
+  return ms(now) >= latest ? "back" : new Date(latest).toISOString();
+}
+/** "Set aside until 11 AM" is the first whole hour at least this long from now. */
+const LATER_TODAY_MS = 2 * 3_600_000;
+/**
+ * "Set aside until tomorrow" and, unless tomorrow is Monday, "until Monday": the start of that day on `zone`'s clock.
+ * With a `deadline` still to come (FLO-3488 F9), only a return at least an hour before it is offered, so nothing is hidden
+ * past the point it matters (a Nursery gap past Sunday's service); when that leaves out tomorrow, a time later today is
+ * offered in its place ("Set aside until 11 AM"), if one fits. A deadline already past limits nothing.
+ */
+export function setAsideChoices(now: string, zone: string, deadline: string | null = null): { label: string; until: string }[] {
   const z = zoneOr(zone);
   const today = localDate(now, z);
   const tomorrow = addDays(today, 1);
+  const latest = deadline && Number.isFinite(ms(deadline)) && ms(deadline) > ms(now) ? ms(deadline) - BACK_BEFORE_DEADLINE_MS : Infinity;
   const choices = [{ label: "Set aside until tomorrow", until: localDay(tomorrow, z)?.starts_at }];
   if (weekdayOf(tomorrow) !== 1) {
     const monday = addDays(today, (1 - weekdayOf(today) + 7) % 7 || 7);
     choices.push({ label: weekdayOf(today) === 1 ? "Set aside until next Monday" : "Set aside until Monday", until: localDay(monday, z)?.starts_at });
   }
-  return choices.filter((c): c is { label: string; until: string } => Boolean(c.until));
+  const fits = choices.filter((c): c is { label: string; until: string } => Boolean(c.until) && ms(c.until!) <= latest);
+  if (fits.length || latest === Infinity) return fits;
+  // Later today: the first whole hour at least two hours away, still today and still an hour before the deadline.
+  // (In a zone a half hour off UTC that hour is at :30 on its clock, and is said with its minutes.)
+  const hour = new Date(Math.ceil((ms(now) + LATER_TODAY_MS) / 3_600_000) * 3_600_000).toISOString();
+  return localDate(hour, z) === today && ms(hour) <= latest ? [{ label: `Set aside until ${hourText(hour, z)}`, until: hour }] : [];
 }
 
-/** When a set-aside item comes back: "Back tomorrow", "Back Monday". */
+/** When a set-aside item comes back: "Back at 11 AM", "Back tomorrow", "Back Monday". */
 export function backText(until: string, now: string, zone: string): string {
   const z = zoneOr(zone);
   const days = daysBetween(localDate(now, z), localDate(until, z));
-  if (days <= 0) return "Back soon";
+  if (days <= 0) return ms(until) > ms(now) ? `Back at ${hourText(until, z)}` : "Back soon";
   if (days === 1) return "Back tomorrow";
   const weekday = new Date(until).toLocaleDateString("en-US", { weekday: "long", timeZone: z });
   return days < 7 ? `Back ${weekday}` : `Back ${weekday}, ${new Date(until).toLocaleDateString("en-US", { month: "long", day: "numeric", timeZone: z })}`;
 }
 
 const every = (minutes: number) => minutes === 60 ? "every hour" : minutes % 60 === 0 ? `every ${minutes / 60} hours` : `every ${minutes} minutes`;
-const at = (iso: string, now: string, zone: string) => localDate(iso, zoneOr(zone)) === localDate(now, zoneOr(zone)) ? clock(iso, zone)
-  : `${new Date(iso).toLocaleDateString("en-US", { weekday: "short", timeZone: zoneOr(zone) })} ${clock(iso, zone)}`;
+const at = (iso: string, now: string, zone: string) => {
+  const z = zoneOr(zone), days = Math.abs(daysBetween(localDate(now, z), localDate(iso, z)));
+  if (days === 0) return clock(iso, zone);
+  // A week or more away, a weekday alone would read as this week's: the date is said (FLO-3488 review).
+  return days < 6 ? `${new Date(iso).toLocaleDateString("en-US", { weekday: "short", timeZone: z })} ${clock(iso, zone)}`
+    : `${new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: z })}, ${clock(iso, zone)}`;
+};
 /**
  * What the regular Sunday check is doing, in one line (audit item 24): "Checks Planning Center every hour while Ozzie is
  * open. Last checked 9:06 AM. Next check 10:06 AM."
@@ -321,6 +395,19 @@ export function regularLine(c: RegularCheck, now: string, zone: string, source =
     // with checks while closed on, when the phone decides (2.8).
     : ` ${c.retrying ? "Trying again at" : "Next check"} ${at(c.next, now, zone)}${c.closed ? `, or later: your ${typeof c.phone === "string" ? c.phone : "phone"} decides` : ", or when you next open Ozzie after that"}.` : "";
   return `${how}${last}${next}`;
+}
+/** When a service was checked (FLO-3488 F2), as the regular check's line says it: "Checked 8:06 AM", "Checked Thu 10:00 AM". */
+export const checkedText = (completed: string, now: string, zone: string) => `Checked ${at(completed, now, zone)}`;
+/** A check this much past the regular check's interval is old: the scheduled one is late, not just due. */
+const OLD_AFTER_INTERVAL_MS = 10 * 60_000;
+/**
+ * Whether a service's check is older than the regular check's usual interval (FLO-3488 F2), so Today says it in the
+ * attention colour with "Check now". Never without a regular check (the fictional example's check is as written).
+ */
+export function checkIsOld(completed: string, now: string, regular: RegularCheck | null | undefined): boolean {
+  // Only while the regular check runs: disconnected or paused, no check is due, so none is late.
+  if (!regular?.ready || regular.paused || !Number.isFinite(ms(completed)) || !Number.isFinite(ms(now))) return false;
+  return ms(now) - ms(completed) > regular.intervalMinutes * 60_000 + OLD_AFTER_INTERVAL_MS;
 }
 /** A scheduled check missed in the last day, said plainly with when, and when it looked again if it has. */
 export function regularMissedText(c: RegularCheck, now: string, zone: string): string | null {
@@ -349,7 +436,16 @@ export function progressEmptyText(regular: RegularCheck | null | undefined, exam
 }
 
 /** One decision Today names (audit item 17): its words, the Sunday card it opens, and whether that card lists people. */
-export interface DecisionLine { key: string; text: string; people: boolean; count?: number }
+export interface DecisionLine {
+  key: string; text: string; people: boolean; count?: number;
+  /**
+   * The line's own identity, for what a later check is compared by (FLO-3488 F3): its key, or for a second line with the
+   * same key (two "Greeter" roles a B1 Church or Breeze plan keeps apart) the key and its place among them.
+   */
+  slot?: string;
+  /** How many people the line says are still needed, where it says one: what a later check is compared by (FLO-3488 F3). */
+  size?: number;
+}
 /** At most this many decisions are named on Today; the rest are counted, "and 2 more on Sunday". */
 export const DECISIONS_NAMED = 5;
 type Decided = { finding: { key: string; kind: string; tone: string; position?: { name: string; team_id?: string; interval: { starts_at: string } | null }; remaining?: number;
@@ -367,7 +463,7 @@ const more = (n: number) => n === 1 ? "1 more person needed" : `${n} more people
 export function decisionLines(items: readonly Decided[], ops: { rooms: number; followUps: number }, zone: string, d: DayWords = SUNDAY_WORDS,
   services?: TeamServices, rooms?: readonly { key: string; service: string | null; count: number }[],
   /** How many are named: DECISIONS_NAMED on the Mac's Sunday card; a phone's Today lists every one (phone-today.tsx). */
-  limit = DECISIONS_NAMED): { named: DecisionLine[]; more: number } {
+  limit = DECISIONS_NAMED): { named: DecisionLine[]; more: number; values: Record<string, number>; hidden: Record<string, number> } {
   const z = zoneOr(zone);
   const at = (iso: string) => new Date(iso).toLocaleString("en-US", { weekday: "short", hour: "numeric", minute: "2-digit", timeZone: z });
   const lines: DecisionLine[] = items.filter(i => i.state !== "resolved" && i.finding.tone === "decision").map(({ finding: f }) => {
@@ -380,11 +476,11 @@ export function decisionLines(items: readonly Decided[], ops: { rooms: number; f
     switch (f.kind) {
       case "needs-people": {
         // A system that ties no team to its roles (Breeze) lists no one: the line says nothing about a team.
-        if (!f.people) return { key: f.key, text: `${role}: ${more(f.remaining ?? 1)}${tail}.`, people: false };
+        if (!f.people) return { key: f.key, text: `${role}: ${more(f.remaining ?? 1)}${tail}.`, people: false, size: f.remaining ?? 1 };
         const clear = f.people.suggestions.length;
         const team = clear === 0 ? "no one else on the team is clear" : clear === 1 ? "1 on the team is clear" : `${clear} on the team are clear`;
         return { key: f.key, text: `${role}: ${more(f.remaining ?? 1)}${tail}. ${team.charAt(0).toUpperCase()}${team.slice(1)}${f.position?.interval ? " for that time" : ""}.`,
-          people: clear + (f.people?.conflicts.length ?? 0) > 0 };
+          people: clear + (f.people?.conflicts.length ?? 0) > 0, size: f.remaining ?? 1 };
       }
       case "too-few-confirmed": return { key: f.key, text: `${role}: fewer confirmed people than your rule asks${tail}.`, people: false };
       // As Planning Center People shows it (core kids-rules.ts `check`), never whose (review P, L7).
@@ -402,13 +498,112 @@ export function decisionLines(items: readonly Decided[], ops: { rooms: number; f
     lines.push({ key: r.key, text: r.service ? `At ${r.service}, ${text.charAt(0).toLowerCase()}${text.slice(1)}` : text, people: false, count: r.count });
   }
   if (ops.followUps) lines.push({ key: "follow-ups", text: ops.followUps === 1 ? "A follow-up has no owner and is past due." : `${ops.followUps} follow-ups have no owner and are past due.`, people: false, count: ops.followUps });
+  const seen = new Map<string, number>();
+  for (const l of lines) { const n = seen.get(l.key) ?? 0; seen.set(l.key, n + 1); l.slot = n ? `${l.key}#${n}` : l.key; }
   const named = lines.slice(0, limit);
   const total = lines.reduce((n, l) => n + (l.count ?? 1), 0);
-  return { named, more: total - named.reduce((n, l) => n + (l.count ?? 1), 0) };
+  // Every line, named or not, by what it says: what the next check is compared with (FLO-3488 F3).
+  const values = Object.fromEntries(lines.map(l => [l.slot!, l.size ?? l.count ?? 1]));
+  // The lines past the named ones, each by how many decisions it stands for: "And N more" counts its changed ones too.
+  const hidden = Object.fromEntries(lines.slice(limit).map(l => [l.slot!, l.count ?? 1]));
+  return { named, more: total - named.reduce((n, l) => n + (l.count ?? 1), 0), values, hidden };
+}
+
+/**
+ * The Sunday as Today last showed it (FLO-3488 F3): each service's check, each decision line's number, and the lines a
+ * newer check of their service changed or added since, each with what it was (null: new) and the check Today last showed
+ * it at with that number. Kept on this Mac until the person opens Services, which clears the marks and keeps what it
+ * shows as shown. Keys and numbers only, never a name.
+ */
+export interface SundayShown {
+  plan_id: string; checked_at: string; values: Record<string, number>;
+  marks: Record<string, { was: number | null; at: string }>;
+  /** Each service's own check, by its plan id ("" the first service's): each line is compared by its own service's. */
+  checks?: Record<string, string>;
+}
+/**
+ * The service a line belongs to: another service's plan id (services-merge.ts partKey), or "" for the first service's. A
+ * second line of one key (decisionLines' slot "key#1") belongs where its key does.
+ */
+export function partOf(key: string): string {
+  if (!key.startsWith('["service",')) return "";
+  try { const k = JSON.parse(key.replace(/#\d+$/u, "")) as unknown; return Array.isArray(k) && typeof k[1] === "string" ? k[1] : ""; } catch { return ""; }
+}
+/**
+ * Today showing `next`: each line is compared with what was shown by its own service's check. A newer check of its
+ * service that changed or added it marks it, keeping what it was before the first unseen change (a line that goes back to
+ * it loses its mark). The same check with other numbers (the person's own decisions on Services) is taken unmarked; an
+ * older check (a saved copy opened again) changes nothing; a service not shown before starts where it is, unmarked (its
+ * check reaching the page after the first service's is no change). A line missing now (rooms and follow-ups go stale
+ * before the next check) keeps its number and mark. Another plan starts again with no marks.
+ */
+/** What Today shows, to compare: `unknown` names the lines this check couldn't read (rooms or follow-ups), whose absence is no change. */
+export type SundayToShow = Omit<SundayShown, "marks"> & { unknown?: readonly string[] | undefined };
+export function compareShown(prev: SundayShown | null, next: SundayToShow): SundayShown {
+  const after = next.checks ?? { "": next.checked_at };
+  if (!prev || prev.plan_id !== next.plan_id) return { plan_id: next.plan_id, checked_at: next.checked_at, values: { ...next.values }, marks: {}, checks: { ...after } };
+  const before = prev.checks ?? { "": prev.checked_at };
+  const checks = { ...before };
+  for (const [part, t] of Object.entries(after)) if (!checks[part] || ms(t) > ms(checks[part]!)) checks[part] = t;
+  // A line missing now keeps its number and mark while its service's check is the same (rooms and follow-ups go stale
+  // before the next check); a newer check of its service without it has settled it, so it goes.
+  const settled = (key: string) => {
+    if (next.unknown?.includes(key)) return false;
+    const part = partOf(key), was = before[part], is = after[part];
+    return was !== undefined && is !== undefined && ms(is) > ms(was);
+  };
+  const values = Object.fromEntries(Object.entries(prev.values).filter(([key]) => Object.hasOwn(next.values, key) || !settled(key)));
+  const marks: SundayShown["marks"] = Object.fromEntries(Object.entries(prev.marks).filter(([key]) => !Object.hasOwn(next.values, key) && !settled(key)));
+  for (const [key, n] of Object.entries(next.values)) {
+    const part = partOf(key), was = before[part], is = after[part] ?? next.checked_at;
+    const kept = prev.marks[key];
+    if (was === undefined) { values[key] = n; continue; }
+    if (ms(is) < ms(was)) { if (kept) marks[key] = kept; continue; }
+    const old = Object.hasOwn(prev.values, key) ? prev.values[key]! : null;
+    values[key] = n;
+    if (kept) { if (kept.was !== n) marks[key] = kept; }
+    else if (ms(is) > ms(was) && old !== n) marks[key] = { was: old, at: was };
+  }
+  const checked_at = Object.values(checks).reduce((a, b) => ms(b) > ms(a) ? b : a, next.checked_at);
+  return { plan_id: next.plan_id, checked_at, values, marks, checks };
+}
+/** Each service's check, by plan id ("" the first service's), as compareShown takes them. */
+export const serviceChecks = (main: string, others: readonly { plan_id: string; completed_at: string }[] = []): Record<string, string> =>
+  Object.fromEntries([["", main], ...others.map(o => [o.plan_id, o.completed_at])]);
+/** The check a Sunday card is compared by (FLO-3488 F3): the newest of its services', so one read later is a newer check. */
+export const newestCheck = (main: string, others: readonly string[] = []): string =>
+  [main, ...others].reduce((a, b) => ms(b) > ms(a) ? b : a);
+/** When the Sunday card's services were checked (FLO-3488 F2): the oldest of them, so an old one is never hidden by a new one. */
+export const oldestCheck = (main: string, others: readonly string[] = []): string =>
+  [main, ...others].reduce((a, b) => ms(b) < ms(a) ? b : a);
+/**
+ * A service's times still to come, as instants in order: its times, or a plan with several only its first (brief.ts). A
+ * service with a date and no time of day (Breeze) is due at its day's start, and on that day by its end, so nothing is
+ * set aside past it.
+ */
+export function firstStart(services: readonly { times?: readonly string[] | null | undefined; time_zone?: string | null | undefined;
+  plan: { starts_at?: string | null | undefined; date?: string | null | undefined } }[], now: string): string | null {
+  const untimed = (b: (typeof services)[number]): string[] => {
+    const day = b.plan.date && b.time_zone ? localDay(b.plan.date, b.time_zone) : null;
+    return day ? [ms(day.starts_at) > ms(now) ? day.starts_at : day.ends_at] : [];
+  };
+  const starts = services.flatMap(b => b.times?.length ? b.times : b.plan.starts_at ? [b.plan.starts_at] : untimed(b))
+    .filter(t => Number.isFinite(ms(t)) && ms(t) > ms(now)).sort((a, b) => ms(a) - ms(b));
+  return starts[0] ?? null;
+}
+/** A marked line's words: "New", or "Changed since the 10:00 AM check (was 1)" (the check's day too when it wasn't today). */
+export function markText(mark: { was: number | null; at: string }, now: string, zone: string): string {
+  return mark.was === null ? "New" : `Changed since the ${at(mark.at, now, zone)} check (was ${mark.was})`;
 }
 
 /** The count beside a group's heading: items, never people. */
 export const countText = (n: number) => `${n} ${n === 1 ? "item" : "items"}`;
+
+/**
+ * A decision the lede names (FLO-3488 F4): what it is about, and for a count of them, how many ("Sunday has 3"). `plural`:
+ * the subject takes "have" or "need" ("Your services have 3").
+ */
+export interface LedeDecision { subject: string; n?: number; plural?: boolean }
 
 /**
  * Sunday's count wherever it shows (the sidebar, the Sunday card): things to decide, from `sundayShownCount` so it
@@ -425,10 +620,23 @@ export const notesReadyText = (n: number) => `Ozzie has ${n === 1 ? "a note" : `
  * The line under the page title, from the counts alone. `unknownNeed`: the service is on a church system that doesn't
  * share how many people each role needs, so nothing on it is said to need nobody (release review L3).
  */
-export function ledeText(g: Pick<Grouped, "attention" | "review" | "progress">, unknownNeed = false): string {
-  const a = g.attention.length, r = g.review.length;
+export function ledeText(g: Pick<Grouped, "attention" | "review" | "progress">, unknownNeed = false,
+  /**
+   * The decisions among the items that need attention, by what they are about (FLO-3488 F4), so the lede counts what the
+   * cards count: "Tonight's volunteer orientation needs a decision. Sunday has 3." Every other item is counted as before.
+   */
+  decision: (item: TodayItem) => LedeDecision | null = () => null): string {
+  const decisions = g.attention.map(decision).filter((d): d is LedeDecision => d !== null);
+  const a = g.attention.length - decisions.length, r = g.review.length;
+  const said: string[] = [];
+  for (const d of decisions) {
+    if (d.n === undefined) said.push(`${d.subject} ${d.plural ? "need" : "needs"} a decision.`);
+    // The first number said says what it counts; one after a decision is already said needs no more words.
+    else said.push(`${d.subject} ${d.plural ? "have" : "has"} ${said.length ? d.n : sundayCountText(d.n)}.`);
+  }
   const parts = [
-    ...(a ? [`${a} ${a === 1 ? "thing needs" : "things need"} your attention.`] : []),
+    ...said,
+    ...(a ? [`${a} ${said.length ? "other " : ""}${a === 1 ? "thing needs" : "things need"} your attention.`] : []),
     ...(r ? [`${r} ${r === 1 ? "is" : "are"} ready to review.`] : []),
   ];
   return parts.length ? parts.join(" ") : unknownNeed ? "Nothing Ozzie can check needs you right now." : "Nothing needs you right now.";
@@ -438,8 +646,32 @@ export function ledeText(g: Pick<Grouped, "attention" | "review" | "progress">, 
 
 const SET_ASIDE = "ozzie.today.set-aside.v1";
 const FIRST_SEEN = "ozzie.today.first-seen.v1";
+const SUNDAY_SHOWN = "ozzie.today.sunday-shown.v1";
+/** When each item first seen here left Today, while it is away (FLO-3488 F19). */
+const GONE = "ozzie.today.gone.v1";
+/** The lines each item's check couldn't read the last time it was on Today (FLO-3488 F19, Fable round 10). */
+const UNREAD_THEN = "ozzie.today.unread-then.v1";
+/** A finding's key (its JSON: kind, ids and role) or a plan id, as kept: printable, and not too long. */
+const KEY = /^[^\p{Cc}]{1,300}$/u;
+const counted = (n: unknown): n is number => typeof n === "number" && Number.isInteger(n) && n >= 0 && n < 100_000;
+function readShown(store: KeyValueStore): SundayShown | null {
+  try {
+    const raw = JSON.parse(store.get(SUNDAY_SHOWN) ?? "null") as { version?: unknown; shown?: Partial<SundayShown> } | null;
+    const s = raw?.version === 1 ? raw.shown : null;
+    if (!s || typeof s.plan_id !== "string" || !KEY.test(s.plan_id) || typeof s.checked_at !== "string" || !Number.isFinite(ms(s.checked_at))
+      || !s.values || typeof s.values !== "object" || !s.marks || typeof s.marks !== "object") return null;
+    const values = Object.fromEntries(Object.entries(s.values).filter(([k, n]) => KEY.test(k) && counted(n)).slice(0, KEPT));
+    const marks = Object.fromEntries(Object.entries(s.marks as Record<string, { was?: unknown; at?: unknown } | null>)
+      .filter(([k, m]) => KEY.test(k) && m && (m.was === null || counted(m.was)) && typeof m.at === "string" && Number.isFinite(ms(m.at))).slice(0, KEPT)) as SundayShown["marks"];
+    const checks = s.checks && typeof s.checks === "object" ? Object.fromEntries(Object.entries(s.checks as Record<string, unknown>)
+      .filter((e): e is [string, string] => (e[0] === "" || KEY.test(e[0])) && typeof e[1] === "string" && Number.isFinite(ms(e[1]))).slice(0, KEPT)) : null;
+    return { plan_id: s.plan_id, checked_at: s.checked_at, values, marks, ...(checks && Object.keys(checks).length ? { checks } : {}) };
+  } catch { return null; }
+}
 const KEPT = 200;
 const FORGET_AFTER_MS = 30 * DAY_MS;
+/** Away from Today longer than this, an item's age starts again when it comes back; a page still loading is not away. */
+const AWAY_MS = 60 * 60_000;
 const ID = /^[a-z-]+:[\w:.\-]{1,200}$|^sunday-unchecked$/u;
 const valid = (id: unknown, at: unknown): at is string => typeof id === "string" && ID.test(id) && typeof at === "string" && Number.isFinite(ms(at));
 function readMap(store: KeyValueStore, key: string): Record<string, string> {
@@ -450,6 +682,24 @@ function readMap(store: KeyValueStore, key: string): Record<string, string> {
   } catch { return {}; }
 }
 const writeMap = (store: KeyValueStore, key: string, items: Record<string, string>) => store.set(key, JSON.stringify({ version: 1, items }));
+function readLists(store: KeyValueStore): Record<string, string[]> {
+  try {
+    const raw = JSON.parse(store.get(UNREAD_THEN) ?? "null") as { version?: unknown; items?: unknown } | null;
+    if (!raw || raw.version !== 1 || !raw.items || typeof raw.items !== "object") return {};
+    return Object.fromEntries(Object.entries(raw.items as Record<string, unknown>)
+      .filter((e): e is [string, string[]] => ID.test(e[0]) && Array.isArray(e[1]) && e[1].every(k => typeof k === "string" && KEY.test(k))).slice(0, KEPT));
+  } catch { return {}; }
+}
+/** Keeps, for each of these items on Today now, the lines its check couldn't read; true if any changed. */
+function keepUnread(store: KeyValueStore, ids: readonly string[], unread: readonly string[]): Record<string, string[]> {
+  const then = readLists(store);
+  const now = [...unread].sort();
+  const changed = ids.filter(id => ID.test(id) && JSON.stringify(then[id] ?? null) !== JSON.stringify(now));
+  if (!changed.length) return then;
+  const next = Object.fromEntries([...Object.entries(then).filter(([id]) => !changed.includes(id)), ...changed.map(id => [id, now])].slice(-KEPT));
+  store.set(UNREAD_THEN, JSON.stringify({ version: 1, items: next }));
+  return next;
+}
 
 /**
  * Set-aside times and first-seen times, per device and name-free (ids and times only). Losing them only
@@ -471,15 +721,105 @@ export function todayMemory(store: KeyValueStore) {
       return next;
     },
     firstSeen: (): Record<string, string> => readMap(store, FIRST_SEEN),
-    /** Notes when these items were first on Today; forgets ones first seen over a month ago that aren't on Today now. Returns what changed, or null. */
-    noteSeen(ids: readonly string[], now: string): Record<string, string> | null {
+    /**
+     * Notes when these items, the ones on Today now, were first on Today: one back after more than an hour away starts
+     * again, so "On Today for 4 days" never spans days it was gone (FLO-3488 F19). Forgets ones first seen over a month ago
+     * that aren't on Today now. An item missing only because what decides it wasn't read whole (`unsure`, given the lines
+     * its check couldn't read when it was last on Today, kept from `unread`) hasn't left. Returns the first-seen times if
+     * they changed, or null.
+     */
+    noteSeen(ids: readonly string[], now: string, unsure: (id: string, unreadThen: readonly string[]) => boolean = () => false,
+      unread: readonly string[] = []): Record<string, string> | null {
       const known = readMap(store, FIRST_SEEN);
+      const then = keepUnread(store, ids, unread);
+      const gone = readMap(store, GONE);
+      const back = ids.filter(id => known[id] && gone[id]);
+      const again = back.filter(id => ms(now) - ms(gone[id]!) > AWAY_MS && valid(id, now));
+      const left = Object.keys(known).filter(id => !ids.includes(id) && !gone[id] && !unsure(id, then[id] ?? []) && valid(id, now));
       const missing = ids.filter(id => !known[id] && valid(id, now));
-      const stale = Object.entries(known).filter(([id, at]) => !ids.includes(id) && ms(now) - ms(at) > FORGET_AFTER_MS);
-      if (!missing.length && !stale.length) return null;
-      const next = Object.fromEntries([...Object.entries(known).filter(([id]) => !stale.some(([s]) => s === id)), ...missing.map(id => [id, now])].slice(-KEPT));
+      const stale = Object.entries(known).filter(([id, at]) => !ids.includes(id) && ms(now) - ms(at) > FORGET_AFTER_MS).map(([id]) => id);
+      if (back.length || left.length || stale.some(id => gone[id])) {
+        writeMap(store, GONE, Object.fromEntries([...Object.entries(gone).filter(([id]) => !back.includes(id) && !stale.includes(id)),
+          ...left.filter(id => !stale.includes(id)).map(id => [id, now])].slice(-KEPT)));
+      }
+      if (!missing.length && !stale.length && !again.length) return null;
+      const next = Object.fromEntries([...Object.entries(known).filter(([id]) => !stale.includes(id) && !again.includes(id)),
+        ...[...missing, ...again].map(id => [id, now])].slice(-KEPT));
       writeMap(store, FIRST_SEEN, next);
       return next;
+    },
+    /**
+     * Notes that these items, first seen on Today, have left it while Today isn't on screen (App.tsx), as a check read
+     * whole says: Today, opened later, starts their age again if they are back (noteSeen, FLO-3488 F19).
+     */
+    noteAway(ids: readonly string[], now: string, unread: readonly string[] = []): void {
+      const known = readMap(store, FIRST_SEEN), gone = readMap(store, GONE), then = readLists(store);
+      // Only when nothing unread now was read when it was last on Today: then its going is no read that failed.
+      const left = ids.filter(id => known[id] && !gone[id] && unread.every(k => (then[id] ?? []).includes(k)) && valid(id, now));
+      if (left.length) writeMap(store, GONE, Object.fromEntries([...Object.entries(gone), ...left.map(id => [id, now])].slice(-KEPT)));
+    },
+    /**
+     * Notes that these items are on Today again while Today isn't on screen (App.tsx): back within the hour, they never
+     * left; after longer, their age starts now (noteSeen, FLO-3488 F19).
+     */
+    noteBack(ids: readonly string[], now: string, unread: readonly string[] = []): void {
+      keepUnread(store, ids, unread);
+      const known = readMap(store, FIRST_SEEN), gone = readMap(store, GONE);
+      const back = ids.filter(id => known[id] && gone[id]);
+      if (!back.length) return;
+      const again = back.filter(id => ms(now) - ms(gone[id]!) > AWAY_MS && valid(id, now));
+      writeMap(store, GONE, Object.fromEntries(Object.entries(gone).filter(([id]) => !back.includes(id))));
+      if (again.length) writeMap(store, FIRST_SEEN, { ...known, ...Object.fromEntries(again.map(id => [id, now])) });
+    },
+    /** The Sunday as Today last showed it, with its marks (FLO-3488 F3). */
+    sundayShown: (): SundayShown | null => readShown(store),
+    /** Today shows `next`: compared with what it last showed, kept, and returned. */
+    showSunday(next: SundayToShow): SundayShown {
+      const prev = readShown(store);
+      const kept = compareShown(prev, next);
+      if (JSON.stringify(kept) !== JSON.stringify(prev)) store.set(SUNDAY_SHOWN, JSON.stringify({ version: 1, shown: kept }));
+      return kept;
+    },
+    /**
+     * The person has Services open, showing `seen` (App.tsx): what changed has been seen there, so Today's marks go, and
+     * what it shows is kept as shown, so the next check is compared with it, never with what Today drew before.
+     */
+    servicesSeen(seen?: SundayToShow | null): void {
+      const prev = readShown(store);
+      const next = seen ? { ...compareShown(prev, seen), marks: {} } : prev ? { ...prev, marks: {} } : null;
+      if (next && JSON.stringify(next) !== JSON.stringify(prev)) store.set(SUNDAY_SHOWN, JSON.stringify({ version: 1, shown: next }));
+    },
+    /**
+     * A service no longer watched (Stop watching): what Today last showed of its plans goes (each role's number and mark,
+     * and when it was checked), with their own items' times and the lines of theirs a check couldn't read. False when some
+     * of it is still kept (a write lost, or storage that can't be read just now): the stop is tried again.
+     */
+    forgetPlans(plans: readonly string[]): boolean {
+      const theirs = (id: string) => /^(?:sunday|roster|answers):/u.test(id) && plans.includes(id.slice(id.indexOf(":") + 1));
+      const line = (key: string) => plans.includes(partOf(key));
+      const without = <T,>(all: Record<string, T>, drop: (key: string) => boolean): Record<string, T> =>
+        Object.fromEntries(Object.entries(all).filter(([k]) => !drop(k)));
+      const shownLeft = (): SundayShown | null => {
+        const shown = readShown(store);
+        if (!shown || plans.includes(shown.plan_id)) return null;
+        const checks = without(shown.checks ?? {}, id => plans.includes(id)), times = Object.values(checks);
+        return { plan_id: shown.plan_id,
+          // The newest of the checks that stay, when one of theirs went.
+          checked_at: times.length && times.length < Object.keys(shown.checks ?? {}).length ? times.reduce((x, y) => ms(x) >= ms(y) ? x : y) : shown.checked_at,
+          values: without(shown.values, line), marks: without(shown.marks, line), ...(times.length ? { checks } : {}) };
+      };
+      // What each record should hold: what Today reads of it, without theirs (so nothing Today no longer reads stays either).
+      const left = (): [string, string][] => [
+        ...[SET_ASIDE, FIRST_SEEN, GONE].map((key): [string, string] => [key, JSON.stringify({ version: 1, items: without(readMap(store, key), theirs) })]),
+        [UNREAD_THEN, JSON.stringify({ version: 1, items: Object.fromEntries(Object.entries(without(readLists(store), theirs)).map(([id, keys]) => [id, keys.filter(k => !line(k))])) })],
+        [SUNDAY_SHOWN, JSON.stringify({ version: 1, shown: shownLeft() })],
+      ];
+      const kept = (key: string) => store.strictGet ? store.strictGet(key) : store.get(key);
+      const amiss = () => left().filter(([key, want]) => { const has = kept(key); return has !== null && has !== want; });
+      try {
+        for (const [key, want] of amiss()) store.set(key, want);
+        return amiss().length === 0;
+      } catch { return false; }
     },
   };
 }

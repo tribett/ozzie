@@ -4,7 +4,7 @@ import { backgroundCheckTeamIds } from "../../../core/src/kids-rules.js";
 import { checkInsEvent, formIdsForCheck } from "../../../core/src/church-reads/rules.js";
 import { promise } from "./promises.js";
 import { onPhone } from "./phone.js";
-import { onThisPhone } from "./phone-words.js";
+import { myDevice, onThisPhone } from "./phone-words.js";
 import { deviceStorage } from "./device-storage.js";
 import { RULES, rulesOf, SETTINGS, settingsOf, type Settings } from "./stored-values.js";
 import { notRenewed, ORGANIZATION_UNCONFIRMED } from "./sunday-problem.js";
@@ -18,6 +18,11 @@ export interface ServiceTypeChoice { id: string; name: string | null }
 export interface PlanChoice { id: string; sort_date: string; dates: string | null; title: string | null; series_title: string | null }
 export interface Choices<T> { items: T[]; more: boolean }
 
+/** Plan ids native answered with: numeric ones only, the newest (highest) first, at most 1024. */
+function planIdsOf(answer: unknown): string[] {
+  const ids = Array.isArray(answer) ? answer.filter((p): p is string => typeof p === "string" && /^[1-9]\d{0,31}$/u.test(p)) : [];
+  return ids.sort((a, b) => b.length - a.length || (a < b ? 1 : a > b ? -1 : 0)).slice(0, 1024);
+}
 /** Native Sunday reads. Every read is a GET inside the native allowlist; nothing here can change Planning Center. */
 export const sundaySource = {
   /**
@@ -39,8 +44,22 @@ export const sundaySource = {
   recordings: (organization: string) => invoke<RecordingSummary[]>("list_sunday_recordings", { organization }),
   loadRecording: (organization: string, pathId: string) => invoke<SundayCapture>("load_sunday_recording", { organization, pathId }),
   deleteRecordings: (organization: string) => invoke<void>("delete_sunday_recordings", { organization }),
-  /** One service's saved checks only (a service no longer watched): the plans of it Ozzie watched, at most 32. */
-  deletePlanRecordings: (organization: string, planIds: readonly string[]) => invoke<void>("delete_sunday_plan_recordings", { organization, planIds: planIds.slice(0, 32) }),
+  /**
+   * Stop watching a service: every saved check that says it was of that service type, however old, and of those plans
+   * (at most 128) only a file that isn't a saved check; another service's saved check is never taken. Resolves with the
+   * plans whose saved checks went, so their decisions are forgotten too.
+   */
+  deleteServiceRecordings: (organization: string, serviceTypeId: string, planIds: readonly string[]) =>
+    invoke<unknown>("delete_sunday_service_recordings", { organization, serviceTypeId, planIds: planIds.slice(0, 128) }).then(planIdsOf),
+  /** The plans one service's saved checks are of, deleting nothing (noted before its delete). */
+  serviceRecordingPlans: (organization: string, serviceTypeId: string, planIds: readonly string[]) =>
+    invoke<unknown>("sunday_service_recording_plans", { organization, serviceTypeId, planIds: planIds.slice(0, 128) }).then(planIdsOf),
+  /** Tells native which services are watched now for that church (`seq` rising): a Stop watching's delete leaves them.
+   *  Never cut short (at most 9 ids: Settings' in memory and as kept, the stored list's and the list on screen's, and the
+   *  service being stopped when one of those can't be read or its note is kept): a list native won't take is refused, and
+   *  so is the delete after it. */
+  watching: (organization: string, seq: number, serviceTypeIds: readonly string[]) =>
+    invoke<number | null>("sunday_watching", { organization, seq, serviceTypeIds: [...serviceTypeIds] }),
   /** Debug builds only: non-secret IDs from the developer's local settings; release builds return empty strings. */
   devDefaults: () => invoke<{ clientId: string; organization: string; serviceTypeId: string; planId: string; autopilot: boolean; autopilotOperations?: boolean; autopilotOneClick?: boolean; kidsTeams?: string;
     autopilotCheckIns?: boolean; autopilotRegistrations?: boolean; forms?: string }>("dev_defaults"),
@@ -49,6 +68,13 @@ export const sundaySource = {
 function save(key: string, value: unknown) { try { deviceStorage()?.setItem(key, JSON.stringify(value)); } catch { /* per-device convenience only */ } }
 const stored = (key: string) => { try { return deviceStorage()?.getItem(key); } catch { return null; } };
 export const loadSettings = () => settingsOf(stored(SETTINGS));
+/** As `loadSettings`, but null when they can't be read just now, storage blocked included (never the defaults in their
+ *  place). */
+export const loadSettingsStrict = (): Settings | null => {
+  let raw: string | null;
+  try { const store = deviceStorage(); if (!store) return null; raw = store.getItem(SETTINGS); } catch { return null; }
+  return settingsOf(raw);
+};
 export const saveSettings = (s: Settings) => save(SETTINGS, s);
 export const loadRules = () => rulesOf(stored(RULES));
 export const saveRules = (r: SundayRules) => save(RULES, r);
@@ -71,7 +97,7 @@ export function choicesProblem(error: unknown): string {
 
 export const ADMIN_COPY = "Copy a message for your administrator";
 export const ADMIN_COPIED = "Copied. Paste it into an email or a message to your Planning Center administrator.";
-export const adminMessage = () => `Hi! I'd like to use Ozzie, an app on my ${onPhone() ? "phone" : "Mac"} that reads our church's Planning Center Services to show me who's scheduled `
+export const adminMessage = () => `Hi! I'd like to use Ozzie, an app on my ${myDevice()} that reads our church's Planning Center Services to show me who's scheduled `
   + `and what still needs people. ${promise("request")} Planning Center doesn't let my account see our service plans yet. Could you give my account the `
   + "Viewer permission in Services? In Services, open People, choose my name, then Actions, then Manage permissions. Set People and Plans to Viewer, "
   + "then choose Update. Thank you!";

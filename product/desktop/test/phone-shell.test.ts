@@ -8,6 +8,9 @@ import { installFakeDom } from "./fake-dom.js";
 import { fieldsSaying } from "./field-words.js";
 import { nov22Capture, nov22LaterCapture, PEOPLE, TEAMS, withFictionalBackgroundChecks } from "../../../core/src/fictional-sunday.js";
 import type { SundayCapture, SundayRead } from "../../../core/src/sunday-capture.js";
+import { decide, decisionsStorageKey } from "../../../core/src/sunday-decisions.js";
+import { buildSundayBrief } from "../../../core/src/sunday-brief.js";
+import { briefTarget, correctionEntry } from "../../../core/src/finding-feedback.js";
 import { withFictionalOperationsOff } from "../../../core/src/fictional-operations.js";
 
 const ORG = "1001";
@@ -1087,9 +1090,19 @@ describe("Today no longer having the finding while the person is writing (issue 
     for (const text of [words, ...NAMES]) expect(contents).not.toContain(text);
   }
 
+  // On an iPhone a tap leaves the keyboard with the page itself. A sheet closed by another church's check or lost access
+  // isn't about its row: the keyboard stays there.
+  const keyboardOnPage = () => {
+    const doc = document as unknown as { keepsFocus: boolean; activeElement: unknown };
+    doc.keepsFocus = true;
+    onTestFinished(() => { doc.keepsFocus = false; });
+    doc.activeElement = document.body;
+  };
+
   it("clears the open note and its edits when the next check belongs to another church", async () => {
     connected();
     const app = await start(PIXEL);
+    keyboardOnPage();
     await openGreeter(app);
     await app.press("Draft a note", app.sheet()!);
     const person = byClass("phone-to-pick", app.sheet()!)[0];
@@ -1100,11 +1113,13 @@ describe("Today no longer having the finding while the person is writing (issue 
     expect(field(app, "TEXTAREA").value).toBe(words);
     await switchChurch(app);
     expectCleared(app, words);
+    expect((dom.focused() as unknown) === document.body).toBe(true);
   }, 120_000);
 
   it.each(["disconnected", "invalid-token", "scope-mismatch"])("clears the correction on access loss (%s), leaving the saved check available", async reason => {
     connected();
     const app = await start(PIXEL);
+    keyboardOnPage();
     await openGreeter(app);
     await app.press("This isn't right", app.sheet()!);
     const words = "Both entrances are covered.";
@@ -1115,6 +1130,7 @@ describe("Today no longer having the finding while the person is writing (issue 
       source: "", problem: reason === "disconnected" ? null : reason, revision: 2 };
     await app.settle();
     expect(app.sheet() === undefined, "sheet closed").toBe(true);
+    expect((dom.focused() as unknown) === document.body).toBe(true);
     await showSaved(app);
     await openGreeter(app);
     await app.press("This isn't right", app.sheet()!);
@@ -1214,14 +1230,16 @@ describe("Today no longer having the finding while the person is writing (issue 
     expect(byClass("phone-row-title").some(t => t.textContent.startsWith("Greeter"))).toBe(false);
   }, 120_000);
 
+  const lyricsSent = () => {
+    const c = original();
+    const members = c.reads.find(r => r.collection === "team_members")!.body!.data as { id: string; attributes: { notification_sent_at: string } }[];
+    members.find(m => m.id === "403")!.attributes.notification_sent_at = "2026-11-14T12:00:00Z";
+    return c;
+  };
+
   it.each(["stop", "correction"])("keeps an edited reminder when a %s hides the finding", async action => {
     connected();
-    native.next = () => {
-      const c = original();
-      const members = c.reads.find(r => r.collection === "team_members")!.body!.data as { id: string; attributes: { notification_sent_at: string } }[];
-      members.find(m => m.id === "403")!.attributes.notification_sent_at = "2026-11-14T12:00:00Z";
-      return c;
-    };
+    native.next = lyricsSent;
     const app = await start(PIXEL);
     const row = byClass("phone-row").find(r => byClass("phone-row-title", r)[0]!.textContent.includes("Lyrics"))!;
     await app.click(byClass("phone-row-open", row)[0]!);
@@ -1341,6 +1359,160 @@ describe("Today no longer having the finding while the person is writing (issue 
       expect(classed(restored, "is-skipped")).toBe(skipped);
       expect((dom.focused() as unknown) === byClass("phone-row-open", restored)[0]).toBe(true);
     }
+  });
+
+  it.each(["automatic", "manual"])("returns focus to Today's heading on %s close after a stop", async close => {
+    connected();
+    const app = await start(PIXEL);
+    const doc = document as unknown as { keepsFocus: boolean };
+    doc.keepsFocus = true;
+    onTestFinished(() => { doc.keepsFocus = false; });
+    const row = byClass("phone-row").find(r => byClass("phone-row-title", r)[0]!.textContent.endsWith("in a row."))!;
+    const open = byClass("phone-row-open", row)[0]!;
+    (open as unknown as { focus(): void }).focus();
+    await app.click(open);
+    await app.press("This isn't right", app.sheet()!);
+    if (close === "manual") await app.change(byClass("input", app.sheet()!)[0]!, "Check the date.");
+    await app.press("Stop flagging this", app.sheet()!);
+    await submitForm(app);
+    if (close === "manual") {
+      expect(shown(app.sheet()!)).toContain(`${STOPPED} Undo`);
+      await app.click(byClass("phone-sheet-x", app.sheet()!)[0]!);
+    }
+    expect(byClass("phone-row-title").some(t => t.textContent.endsWith("in a row."))).toBe(false);
+    expect(app.sheet()).toBeUndefined();
+    const heading = all(page()).find(n => n.tagName === "H1" && n.textContent === "Today");
+    expect(heading).toBeDefined();
+    expect((dom.focused() as unknown) === heading).toBe(true);
+  });
+
+  it("returns focus to the row drawn again when a hidden finding comes back before its sheet closes", async () => {
+    connected();
+    native.next = lyricsSent;
+    const app = await start(PIXEL);
+    const doc = document as unknown as { keepsFocus: boolean };
+    doc.keepsFocus = true;
+    onTestFinished(() => { doc.keepsFocus = false; });
+    const lyrics = () => byClass("phone-row").find(r => byClass("phone-row-title", r)[0]!.textContent.includes("Lyrics"));
+    const focusOn = (n: unknown) => (n as { focus(): void }).focus();
+    // What had the keyboard when the row was opened (a key on a hardware keyboard, say) keeps it, with no second move.
+    const heading = all(page()).find(n => n.tagName === "H1" && n.textContent === "Today");
+    focusOn(heading);
+    await app.click(byClass("phone-row-open", lyrics()!)[0]!);
+    await app.click(byClass("phone-sheet-x", app.sheet()!)[0]!);
+    expect((dom.focused() as unknown) === heading).toBe(true);
+    // On an iPhone a tap leaves the keyboard with the page itself: it stays there, and the page isn't scrolled to the row.
+    (document as unknown as { activeElement: unknown }).activeElement = document.body;
+    await app.click(byClass("phone-row-open", lyrics()!)[0]!);
+    await app.click(byClass("phone-sheet-x", app.sheet()!)[0]!);
+    expect((dom.focused() as unknown) === document.body).toBe(true);
+    // An ordinary close lands on the row the sheet was opened from.
+    const first = byClass("phone-row-open", lyrics()!)[0]!;
+    focusOn(first);
+    await app.click(first);
+    await app.click(byClass("phone-sheet-x", app.sheet()!)[0]!);
+    expect((dom.focused() as unknown) === byClass("phone-row-open", lyrics()!)[0]).toBe(true);
+    // An edited note keeps the sheet open when a correction hides the row.
+    const opener = byClass("phone-row-open", lyrics()!)[0]!;
+    focusOn(opener);
+    await app.click(opener);
+    await app.press("Draft a note", app.sheet()!);
+    await app.press("Change the wording", app.sheet()!);
+    await app.change(field(app, "TEXTAREA"), "Can you let me know by Friday?");
+    await app.pressBack();
+    await app.press("This isn't right", app.sheet()!);
+    await app.toggle(field(app, "INPUT"), true);
+    await submitForm(app);
+    expect(app.sheet()).toBeDefined();
+    expect(lyrics()).toBeUndefined();
+    // The correction was for a sent request. Unsent again, the finding comes back as a new row.
+    native.next = original;
+    await hourly(app);
+    const back = byClass("phone-row-open", lyrics()!)[0]!;
+    expect(back === opener).toBe(false);
+    await app.click(byClass("phone-sheet-x", app.sheet()!)[0]!);
+    expect(app.sheet()).toBeUndefined();
+    expect((dom.focused() as unknown) === back).toBe(true);
+  }, 120_000);
+
+  it("leaves the keyboard where it is when lost access closes a sheet whose row was hidden", async () => {
+    connected();
+    native.next = lyricsSent;
+    const app = await start(PIXEL);
+    keyboardOnPage();
+    const lyrics = () => byClass("phone-row").find(r => byClass("phone-row-title", r)[0]!.textContent.includes("Lyrics"));
+    await app.click(byClass("phone-row-open", lyrics()!)[0]!);
+    await app.press("Draft a note", app.sheet()!);
+    await app.press("Change the wording", app.sheet()!);
+    await app.change(field(app, "TEXTAREA"), "Can you let me know by Friday?");
+    await app.pressBack();
+    await app.press("This isn't right", app.sheet()!);
+    await app.toggle(field(app, "INPUT"), true);
+    await submitForm(app);
+    expect(app.sheet()).toBeDefined();
+    expect(lyrics()).toBeUndefined();
+    native.keychain = null;
+    native.status = { state: "disconnected", organization: "", checked_at_ms: null, source: "", problem: null, revision: 2 };
+    await app.settle();
+    expect(app.sheet()).toBeUndefined();
+    expect((dom.focused() as unknown) === document.body).toBe(true);
+  }, 120_000);
+
+  it.each([1, 200])("withdraws Undo when the current facts match the oldest correction among %i entries", async count => {
+    connected();
+    const now = new Date().toISOString();
+    const brief = buildSundayBrief(original(), { sundayLeads: [], checkInAfterSundaysInARow: 3 }, now);
+    const lyrics = brief.findings.find(f => f.kind === "pending" && f.person_id === PEOPLE.lyricsPending)!;
+    const correction = correctionEntry(briefTarget(lyrics, brief.plan.id), "Already asked.", now);
+    // At capacity, saving the stop displaces the Lyrics correction and Undo restores it.
+    const others = Array.from({ length: count - 1 }, (_, i) => ({ ...correction, id: String(i), key: `other-${i}` }));
+    kept.set("ozzie.rules.v1", JSON.stringify({ sundayLeads: [], feedback: [correction, ...others] }));
+    // The correction was for an unsent request. While it shows as sent, only the new stop hides it.
+    native.next = lyricsSent;
+    const { app, warnings } = await startListening();
+    const row = byClass("phone-row").find(r => byClass("phone-row-title", r)[0]!.textContent.includes("Lyrics"))!;
+    await app.click(byClass("phone-row-open", row)[0]!);
+    await app.press("This isn't right", app.sheet()!);
+    await app.change(byClass("input", app.sheet()!)[0]!, "Check the request.");
+    await app.press("Stop flagging this", app.sheet()!);
+    await submitForm(app);
+    expect(shown(app.sheet()!)).toContain(`${STOPPED} Undo`);
+    native.next = original;
+    await hourly(app);
+    expectReadOnly(app, "Check the request.");
+    expect(warnings).toEqual([STOPPED, GONE]);
+    expect(shown(app.sheet()!)).toContain(GONE);
+    expect(app.button("Undo", app.sheet()!)).toBeUndefined();
+  });
+
+  it("withdraws Undo when a returning pending lead makes an earlier decision apply again", async () => {
+    connected();
+    const rules = { sundayLeads: [{ team_id: TEAMS.nursery, lead_position: "Nursery" }], checkInAfterSundaysInARow: 3 };
+    kept.set("ozzie.rules.v1", JSON.stringify(rules));
+    const nursery = (status: "U" | "D") => {
+      const c = original();
+      const members = c.reads.find(r => r.collection === "team_members")!.body!.data as { id: string; attributes: { status: string } }[];
+      members.find(m => m.id === "402")!.attributes.status = status;
+      return c;
+    };
+    const now = new Date().toISOString();
+    const brief = buildSundayBrief(nursery("U"), rules, now);
+    const lead = brief.findings.find(f => f.kind === "lead-missing")!;
+    const decision = decide(lead, "lead-expected", "Already arranged.", now, null, brief.plan.date);
+    kept.set(decisionsStorageKey("live", ORG, brief.plan.id), JSON.stringify([decision]));
+    native.next = () => nursery("D");
+    const { app, warnings } = await startListening();
+    const row = byClass("phone-row").find(r => r.textContent.includes("No one is scheduled to lead"))!;
+    await app.click(byClass("phone-row-open", row)[0]!);
+    await app.press("This isn't right", app.sheet()!);
+    await app.change(byClass("input", app.sheet()!)[0]!, "Check the lead.");
+    await app.press("Stop flagging this", app.sheet()!);
+    await submitForm(app);
+    expect(shown(app.sheet()!)).toContain(`${STOPPED} Undo`);
+    native.next = () => nursery("U");
+    await hourly(app);
+    expect(warnings).toEqual([STOPPED, GONE]);
+    expect(app.button("Undo", app.sheet()!)).toBeUndefined();
   });
 
   it("doesn't offer Undo for an older stop when a blockout moves to another role", async () => {
@@ -1537,10 +1709,18 @@ describe("Today no longer having the finding while the person is writing (issue 
   it("with nothing being written, the sheet closes with its finding, as before", async () => {
     connected();
     const app = await start(PIXEL);
+    const doc = document as unknown as { keepsFocus: boolean };
+    doc.keepsFocus = true;
+    onTestFinished(() => { doc.keepsFocus = false; });
+    const greeter = byClass("phone-row").find(x => byClass("phone-row-title", x)[0]?.textContent.startsWith("Greeter"))!;
+    (byClass("phone-row-open", greeter)[0] as unknown as { focus(): void }).focus();
     await openGreeter(app);
     native.next = covered;
     await hourly(app);
     expect(app.sheet()).toBeUndefined();
+    // Its row went with it: the keyboard goes to Today's title, not nowhere.
+    const heading = all(page()).find(n => n.tagName === "H1" && n.textContent === "Today");
+    expect((dom.focused() as unknown) === heading).toBe(true);
   }, 120_000);
 });
 
@@ -1976,9 +2156,9 @@ describe("the phone's frame, its words and its style", () => {
     expect(css).toMatch(/\.phone-top \{ position: sticky; top: 0;/u);
     expect(css).toMatch(/\.phone-tabs \{[^}]*env\(safe-area-inset-bottom\)/u);
     expect(css).toMatch(/\.phone-sheet \{[^}]*env\(safe-area-inset-bottom\)/u);
-    // iOS 15.0 to 15.3 (Ozzie's oldest) don't know dvh. The frame's height follows the same height in vh, which they
-    // keep. A cap with env() in it is only checked at layout, too late to fall back to the vh one, so each dvh cap is
-    // under @supports, its rule keeping the vh cap.
+    // WebKit before iOS 15.4 doesn't know dvh (Ozzie needs iOS 16.4 since 2026-12-19, so this is only a fallback now). The
+    // frame's height follows the same height in vh, which it keeps. A cap with env() in it is only checked at layout, too
+    // late to fall back to the vh one, so each dvh cap is under @supports, its rule keeping the vh cap.
     // Every stylesheet the app loads (each is imported once, in main.tsx or a page).
     const cssFiles = readdirSync(new URL("../src/", import.meta.url)).filter(f => f.endsWith(".css")).sort();
     expect(cssFiles).toContain("phone-start.css");

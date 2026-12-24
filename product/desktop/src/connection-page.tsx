@@ -25,6 +25,7 @@ import { useSystemWords } from "./church-system.js";
 import { TEXT_SIZE_NOTE } from "./text-size.js";
 import { SettingsPlaces } from "./settings-places.js";
 import { CHOOSE_PHONE } from "./system-setup.js";
+import { PhonePrivacySection, PRIVACY_TITLE } from "./phone-privacy-section.js";
 
 /** How Planning Center words a connection at sign-in (spec §6), said beside the promise. */
 export const CONNECTION_WORDING = "Planning Center's page may say Ozzie could also make changes. That's how Planning Center words every connection.";
@@ -144,16 +145,18 @@ export const SETTINGS_SECTIONS = [
   { id: "updates-title", label: "Updates" },
   { id: "saved-title", label: "Saved checks" },
   { id: "check-setup", label: "Check my setup" },
+  { id: "privacy-title", label: PRIVACY_TITLE },
 ] as const;
 /** Sections a phone never shows (issue 76): other AI apps, Spotlight and Shortcuts, Updates and other church systems are the Mac's. */
 const NOT_ON_PHONE: ReadonlySet<string> = new Set(["other-ai-title", "updates-title", "systems-title"]);
+/** Sections a Mac never shows: the privacy policy row is the phone stores' (public release, owner decision 2026-12-19). */
+const NOT_ON_MAC: ReadonlySet<string> = new Set(["privacy-title"]);
 /**
- * Settings' sections as this device has them: on a phone without those it never shows. Shared by Settings' own index
- * and Find, so neither offers a section that isn't there.
+ * Settings' sections as this device has them: on a phone without those it never shows, on a Mac without the phone's.
+ * Shared by Settings' own index and Find, so neither offers a section that isn't there.
  */
-export const settingsSections = (phone = onPhone()): readonly { id: (typeof SETTINGS_SECTIONS)[number]["id"]; label: string }[] => phone
-  ? SETTINGS_SECTIONS.filter(s => !NOT_ON_PHONE.has(s.id))
-  : SETTINGS_SECTIONS;
+export const settingsSections = (phone = onPhone()): readonly { id: (typeof SETTINGS_SECTIONS)[number]["id"]; label: string }[] =>
+  SETTINGS_SECTIONS.filter(s => !(phone ? NOT_ON_PHONE : NOT_ON_MAC).has(s.id));
 
 /** "On this page": a link to each section shown; `onGo` moves to it. */
 export function SettingsIndex({ sections, onGo }: { sections: readonly { id: string; label: string }[]; onGo?: (id: string) => void }) {
@@ -165,8 +168,8 @@ export function SettingsIndex({ sections, onGo }: { sections: readonly { id: str
 
 /**
  * Settings: an index, then Planning Center and which service Ozzie watches, your name on notes, AI help, what Ozzie runs
- * and notices, calendars, lists, other AI apps with Spotlight and Shortcuts, updates, saved checks and Check my setup, in
- * that order.
+ * and notices, calendars, lists, other AI apps with Spotlight and Shortcuts, updates, saved checks, Check my setup and,
+ * on a phone, the privacy policy, in that order.
  */
 export function ConnectionPage({ system, others, watched, status, kept = null, checkingKept = false, settings, onSettings, onStatus, recordingCount = 0, onDeleteRecordings, onModel, onAiAnswer, prefs, onAutomatic, onSetup, onCheckSetup, onLists, developer, autostart, sharing, siri, oneClick, nameStore, updates, calendars, phone, cards = 0, onDiscardCards, operationsReads: readsProp, openAt, onOpenAt,
   changes, onDisconnectTried, onPlanService }: {
@@ -446,7 +449,7 @@ export function ConnectionPage({ system, others, watched, status, kept = null, c
     <section className="settings-sec" aria-labelledby="saved-title">
       <h2 id="saved-title" className="h3" tabIndex={-1} ref={at("saved-title")}>Saved checks</h2>
       <div className="find">
-        <p className="find-body">{w.savedChecks ? staysOnPhone(`Each check saves a copy on ${thisDevice()}, so ${SERVICES} can still be shown if ${w.name} can't be reached. These saved checks include volunteers' names and stay only on ${thisDevice()}. Ozzie keeps the five newest for each service.`, "them")
+        <p className="find-body">{w.savedChecks ? staysOnPhone(`Each check saves a copy on ${thisDevice()}, so ${SERVICES} can still be shown if ${w.name} can't be reached. These saved checks include volunteers' names and stay only on ${thisDevice()}. Ozzie keeps the five newest for each service date.`, "them")
           : `Ozzie doesn't save copies of ${w.name} checks: each one stays only while Ozzie is open. Any saved checks below are from Planning Center.`}</p>
         <SavedRecordings count={recordingCount} onDelete={onDeleteRecordings} sharing={Boolean(sharing?.on)} siri={Boolean(siri?.on)} />
       </div>
@@ -462,6 +465,11 @@ export function ConnectionPage({ system, others, watched, status, kept = null, c
           {onSetup && <button type="button" className="btn btn-quiet btn-sm" onClick={onSetup}>Walk through setup again</button>}
         </div>
       </div>
+    </section>}
+
+    {onPhone() && <section className="settings-sec" aria-labelledby="privacy-title">
+      <h2 id="privacy-title" className="h3" tabIndex={-1} ref={at("privacy-title")}>{PRIVACY_TITLE}</h2>
+      <div className="find"><PhonePrivacySection /></div>
     </section>}
 
     {developer && <section className="settings-sec" aria-labelledby="developer-title">

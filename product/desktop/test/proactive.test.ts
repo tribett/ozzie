@@ -4,7 +4,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 
-import { createProactive, notifySundayAttention, proactiveReadiness, sundayDigest, verifiedSundayCheck, verifySavedOnLaunch, type KeyValueStore, type ProactiveContext, type ProactiveDeps, type ProactiveHooks } from "../src/proactive.js";
+import { createProactive, notifySundayAttention, proactiveReadiness, sundayDigest, verifiedSundayCheck, verifySavedOnLaunch, SYSTEM_KEYS, type KeyValueStore, type ProactiveContext, type ProactiveDeps, type ProactiveHooks } from "../src/proactive.js";
+import { PC_KEYS } from "../src/check-compare.js";
 import { sundayProblem, type Settings } from "../src/sunday-source.js";
 import type { ConnectionStatus } from "../src/connection.js";
 import { nov22Capture, PEOPLE, TEAMS } from "../../../core/src/fictional-sunday.js";
@@ -41,10 +42,12 @@ function harness(start: string, store = memoryStore(), base: () => SundayCapture
   let change: ((c: SundayCapture) => void) | undefined;
   let fail: unknown = null;
   let hold: Promise<void> | null = null;
-  const check = vi.fn(async () => {
+  const check = vi.fn(async (ctx: ProactiveContext) => {
     if (hold) await hold;
     if (fail !== null) throw fail;
-    return captureAt(now, change, base);
+    const c = captureAt(now, change, base);
+    // Another plan watched since: the check is of that one.
+    return ctx.settings.planId === settings.planId ? c : { ...c, plan_id: ctx.settings.planId };
   });
   const notify = vi.fn(async () => {});
   const deps: ProactiveDeps = {
@@ -52,7 +55,8 @@ function harness(start: string, store = memoryStore(), base: () => SundayCapture
     timers: { setInterval: () => 0, clearInterval: () => {} }, ...(phone ? { phone } : {}),
   };
   const context: ReturnType<ProactiveHooks["context"]> = { settings, rules, status: status("connected") as ConnectionStatus | null };
-  const hooks: ProactiveHooks = { context: () => context, onStatus: () => {}, onCapture: vi.fn() };
+  // A new object each time, as App gives it, so each check keeps what it was asked with.
+  const hooks: ProactiveHooks = { context: () => ({ ...context }), onStatus: () => {}, onCapture: vi.fn() };
   const p = createProactive(deps);
   return {
     p, check, notify, hooks, context, store,
@@ -396,6 +400,223 @@ describe("proactive Sunday checks while Ozzie is open", () => {
     expect(h.check).toHaveBeenCalledTimes(1);
   });
 
+  it("a check asked for once the plan watched has moved on reads the new plan after the one running, never the old one's answer", async () => {
+    const h = harness("2026-11-23T15:00:00Z");
+    const release = h.holdChecks();
+    h.p.start(h.hooks);
+    const ticking = h.p.tick();
+    await Promise.resolve();
+    // Ozzie moved on to the next plan while the opening check still read the one that has passed.
+    h.context.settings = { ...settings, planId: "92902999" };
+    const asked = h.p.checkNow("automatic"), again = h.p.checkNow();
+    expect(h.check).toHaveBeenCalledTimes(1);
+    release();
+    await Promise.all([ticking, asked, again]);
+    // One check more for both who asked, not one each, of the plan watched now; started by Ozzie, as the first asked.
+    expect(h.check.mock.calls.map(c => c[0].settings.planId)).toEqual([settings.planId, "92902999"]);
+    expect((await asked).plan_id).toBe("92902999");
+    expect(await again).toBe(await asked);
+    expect((h.hooks.onCapture as ReturnType<typeof vi.fn>).mock.calls.map(c => (c[0] as SundayCapture).plan_id)).toEqual([settings.planId, "92902999"]);
+    expect((h.check.mock.calls[1] as unknown[])[3]).toBe("automatic");
+    expect(h.p.view().running).toBe(false);
+  });
+
+  it("a check asked for once the plan has moved on still reads the new plan when the one running fails, and nothing once disconnected", async () => {
+    const h = harness("2026-11-23T15:00:00Z");
+    let release = h.holdChecks();
+    h.p.start(h.hooks);
+    const ticking = h.p.tick();
+    await Promise.resolve();
+    h.context.settings = { ...settings, planId: "92902999" };
+    h.failWith("provider-failure");
+    const asked = h.p.checkNow("automatic");
+    release();
+    await expect(asked).rejects.toBe("provider-failure");
+    await ticking;
+    expect(h.check).toHaveBeenCalledTimes(2);
+    h.failWith(null);
+    release = h.holdChecks();
+    const running = h.p.checkNow();
+    h.context.settings = { ...settings, planId: "92903000" };
+    const late = h.p.checkNow();
+    h.context.status = status("disconnected");
+    release();
+    await running;
+    await expect(late).rejects.toBe("not-connected");
+    await h.p.tick();
+    expect(h.check).toHaveBeenCalledTimes(3);
+    // Connected again: the next tick reads it, not the next hour's, and as no missed check.
+    h.context.status = status("connected");
+    await h.p.tick();
+    expect(h.check.mock.calls.map(c => c[0].settings.planId).at(-1)).toBe("92903000");
+    expect(h.check).toHaveBeenCalledTimes(4);
+    expect(h.p.view().history.some(e => e.kind === "missed")).toBe(false);
+  });
+
+  it.each([["the sign-in being renewed as the round ends", "checking", null], ["the sign-in being renewed as a round that failed ends", "checking", "provider-failure"],
+    ["the round finding the sign-in ended, the page's status a moment behind", "stored-unchecked", "not-connected"],
+    ["the saved sign-in refused, the page's status a moment behind", "stored-unchecked", { authentication: "invalid-token" }],
+    ["the sign-in not renewed, the page's status a moment behind", "connected", { "sign-in-not-renewed": "invalid-credentials" }]] as const)(
+    "%s: a check asked for once the plan has moved on is read at the next tick once connected", async (_what, state, error) => {
+    const h = harness("2026-11-23T15:00:00Z");
+    const release = h.holdChecks();
+    h.p.start(h.hooks);
+    const ticking = h.p.tick();
+    await Promise.resolve();
+    h.context.settings = { ...settings, planId: "92902999" };
+    const asked = h.p.checkNow("automatic");
+    h.context.status = status(state);
+    if (error) h.failWith(error);
+    release();
+    // That round's own answer meanwhile, never that Planning Center isn't connected when it is only being renewed.
+    if (error) await expect(asked).rejects.toBe(error); else expect((await asked).plan_id).toBe(settings.planId);
+    await ticking;
+    expect(h.check).toHaveBeenCalledTimes(1);
+    h.failWith(null);
+    h.context.status = status("connected");
+    await h.p.tick();
+    expect(h.check.mock.calls.map(c => c[0].settings.planId)).toEqual([settings.planId, "92902999"]);
+  });
+
+  it.each([["Mac", undefined], ["phone", () => true]] as const)("%s: a queued check that found no connection stays due through a changed setting and a long wait, and is no missed check", async (_where, phone) => {
+    const h = harness("2026-11-23T15:00:00Z", memoryStore(), nov22Capture, phone);
+    const release = h.holdChecks();
+    h.p.start(h.hooks);
+    const ticking = h.p.tick();
+    await Promise.resolve();
+    h.context.settings = { ...settings, planId: "92902999" };
+    const asked = h.p.checkNow("automatic");
+    h.context.status = status("checking");
+    release();
+    expect((await asked).plan_id).toBe(settings.planId);
+    await ticking;
+    // Before any tick found it waiting: a longer interval chosen, then ten minutes (the Mac asleep) until it is connected.
+    h.p.setPrefs({ ...h.p.view().prefs, intervalMinutes: 240 });
+    h.set("2026-11-23T15:10:00Z");
+    h.context.status = status("connected");
+    await h.p.tick();
+    expect(h.check.mock.calls.map(c => c[0].settings.planId)).toEqual([settings.planId, "92902999"]);
+    expect(h.p.view().history.some(e => e.kind === "missed")).toBe(false);
+  });
+
+  it.each([["Mac", undefined], ["phone", () => true]] as const)("%s: a new interval counts after a check asked for while the opening one waited for a connection", async (_where, phone) => {
+    const h = harness("2026-11-23T15:00:00Z", memoryStore(), nov22Capture, phone);
+    h.context.status = null;
+    await h.launch();
+    expect(h.check).not.toHaveBeenCalled();
+    expect(h.p.view().schedule.waiting_since).not.toBeNull();
+    h.context.status = status("connected");
+    await h.p.checkNow();
+    expect(h.p.view().schedule.waiting_since).toBeNull();
+    h.p.setPrefs({ ...h.p.view().prefs, intervalMinutes: 15 });
+    expect(h.p.view().schedule.next_run_at).toBe("2026-11-23T15:15:00.000Z");
+  });
+
+  it("a waiting mark an earlier version left on a check still to come doesn't hold a new interval back", async () => {
+    const store = memoryStore();
+    const first = harness("2026-11-23T15:00:00Z", store, nov22Capture, () => true);
+    await first.launch();
+    const kept = JSON.parse(store.get(PC_KEYS.schedule)!);
+    store.set(PC_KEYS.schedule, JSON.stringify({ ...kept, waiting_since: "2026-11-23T14:59:00.000Z" }));
+    const again = harness("2026-11-23T15:05:00Z", store, nov22Capture, () => true);
+    await again.launch();
+    expect(again.check).not.toHaveBeenCalled();
+    again.set("2026-11-23T15:20:00Z");
+    again.p.setPrefs({ ...again.p.view().prefs, intervalMinutes: 15 });
+    expect(again.p.view().schedule).toMatchObject({ next_run_at: "2026-11-23T15:20:00.000Z", waiting_since: null });
+    // Another choice a moment later counts too.
+    again.set("2026-11-23T15:20:01Z");
+    again.p.setPrefs({ ...again.p.view().prefs, intervalMinutes: 30 });
+    expect(again.p.view().schedule.next_run_at).toBe("2026-11-23T15:30:00.000Z");
+  });
+
+  it("another church connected while the last one's round finds its sign-in ended is read at once", async () => {
+    const h = harness("2026-11-23T15:00:00Z");
+    const release = h.holdChecks();
+    h.p.start(h.hooks);
+    const ticking = h.p.tick();
+    await Promise.resolve();
+    h.check.mockImplementationOnce(async ctx => { const c = nov22Capture(); return { ...c, plan_id: ctx.settings.planId }; });
+    h.context.settings = { ...settings, organization: "1002" };
+    h.context.status = { ...status("connected"), organization: "1002" };
+    const other = h.p.checkNow();
+    h.failWith("not-connected");
+    release();
+    await expect(other).resolves.toBeTruthy();
+    await ticking;
+    expect(h.check.mock.calls.map(c => c[0].settings.organization)).toEqual(["1001", "1002"]);
+  });
+
+  it("a plan back as it was when the round reading it fails: that failure answers, with its own retry", async () => {
+    const h = harness("2026-11-23T15:00:00Z");
+    const release = h.holdChecks();
+    h.p.start(h.hooks);
+    const ticking = h.p.tick();
+    await Promise.resolve();
+    h.context.settings = { ...settings, planId: "92902999" };
+    const asked = h.p.checkNow("automatic");
+    h.context.settings = settings;
+    h.failWith("provider-failure");
+    release();
+    await expect(asked).rejects.toBe("provider-failure");
+    await ticking;
+    expect(h.check).toHaveBeenCalledTimes(1);
+    expect(h.p.view().schedule).toMatchObject({ failures: 1, next_trigger: "retry", next_run_at: "2026-11-23T15:05:00.000Z" });
+  });
+
+  it("a queued check while automatic checks are paused and connected reads once and leaves them paused", async () => {
+    const h = harness("2026-11-23T15:00:00Z");
+    const release = h.holdChecks();
+    h.p.start(h.hooks);
+    const ticking = h.p.tick();
+    await Promise.resolve();
+    h.context.settings = { ...settings, planId: "92902999" };
+    const asked = h.p.checkNow();
+    h.p.pause();
+    release();
+    await Promise.all([ticking, asked]);
+    expect(h.check.mock.calls.map(c => c[0].settings.planId)).toEqual([settings.planId, "92902999"]);
+    expect(h.p.view().schedule).toMatchObject({ paused: true, next_run_at: null });
+  });
+
+  it("a queued check while automatic checks are paused and Planning Center isn't connected leaves them paused", async () => {
+    const h = harness("2026-11-23T15:00:00Z");
+    const release = h.holdChecks();
+    h.p.start(h.hooks);
+    const ticking = h.p.tick();
+    await Promise.resolve();
+    h.context.settings = { ...settings, planId: "92902999" };
+    const asked = h.p.checkNow();
+    h.p.pause();
+    h.context.status = status("disconnected");
+    release();
+    await expect(asked).rejects.toBe("not-connected");
+    await ticking;
+    expect(h.p.view().schedule).toMatchObject({ paused: true, next_run_at: null });
+  });
+
+  it("another church with the same numbers in Settings isn't answered by a round of the church before; a plan back as it was is", async () => {
+    const h = harness("2026-11-23T15:00:00Z");
+    let release = h.holdChecks();
+    h.p.start(h.hooks);
+    const ticking = h.p.tick();
+    await Promise.resolve();
+    h.context.settings = { ...settings, organization: "1002" };
+    h.context.status = { ...status("connected"), organization: "1002" };
+    const other = h.p.checkNow();
+    release();
+    await Promise.all([ticking, other]);
+    expect(h.check.mock.calls.map(c => c[0].settings.organization)).toEqual(["1001", "1002"]);
+    release = h.holdChecks();
+    const running = h.p.checkNow();
+    h.context.settings = { ...h.context.settings, planId: "92902999" };
+    const asked = h.p.checkNow();
+    h.context.settings = { ...h.context.settings, planId: settings.planId };
+    release();
+    expect(await asked).toBe(await running);
+    expect(h.check).toHaveBeenCalledTimes(3);
+  });
+
   it("a manual check records what changed but never sends a notice", async () => {
     const h = harness("2026-11-20T15:00:00Z");
     await h.launch();
@@ -628,6 +849,19 @@ describe("changes handed to Keep Sunday covered", () => {
     expect(h.notify).toHaveBeenCalledTimes(1);
   });
 
+  it("sends no notice after all when its plan was forgotten while Keep Sunday covered had it", async () => {
+    const h = harness("2026-11-20T15:00:00Z");
+    const hand = handOff();
+    h.hooks.onChanges = hand.onChanges;
+    await h.launch();
+    await changed(h, "2026-11-20T16:00:00Z");
+    h.p.forgetPlans([settings.planId]);
+    hand.settle(false);
+    await new Promise(r => setTimeout(r, 10));
+    expect(h.notify).not.toHaveBeenCalled();
+    expect(h.p.view().schedule.held).toBeNull();
+  });
+
   it("the fallback respects quiet hours: held, then sent once when they end", async () => {
     const h = harness("2026-11-21T02:30:00Z");
     const hand = handOff();
@@ -787,11 +1021,12 @@ describe("several services watched: one round reads each (owner decision 2026-11
     const fails = new Set<string>();
     /** Plans whose check gives up on the turn a check while Ozzie is closed holds (review 3, L1). */
     const waitedOut = new Set<string>();
-    let hold: Promise<void> | null = null;
+    let hold: Promise<void> | null = null, holdMain: Promise<void> | null = null;
     const check = vi.fn(async (ctx: ProactiveContext, _onStatus: unknown, _trigger: unknown, _source: unknown, onTask?: (id: string) => void) => {
       const plan = ctx.settings.planId;
       onTask?.(`task-${++task}`);
       if (plan !== MAIN && hold) await hold;
+      if (plan === MAIN && holdMain) await holdMain;
       if (fails.has(plan)) throw "provider-failure";
       if (waitedOut.has(plan)) throw { "sunday-check": "busy-closed" };
       const base = plan === MAIN ? nov22Capture : () => ({ ...wednesdayCapture(), service_type_id: "2200", plan_id: plan });
@@ -802,11 +1037,13 @@ describe("several services watched: one round reads each (owner decision 2026-11
     const store = memoryStore();
     const deps: ProactiveDeps = { store, now: () => now, timeZone: () => ZONE, check, notify, found, problem: sundayProblem, timers: { setInterval: () => 0, clearInterval: () => {} } };
     const context: ProactiveContext = { settings, rules, status: status("connected"), also: [{ serviceTypeId: "2200", planId: YOUTH }] };
-    const hooks: ProactiveHooks = { context: () => context, onStatus: () => {}, onCapture: vi.fn(), onAlsoCapture: vi.fn(), onAlsoFailure: vi.fn(), onChanges: vi.fn(), onAlsoDropped: vi.fn() };
+    const hooks: ProactiveHooks = { context: () => ({ ...context }), onStatus: () => {}, onCapture: vi.fn(), onAlsoCapture: vi.fn(), onAlsoFailure: vi.fn(), onChanges: vi.fn(), onAlsoDropped: vi.fn() };
     const p = createProactive(deps);
     return { p, check, notify, found, hooks, context, store, changes, fails, waitedOut, set: (iso: string) => { now = iso; }, launch: async () => { p.start(hooks); await p.tick(); },
       /** Holds the other services' reads until the returned function is called. */
-      holdOthers: () => { let release!: () => void; hold = new Promise(r => { release = r; }); return () => { hold = null; release(); }; } };
+      holdOthers: () => { let release!: () => void; hold = new Promise(r => { release = r; }); return () => { hold = null; release(); }; },
+      /** Holds the first service's read until the returned function is called. */
+      holdFirst: () => { let release!: () => void; holdMain = new Promise(r => { release = r; }); return () => { holdMain = null; release(); }; } };
   }
   const plansRead = (h: ReturnType<typeof many>) => h.check.mock.calls.map(c => (c[0] as ProactiveContext).settings.planId);
 
@@ -823,6 +1060,105 @@ describe("several services watched: one round reads each (owner decision 2026-11
     const c = await h.p.checkNow();
     expect(c.plan_id).toBe(MAIN);
     expect(plansRead(h)).toEqual([MAIN, YOUTH, MAIN, YOUTH]);
+  });
+
+  it("another service that moves on, or is added, while a round runs is read by the check asked for then; one let go starts none", async () => {
+    const NEXT = "93000002";
+    const h = many("2026-11-26T15:00:00Z");
+    let release = h.holdOthers();
+    h.p.start(h.hooks);
+    const round = h.p.tick();
+    await new Promise(r => setTimeout(r, 0));
+    h.context.also = [{ serviceTypeId: "2200", planId: NEXT }];
+    const asked = h.p.checkNow("automatic");
+    release();
+    await Promise.all([round, asked]);
+    expect(plansRead(h)).toEqual([MAIN, YOUTH, MAIN, NEXT]);
+    release = h.holdOthers();
+    const running = h.p.checkNow();
+    await new Promise(r => setTimeout(r, 0));
+    h.context.also = [];
+    const joined = h.p.checkNow();
+    release();
+    await Promise.all([running, joined]);
+    expect(plansRead(h)).toEqual([MAIN, YOUTH, MAIN, NEXT, MAIN, NEXT]);
+  });
+
+  it("another service made the first while a round runs is read as the first by the check asked for then", async () => {
+    const h = many("2026-11-26T15:00:00Z");
+    const release = h.holdOthers();
+    h.p.start(h.hooks);
+    const round = h.p.tick();
+    await new Promise(r => setTimeout(r, 0));
+    h.context.settings = { ...settings, serviceTypeId: "2200", planId: YOUTH };
+    h.context.also = [];
+    const asked = h.p.checkNow();
+    release();
+    await round;
+    expect((await asked).plan_id).toBe(YOUTH);
+    expect(plansRead(h)).toEqual([MAIN, YOUTH, YOUTH]);
+  });
+
+  it.each([["dropped", false], ["failed to read", true]])("a service let go while its read runs (%s) and watched again, nothing forgotten, is read by the check asked for then", async (_how, fails) => {
+    const LAST = "93000003";
+    const h = many("2026-11-26T15:00:00Z");
+    h.context.also = [{ serviceTypeId: "2200", planId: YOUTH }, { serviceTypeId: "2300", planId: LAST }];
+    const both = h.context.also;
+    const wait = () => new Promise(r => setTimeout(r, 0));
+    const youth = h.holdOthers();
+    h.p.start(h.hooks);
+    const round = h.p.tick();
+    await wait();
+    h.context.also = both.slice(1);
+    if (fails) h.fails.add(YOUTH);
+    youth();
+    const last = h.holdOthers();
+    await wait();
+    expect(h.hooks.onAlsoDropped).toHaveBeenCalledTimes(fails ? 0 : 1);
+    h.fails.delete(YOUTH);
+    h.context.also = both;
+    const asked = h.p.checkNow("automatic");
+    last();
+    await Promise.all([round, asked]);
+    expect(plansRead(h)).toEqual([MAIN, YOUTH, LAST, MAIN, YOUTH, LAST]);
+  });
+
+  it.each([["skipped", false], ["had forgotten", true]])("a service let go and watched again after the round %s it is read by the check asked for then", async (_how, held) => {
+    const LAST = "93000003";
+    const h = many("2026-11-26T15:00:00Z");
+    h.context.also = [{ serviceTypeId: "2200", planId: YOUTH }, { serviceTypeId: "2300", planId: LAST }];
+    const both = h.context.also;
+    const first = h.holdFirst();
+    const others = h.holdOthers();
+    h.p.start(h.hooks);
+    const round = h.p.tick();
+    const wait = () => new Promise(r => setTimeout(r, 0));
+    await wait();
+    if (held) { first(); await wait(); }
+    h.context.also = both.slice(1);
+    if (held) h.p.forgetPlans([YOUTH]); else { first(); await wait(); }
+    h.context.also = both;
+    const asked = h.p.checkNow("automatic");
+    others();
+    await Promise.all([round, asked]);
+    expect(plansRead(h)).toEqual(held ? [MAIN, YOUTH, LAST, MAIN, YOUTH, LAST] : [MAIN, LAST, MAIN, YOUTH, LAST]);
+  });
+
+  it("a church on another system: a check asked for while one runs waits for it, whatever Planning Center's Settings name", async () => {
+    let release!: () => void;
+    const hold = new Promise<void>(r => { release = r; });
+    const check = vi.fn(async () => { await hold; return captureAt("2026-11-20T15:00:00Z"); });
+    const context: ProactiveContext = { settings, rules, status: status("connected") };
+    const p = createProactive({ store: memoryStore(), now: () => "2026-11-20T15:00:00Z", timeZone: () => ZONE, check, notify: async () => {}, problem: sundayProblem,
+      keys: SYSTEM_KEYS, timers: { setInterval: () => 0, clearInterval: () => {} } });
+    p.start({ context: () => ({ ...context }), onStatus: () => {}, onCapture: vi.fn() });
+    const ticking = p.tick();
+    await Promise.resolve();
+    context.settings = { ...settings, planId: "92902999" };
+    const asked = p.checkNow();
+    release();
+    await Promise.all([ticking, asked]);
+    expect(check).toHaveBeenCalledTimes(1);
   });
 
   it("finds nothing new in each service on its own, though the other is read between them", async () => {
@@ -892,6 +1228,263 @@ describe("several services watched: one round reads each (owner decision 2026-11
     h.set("2026-11-20T16:00:00Z");
     await h.p.tick();
     expect(plansRead(h)).toEqual([MAIN, YOUTH, MAIN]);
+  });
+
+  it("what a check while Ozzie was closed left for Keep services covered of a plan forgotten is never handed", async () => {
+    const h = many("2026-11-20T15:00:00Z");
+    await h.launch();
+    const WAITING = "ozzie.proactive.waiting.v1";
+    h.store.set(WAITING, JSON.stringify({ version: 1, entries: [
+      { at: "2026-11-20T15:30:00Z", plan_id: YOUTH, changes: [], told: false },
+      { at: "2026-11-20T15:31:00Z", plan_id: MAIN, changes: [], told: true },
+    ] }));
+    h.p.forgetPlans([YOUTH]);
+    expect((JSON.parse(h.store.get(WAITING)!) as { entries: { plan_id: string }[] }).entries.map(e => e.plan_id)).toEqual([MAIN]);
+    // Nothing of a plan not forgotten: written only when one goes.
+    const set = vi.spyOn(h.store, "set");
+    h.p.forgetPlans(["93999999"]);
+    expect(set.mock.calls.filter(([k]) => k === WAITING)).toEqual([]);
+  });
+
+  it("what waits for Keep services covered of a plan forgotten this session, back in the list later, is never handed", async () => {
+    const h = many("2026-11-20T15:00:00Z");
+    await h.launch();
+    const WAITING = "ozzie.proactive.waiting.v1";
+    // Forgotten after those changes were found (they are from 15:30 and 15:31).
+    h.set("2026-11-20T15:45:00Z");
+    h.p.forgetPlans([YOUTH]);
+    // Back in the list (a watch.json value taken after the forget, or a write of it that failed then).
+    h.store.set(WAITING, JSON.stringify({ version: 1, entries: [
+      { at: "2026-11-20T15:30:00Z", plan_id: YOUTH, changes: [], told: false },
+      { at: "2026-11-20T15:31:00Z", plan_id: MAIN, changes: [], told: true },
+    ] }));
+    const onChanges = vi.fn(async () => false);
+    h.hooks.onChanges = onChanges;
+    h.set("2026-11-20T16:00:00Z");
+    await h.p.tick();
+    const handed = (onChanges.mock.calls as unknown as [unknown, { plan_id: string; notice: boolean }][]).filter(([, about]) => about.notice === false).map(([, about]) => about.plan_id);
+    expect(handed).toEqual([MAIN]);
+    // One from after the forget (the plan watched again, a check while Ozzie was closed) is handed as ever.
+    onChanges.mockClear();
+    h.store.set(WAITING, JSON.stringify({ version: 1, entries: [{ at: "2026-11-20T16:30:00Z", plan_id: YOUTH, changes: [], told: false }] }));
+    h.set("2026-11-20T17:00:00Z");
+    await h.p.tick();
+    const later = (onChanges.mock.calls as unknown as [unknown, { plan_id: string; notice: boolean }][]).filter(([, about]) => about.notice === false).map(([, about]) => about.plan_id);
+    expect(later).toEqual([YOUTH]);
+  });
+
+  it("a first-service check that fails after its plan is forgotten keeps no failure, and Check now says stopped", async () => {
+    const h = many("2026-11-20T15:00:00Z");
+    await h.launch();
+    h.fails.add(MAIN);
+    const release = h.holdFirst();
+    const asked = h.p.checkNow();
+    await new Promise(r => setTimeout(r, 0));
+    h.p.forgetPlans([MAIN]);
+    release();
+    await expect(asked).rejects.toBe("stopped");
+    expect(h.p.view().history.some(e => e.kind === "failed")).toBe(false);
+    expect(h.p.view().schedule.failures).toBe(0);
+    expect(h.p.view().running).toBe(false);
+    // No retry backoff: the next check comes at the usual time.
+    expect(h.p.view().schedule.next_trigger).not.toBe("retry");
+  });
+
+  it("a first-service check that gives up on the turn after its plan is forgotten says stopped, not busy", async () => {
+    const h = many("2026-11-20T15:00:00Z");
+    await h.launch();
+    h.waitedOut.add(MAIN);
+    const release = h.holdFirst();
+    const asked = h.p.checkNow();
+    await new Promise(r => setTimeout(r, 0));
+    h.p.forgetPlans([MAIN]);
+    release();
+    await expect(asked).rejects.toBe("stopped");
+    expect(h.p.view().running).toBe(false);
+  });
+
+  it("a forgotten catch-up check that fails isn't counted missed again at the next tick", async () => {
+    const h = many("2026-11-20T15:00:00Z");
+    await h.launch();
+    h.fails.add(MAIN);
+    // Hours past the next check: the next tick catches up on it (one missed).
+    h.set("2026-11-20T19:00:00Z");
+    const release = h.holdFirst();
+    const round = h.p.tick();
+    await new Promise(r => setTimeout(r, 0));
+    h.p.forgetPlans([MAIN]);
+    release();
+    await round;
+    const missed = () => h.p.view().history.filter(e => e.kind === "missed").length;
+    expect(missed()).toBe(1);
+    // More than five minutes on (a check that late would count as missed, were it not still the catch-up).
+    h.set("2026-11-20T19:06:00Z");
+    await h.p.tick();
+    expect(missed()).toBe(1);
+  });
+
+  it("a forgotten first-service check failing while Ozzie already retries keeps that retry as it was", async () => {
+    const h = many("2026-11-20T15:00:00Z");
+    await h.launch();
+    h.fails.add(MAIN);
+    await h.p.checkNow().catch(() => undefined);
+    const before = h.p.view().schedule;
+    expect(before.failures).toBe(1);
+    expect(before.next_trigger).toBe("retry");
+    // A few minutes on (a retry worked out from now would land later).
+    h.set("2026-11-20T15:04:00Z");
+    const release = h.holdFirst();
+    const asked = h.p.checkNow();
+    await new Promise(r => setTimeout(r, 0));
+    h.p.forgetPlans([MAIN]);
+    release();
+    await expect(asked).rejects.toBe("stopped");
+    const after = h.p.view().schedule;
+    expect(after.failures).toBe(1);
+    expect(after.next_trigger).toBe("retry");
+    expect(after.last_run).toEqual(before.last_run);
+    // And at the same time (not moved out by the forgotten round).
+    expect(after.next_run_at).toBe(before.next_run_at);
+    expect(h.p.view().history.filter(e => e.kind === "failed")).toHaveLength(1);
+  });
+
+  it("a check under way when its plan is forgotten keeps nothing of it", async () => {
+    const h = many("2026-11-20T15:00:00Z");
+    await h.launch();
+    h.set("2026-11-20T16:00:00Z");
+    const release = h.holdOthers();
+    const round = h.p.tick();
+    await new Promise(r => setTimeout(r, 0));
+    h.p.forgetPlans([YOUTH]);
+    release();
+    await round;
+    expect(Object.keys(h.p.view().latest)).toEqual([`1001:${MAIN}`]);
+    expect(h.p.view().history.some(e => e.plan_id === YOUTH)).toBe(false);
+  });
+
+  it("a reload that can't read what it keeps takes nothing and says so; one read halfway takes nothing either", async () => {
+    const h = many("2026-11-20T15:00:00Z");
+    await h.launch();
+    const HISTORY = "ozzie.proactive.history.v1";
+    const before = h.p.view().history;
+    expect(before.some(e => e.plan_id === YOUTH)).toBe(true);
+    // The store's reads fail just now (a read failing reads as nothing).
+    let blocked = true;
+    const get = h.store.get.bind(h.store);
+    h.store.get = k => blocked ? null : get(k);
+    h.store.strictGet = k => { if (blocked) throw new Error("busy"); return get(k); };
+    expect(() => h.p.reload()).toThrow();
+    expect(h.p.view().history).toEqual(before);
+    // One that fails after the first key is read (the lenient read would then find nothing): nothing taken.
+    blocked = false;
+    let reads = 0;
+    h.store.strictGet = k => { if (++reads === 2) throw new Error("busy"); return get(k); };
+    expect(() => h.p.reload()).toThrow();
+    expect(h.p.view().history).toEqual(before);
+    // Readable again: taken whole, from what was read then (a read after it that fails takes nothing away), and a forget
+    // keeps the other service's entries.
+    h.store.strictGet = get;
+    blocked = true;
+    h.p.reload();
+    blocked = false;
+    expect(h.p.view().history).toEqual(before);
+    h.p.forgetPlans([YOUTH]);
+    expect(get(HISTORY)).not.toContain(YOUTH);
+    expect(get(HISTORY)).toContain(MAIN);
+  });
+
+  it("a first-service check whose plan is forgotten while it waits is never handed to the page, and Check now says stopped", async () => {
+    const h = many("2026-11-20T15:00:00Z");
+    await h.launch();
+    (h.hooks.onCapture as ReturnType<typeof vi.fn>).mockClear();
+    const release = h.holdFirst();
+    const asked = h.p.checkNow();
+    await new Promise(r => setTimeout(r, 0));
+    h.p.forgetPlans([MAIN]);
+    release();
+    await expect(asked).rejects.toBe("stopped");
+    expect(h.hooks.onCapture).not.toHaveBeenCalled();
+    expect(h.p.view().history.some(e => e.plan_id === MAIN && e.at > "2026-11-20T15:00:00Z")).toBe(false);
+    // A later check of it (watched again) is handed on as ever.
+    await expect(h.p.checkNow()).resolves.toMatchObject({ plan_id: MAIN });
+    expect(h.hooks.onCapture).toHaveBeenCalledTimes(1);
+  });
+
+  it("another service's check whose plan is forgotten while it is read, watched again before it comes back, isn't handed to the page", async () => {
+    const h = many("2026-11-20T15:00:00Z");
+    await h.launch();
+    (h.hooks.onAlsoCapture as ReturnType<typeof vi.fn>).mockClear();
+    h.set("2026-11-20T16:00:00Z");
+    const release = h.holdOthers();
+    const round = h.p.tick();
+    await new Promise(r => setTimeout(r, 0));
+    // Forgotten, and (still) in what is watched when it comes back.
+    h.p.forgetPlans([YOUTH]);
+    release();
+    await round;
+    expect(h.hooks.onAlsoCapture).not.toHaveBeenCalled();
+    expect(h.hooks.onAlsoDropped).not.toHaveBeenCalled();
+    // The next round reads it and hands it on.
+    h.set("2026-11-20T17:00:00Z");
+    await h.p.checkNow();
+    expect(h.hooks.onAlsoCapture).toHaveBeenCalledTimes(1);
+  });
+
+  it("another service's check whose plan is forgotten while its notice goes out, watched again, isn't handed to the page", async () => {
+    const h = many("2026-11-20T15:00:00Z");
+    await h.launch();
+    (h.hooks.onAlsoCapture as ReturnType<typeof vi.fn>).mockClear();
+    h.changes[YOUTH] = decline;
+    let sent!: () => void;
+    h.notify.mockImplementationOnce(() => new Promise<void>(r => { sent = r; }));
+    h.set("2026-11-20T16:00:00Z");
+    const round = h.p.tick();
+    for (let i = 0; i < 50 && !sent; i++) await new Promise(r => setTimeout(r, 0));
+    expect(sent).toBeDefined();
+    h.p.forgetPlans([YOUTH]);
+    sent();
+    await round;
+    expect(h.hooks.onAlsoCapture).not.toHaveBeenCalled();
+  });
+
+  it("a plan forgotten while its notice goes out gets no entry in What changed", async () => {
+    const h = many("2026-11-20T15:00:00Z");
+    await h.launch();
+    h.changes[YOUTH] = decline;
+    let sent!: () => void;
+    h.notify.mockImplementationOnce(() => new Promise<void>(r => { sent = r; }));
+    h.set("2026-11-20T16:00:00Z");
+    const round = h.p.tick();
+    for (let i = 0; i < 50 && !sent; i++) await new Promise(r => setTimeout(r, 0));
+    expect(sent).toBeDefined();
+    h.p.forgetPlans([YOUTH]);
+    sent();
+    await round;
+    expect(h.p.view().history.some(e => e.plan_id === YOUTH)).toBe(false);
+    expect(Object.keys(h.p.view().latest)).toEqual([`1001:${MAIN}`]);
+  });
+
+  it("a check of another service that fails after its plan is forgotten keeps no failure of it", async () => {
+    const h = many("2026-11-20T15:00:00Z");
+    await h.launch();
+    h.fails.add(YOUTH);
+    h.set("2026-11-20T16:00:00Z");
+    const release = h.holdOthers();
+    const round = h.p.tick();
+    await new Promise(r => setTimeout(r, 0));
+    h.p.forgetPlans([YOUTH]);
+    release();
+    await round;
+    expect(h.p.view().history.some(e => e.plan_id === YOUTH)).toBe(false);
+    expect(h.hooks.onAlsoFailure).not.toHaveBeenCalled();
+  });
+
+  it("a forget writes What changed even when it holds nothing of those plans (an earlier write of it may have been lost)", async () => {
+    const h = many("2026-11-20T15:00:00Z");
+    await h.launch();
+    const set = vi.spyOn(h.store, "set");
+    h.p.forgetPlans(["93999999"]);
+    expect(set.mock.calls.some(([k]) => k === "ozzie.proactive.history.v1")).toBe(true);
   });
 
   it("Pause and Resume while the other service is read never starts a second round on top of it (review M1)", async () => {

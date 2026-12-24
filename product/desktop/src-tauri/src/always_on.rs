@@ -1423,14 +1423,29 @@ mod tests {
     #[test]
     fn nothing_holds_an_exit_so_logging_out_restarting_shutting_down_and_the_docks_quit_go_ahead() {
         // Tauri's ExitRequested can't be made outside Tauri, so this reads every source file of the app instead: none
-        // prevents an exit. The question is asked before an exit starts, never by holding one.
+        // prevents an exit. The question is asked before an exit starts, never by holding one. The one exception is
+        // not on the Mac at all: on an iPhone, iOS taking Ozzie's scene away (no code; main.rs, issue 188), where an
+        // app can't quit itself and an exit let through would stop tao's event loop.
         let needle = concat!("prevent", "_exit");
+        let iphone_only = concat!(
+            "        #[cfg(target_os = \"ios\")]\n",
+            "        if let tauri::RunEvent::ExitRequested { code: None, api, .. } = &event {\n",
+            "            api.",
+            "prevent",
+            "_exit();\n",
+            "            return;\n",
+            "        }\n"
+        );
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut read = 0;
         for entry in std::fs::read_dir(dir).unwrap() {
             let file = entry.unwrap().path();
             if file.extension().is_some_and(|e| e == "rs") {
-                let source = std::fs::read_to_string(&file).unwrap();
+                let mut source = std::fs::read_to_string(&file).unwrap();
+                if file.file_name().is_some_and(|name| name == "main.rs") {
+                    assert_eq!(source.matches(iphone_only).count(), 1, "the iPhone's scene exception moved");
+                    source = source.replace(iphone_only, "");
+                }
                 assert!(!source.contains(needle), "{} holds an exit", file.display());
                 read += 1;
             }

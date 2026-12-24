@@ -129,7 +129,8 @@ export interface FindingSheetProps {
   onClose: () => void;
 }
 
-export function FindingSheet({ item, names, checkedAt, zone, occurrence, sunday, sender, canReword, people, asked, feedback, notice = null, skip = null, gone = false, onWriting, onClose }: FindingSheetProps) {
+export function FindingSheet({ item, names, checkedAt, zone, occurrence, sunday, sender, canReword, people, asked, feedback, notice = null, skip = null, gone = false, onWriting, onClose: close }: FindingSheetProps) {
+  const onClose = () => close();
   const id = useId();
   const d = useDay(), w = useSystemWords();
   const announce = useAnnounce();

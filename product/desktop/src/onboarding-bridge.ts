@@ -94,8 +94,11 @@ export function parseProviders(v: unknown): Provider[] {
       free_plan_not_for_church_data: p.free_plan_not_for_church_data === true, free_plan_line: shortText(p.free_plan_line, 400), key_note: shortText(p.key_note, 400) }];
   });
 }
-/** "ozzie-account" (ozzie.church/account: see the plan, update the card, cancel) and "ozzie-terms" are Ozzie's AI's pages (S10). */
-export type HelpPage = `${Company}-${"sign-in" | "billing" | "keys" | "settings"}` | "ollama-download" | "ozzie-account" | "ozzie-terms";
+/**
+ * "ozzie-account" (ozzie.church/account: see the plan, update the card, cancel) and "ozzie-terms" are Ozzie's AI's pages
+ * (S10); "ozzie-privacy" is the privacy policy a phone's Settings opens (public release, owner decision 2026-12-19).
+ */
+export type HelpPage = `${Company}-${"sign-in" | "billing" | "keys" | "settings"}` | "ollama-download" | "ozzie-account" | "ozzie-terms" | "ozzie-privacy";
 export type KeyVerdict = "works" | "refused" | "no-credit" | "unreachable" | "wrong-kind" | "not-a-key" | "model-unavailable" | "slow-down" | "daily-limit"
   | "not-saved" | "empty" | "cancelled" | "too-many-checks" | "failed" | "needs-workspace" | "wrong-address" | "not-verified-yet" | "not-an-ai-key"
   // Native's re-check of each company's docs (2026-11-17): an admin key, a region the company refuses, a key limited to

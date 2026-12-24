@@ -291,9 +291,20 @@ pub fn come_forward(app: tauri::AppHandle) {
 
 /// Ozzie's AI card (spec S6): open for sign-up, with the price and allowance in ozzie.church's own words, or
 /// closed / unreachable (the card is disabled). Never cached, so a closed offer is never shown as open.
+/// A phone has no AI yet and asks ozzie.church nothing, so there the card is closed without a request; the page
+/// doesn't ask on a phone either (ai-choice.tsx).
 #[tauri::command]
 pub async fn managed_offer() -> ozzie_native_auth::hosted::Offer {
     use ozzie_native_auth::hosted::{self, HostedConfig, Offer};
+    if cfg!(mobile) {
+        return Offer {
+            open: false,
+            plan: None,
+            price_text: None,
+            answers_text: None,
+            reason: Some("closed"),
+        };
+    }
     tauri::async_runtime::spawn_blocking(|| hosted::offer(&HostedConfig::current()))
         .await
         .unwrap_or(Offer {

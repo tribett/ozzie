@@ -20,8 +20,9 @@ pub fn own_key_providers() -> Vec<ProviderView> {
     own_key::providers()
 }
 
-/// Opens one of the fixed pages (a company's sign-in, billing, keys or settings page, or Ollama's download page)
-/// in the browser. `page` is a closed word (`own_key::help_page`); nothing from the page becomes an address.
+/// Opens one of the fixed pages (a company's sign-in, billing, keys or settings page, Ollama's download page, or one
+/// of Ozzie's own pages in destinations.rs OZZIE_PAGES) in the browser. `page` is a closed word
+/// (`own_key::help_page`); nothing from the page becomes an address.
 #[cfg(desktop)]
 #[tauri::command]
 pub async fn open_help_page(page: String) -> Result<(), &'static str> {

@@ -7,19 +7,23 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(() => { throw new Error("
 import { evaluateAttentionImport, type Message } from "../../../core/src/attention-import/index.js";
 import { harborAttentionImport } from "../../../core/src/fictional-attention.js";
 import { defaultPlan, TEMPLATES, type Responsibility } from "../../../core/src/harness/responsibilities.js";
-import { nov22Capture } from "../../../core/src/fictional-sunday.js";
+import { nov22Capture, nov22LaterCapture } from "../../../core/src/fictional-sunday.js";
 import { buildSundayBrief, type SundayBrief } from "../../../core/src/sunday-brief.js";
 import { withFictionalOperations } from "../../../core/src/fictional-operations.js";
 import { sundayOperations } from "../../../core/src/operations-capture.js";
 import { applyDecisions, openCount } from "../../../core/src/sunday-decisions.js";
+import type { SundayCapture } from "../../../core/src/sunday-capture.js";
 import type { NoticedItem, RunnerView, WriteUp } from "../src/responsibility-runner.js";
 import { copyText, NoticedCard } from "../src/responsibility-views.js";
 import { preparedTitle } from "../src/responsibility-words.js";
 import {
-  ageText, backText, CAN_SET_ASIDE, countText, decisionLines, DECISIONS_NAMED, GROUP_OF, groupToday, ledeText, notesReadyText, pageNotes, progressEmptyText, regularLine, regularMissedText, reportState,
-  setAsideChoices, sundayCount, sundayCountText, todayItems, todayMemory, type RegularCheck, type TodayInput, type TodayItem,
+  ageText, backText, CAN_SET_ASIDE, checkedText, checkIsOld, compareShown, countText, decisionLines, DECISIONS_NAMED, eventDayText, firstStart, GROUP_OF, groupToday, ledeText, markText, newestCheck, partOf,
+  notesReadyText, oldestCheck, pageNotes, serviceChecks, deadlineCap,
+  progressEmptyText, regularLine, regularMissedText, reportState, setAsideChoices, sundayCount, sundayCountText, todayItems, todayMemory, type RegularCheck, type TodayInput, type TodayItem,
 } from "../src/today-groups.js";
-import { TodayPage } from "../src/today-page.js";
+import { sundayItemIds, TodayPage, unreadLines } from "../src/today-page.js";
+import { DayProvider } from "../src/day-words.js";
+import { dayWords } from "../../../core/src/service-day.js";
 import { promise } from "../src/promises.js";
 import { HIDDEN_WORDS, text } from "./harness-fakes.js";
 
@@ -177,7 +181,8 @@ describe("which group an item is in", () => {
     const none = todayItems(input());
     expect(none).toEqual([{ id: "sunday-unchecked", state: "needs-you", since: null, subject: { type: "sunday-unchecked" } }]);
     const answers = todayItems(input({ sunday: sundayAt(FRI, 0, ["Lyrics"]), firstSeen: { "answers:92902197": "2026-11-18T15:00:00.000Z" } }));
-    expect(answers).toEqual([{ id: "answers:92902197", state: "waiting-answer", since: "2026-11-18T15:00:00.000Z", subject: { type: "answers", positions: ["Lyrics"] } }]);
+    // Its time is when this Mac first showed it, so its age says "On Today" (FLO-3488 F19).
+    expect(answers).toEqual([{ id: "answers:92902197", state: "waiting-answer", since: "2026-11-18T15:00:00.000Z", onToday: true, subject: { type: "answers", positions: ["Lyrics"] } }]);
   });
 
   it("measures the fictional email on its own fixed clock, from when its email arrived", () => {
@@ -278,7 +283,7 @@ describe("Sunday's decisions show once", () => {
     expect(attention).toMatch(/Ozzie noticed this at .+ while keeping an eye on your services\. Notes ready Ozzie has a note ready for these on the Services page\. Nothing has been sent\. Open Services/u);
     expect(html).not.toContain("Read Ozzie&#x27;s write-up");
     // No extra item: the write-up is on the card it belongs to.
-    expect(page).toContain("Ready to review 0 items");
+    expect(page).toContain("Ready to review , 0 items");
     expect(page).not.toMatch(HIDDEN_WORDS);
     // AI help set up but no write-up this run: one quiet line says why, and the fixed decisions are as before.
     const spent = text(renderToStaticMarkup(React.createElement(TodayPage, { brief, names, onSunday: () => {}, now: FRI, zone: ET, store: memoryStore(),
@@ -372,7 +377,8 @@ describe("setting an item aside", () => {
     const back = groupToday(items, { "sunday:92902197": until }, until);
     expect(back.setAside).toEqual([]);
     expect(back.attention.map(i => i.id)).toContain("sunday:92902197");
-    expect(ageText(back.attention.find(i => i.id === "sunday:92902197")!, until, ET)).toBe("Waiting 7 days");
+    // First on Today on this Mac a week ago: said as that, never as how long the finding has been waiting (FLO-3488 F19).
+    expect(ageText(back.attention.find(i => i.id === "sunday:92902197")!, until, ET)).toBe("On Today for 7 days");
   });
 
   it("is kept on this Mac by id and time only, forgets what's already back, and ignores anything malformed", () => {
@@ -400,6 +406,87 @@ describe("setting an item aside", () => {
     // A month later, one that isn't on Today any more is forgotten.
     expect(memory.noteSeen(["sunday:93000000"], "2026-12-25T15:00:00.000Z")).toEqual({ "sunday:93000000": "2026-12-25T15:00:00.000Z" });
   });
+
+  it("F19: an item back on Today after days away is on Today since it came back, not for the days it was gone", () => {
+    const memory = todayMemory(memoryStore());
+    const MON = "2026-11-16T15:00:00.000Z", TUE = "2026-11-17T15:00:00.000Z";
+    expect(memory.noteSeen(["sunday:92902197"], MON)).toEqual({ "sunday:92902197": MON });
+    // Tuesday's check finds nothing to decide: the card leaves Today. Its first time is kept while it is away.
+    expect(memory.noteSeen([], TUE)).toBeNull();
+    // Friday it is back: its age starts again.
+    expect(memory.noteSeen(["sunday:92902197"], FRI)).toEqual({ "sunday:92902197": FRI });
+    const item = todayItems(input({ sunday: sundayAt(FRI, 2), firstSeen: memory.firstSeen() })).find(i => i.id === "sunday:92902197")!;
+    expect(ageText(item, FRI, "America/New_York")).toBe("On Today since 10:00 AM");
+    // It stays: nothing changes.
+    expect(memory.noteSeen(["sunday:92902197"], "2026-11-20T18:00:00.000Z")).toBeNull();
+  });
+
+  it("F19: an item missing only because its check wasn't read whole hasn't left", () => {
+    const memory = todayMemory(memoryStore());
+    const MON = "2026-11-16T15:00:00.000Z";
+    memory.noteSeen(["sunday:92902197", "job-question:r1"], MON);
+    // Out of date: the card is missing, but unsure; the job question really went.
+    expect(memory.noteSeen([], "2026-11-20T15:00:00.000Z", id => id.startsWith("sunday:"))).toBeNull();
+    expect(memory.noteSeen(["sunday:92902197", "job-question:r1"], "2026-11-20T17:00:00.000Z")).toEqual({ "sunday:92902197": MON, "job-question:r1": "2026-11-20T17:00:00.000Z" });
+    // Seen away from Today by a check read whole (App.tsx), back later: starts again.
+    memory.noteAway(["sunday:92902197"], "2026-11-20T18:00:00.000Z");
+    expect(memory.noteSeen(["sunday:92902197", "job-question:r1"], "2026-11-20T20:00:00.000Z")?.["sunday:92902197"]).toBe("2026-11-20T20:00:00.000Z");
+  });
+
+  it("F19: back on Today while Today isn't on screen (an Undo on Services): within the hour it never left, after it starts again", () => {
+    const memory = todayMemory(memoryStore());
+    const MON = "2026-11-16T15:00:00.000Z";
+    memory.noteSeen(["sunday:92902197"], MON);
+    memory.noteAway(["sunday:92902197"], "2026-11-20T13:10:00.000Z");
+    memory.noteBack(["sunday:92902197"], "2026-11-20T13:11:00.000Z");
+    // Today opened much later: the card has been there since Monday.
+    expect(memory.noteSeen(["sunday:92902197"], "2026-11-20T14:30:00.000Z")).toBeNull();
+    expect(memory.firstSeen()["sunday:92902197"]).toBe(MON);
+    // Away two hours, back while Today is closed: on Today since it came back.
+    memory.noteAway(["sunday:92902197"], "2026-11-20T15:00:00.000Z");
+    memory.noteBack(["sunday:92902197"], "2026-11-20T17:00:00.000Z");
+    expect(memory.firstSeen()["sunday:92902197"]).toBe("2026-11-20T17:00:00.000Z");
+    expect(memory.noteSeen(["sunday:92902197"], "2026-11-20T19:00:00.000Z")).toBeNull();
+  });
+
+  it("F19: the check's own items App notes while Today is closed are the ones todayItems puts on Today", () => {
+    const b = buildSundayBrief(nov22Capture(), { sundayLeads: [], checkInAfterSundaysInARow: 3 }, nov22Capture().completed_at, true);
+    const decided = applyDecisions(b, []);
+    const id = b.plan.id;
+    expect(sundayItemIds(b, decided, 2)).toEqual({ all: [`sunday:${id}`, `roster:${id}`, `answers:${id}`], on: [`sunday:${id}`] });
+    expect(sundayItemIds(b, decided, 0).on).toEqual([]);
+    const ids = (n: number) => todayItems(input({ sunday: { plan_id: id, checked_at: b.completed_at, decisions: n, starts_at: null, answers: [] } })).filter(i => i.onToday).map(i => i.id);
+    expect(ids(2)).toEqual(sundayItemIds(b, decided, 2).on);
+    expect(ids(0)).toEqual(sundayItemIds(b, decided, 0).on);
+  });
+
+  it("F19: while Today is closed, an item goes for sure only if nothing unread now was read when it was last on Today", () => {
+    const memory = todayMemory(memoryStore());
+    const MON = "2026-11-16T15:00:00.000Z";
+    memory.noteSeen(["sunday:92902197"], MON, () => false, ["follow-ups"]);
+    // Rooms couldn't be read just now (they were read Monday): not sure, not noted.
+    memory.noteAway(["sunday:92902197"], "2026-11-20T13:00:00.000Z", ["rooms", "follow-ups"]);
+    memory.noteBack(["sunday:92902197"], "2026-11-20T16:00:00.000Z", ["follow-ups"]);
+    expect(memory.firstSeen()["sunday:92902197"]).toBe(MON);
+    // Only follow-ups unread, as they always are: sure.
+    memory.noteAway(["sunday:92902197"], "2026-11-20T17:00:00.000Z", ["follow-ups"]);
+    memory.noteBack(["sunday:92902197"], "2026-11-20T19:00:00.000Z", ["follow-ups"]);
+    expect(memory.firstSeen()["sunday:92902197"]).toBe("2026-11-20T19:00:00.000Z");
+  });
+
+  it("F19: a page still loading, or a check of a minute, is not time away", () => {
+    const memory = todayMemory(memoryStore());
+    const MON = "2026-11-16T15:00:00.000Z";
+    memory.noteSeen(["sunday:92902197", "roster:92902197"], MON);
+    // Ozzie opens on Friday: for a moment, before its check is read, nothing is on Today.
+    expect(memory.noteSeen([], FRI)).toBeNull();
+    expect(memory.noteSeen(["sunday:92902197", "roster:92902197"], "2026-11-20T15:00:20.000Z")).toBeNull();
+    expect(memory.firstSeen()).toEqual({ "sunday:92902197": MON, "roster:92902197": MON });
+    // And a later absence is measured from when it left again, not from the first.
+    expect(memory.noteSeen(["roster:92902197"], "2026-11-20T16:00:00.000Z")).toBeNull();
+    expect(memory.noteSeen(["sunday:92902197", "roster:92902197"], "2026-11-20T16:30:00.000Z")).toBeNull();
+    expect(memory.firstSeen()["sunday:92902197"]).toBe(MON);
+  });
 });
 
 describe("Today on screen", () => {
@@ -416,30 +503,34 @@ describe("Today on screen", () => {
     expect(render()).toContain("Sunday has 2 things to decide.");
   });
 
-  it("shows the three groups in order, each with a count of items, never people", () => {
+  it("shows the three groups in order, each but the first with a count of items, never people; the lede counts decisions", () => {
     const page = render();
     const at = (s: string) => page.indexOf(s);
-    expect(at("Needs your attention 2 items")).toBeGreaterThan(-1);
-    expect(at("Ready to review 0 items")).toBeGreaterThan(at("Needs your attention"));
-    expect(at("In progress 0 items")).toBeGreaterThan(at("Ready to review"));
-    expect(page).toContain("2 things need your attention.");
+    // Needs your attention has no count of its own: the lede counts its decisions, as the cards do (FLO-3488 F4).
+    expect(at("Needs your attention Needs a decision")).toBeGreaterThan(-1);
+    expect(page).not.toMatch(/Needs your attention ,? ?\d+ items?/u);
+    expect(at("Ready to review , 0 items")).toBeGreaterThan(at("Needs your attention"));
+    expect(at("In progress , 0 items")).toBeGreaterThan(at("Ready to review"));
+    expect(page).toContain("What needs you today Tonight's volunteer orientation needs a decision. Sunday has 2. ");
     expect(page).not.toMatch(/\b\d+ (?:people|persons|volunteers)\b/u);
     expect(page).not.toMatch(HIDDEN_WORDS);
     expect(page).not.toMatch(/\b(?:approve|block|all clear|at risk|drifting|score|rank)\b/iu);
   });
 
-  it("gives each waiting card its age and the two set-aside choices; work under way has none", () => {
+  it("gives each waiting card its age and set-aside choices that end before its deadline; work under way has none", () => {
     const page = render();
     const attention = page.slice(page.indexOf("Needs your attention"), page.indexOf("Ready to review"));
     expect(attention).toContain("Tonight's orientation needs a location decision.");
+    expect(attention).toContain("Volunteer orientation · 7:00 PM tonight · Fellowship room");
     expect(attention).toContain("Waiting since 8:15 AM");
     expect(attention).toContain("Sunday has 2 things to decide.");
-    expect(attention.match(/Set aside until tomorrow/gu)).toHaveLength(2);
-    expect(attention.match(/Set aside until Monday/gu)).toHaveLength(2);
+    // Friday 10 AM (FLO-3488 F9): the orientation is at 7 PM tonight, so only later today; Sunday's service is at 9:30 AM
+    // Sunday, so tomorrow but not Monday.
+    expect(attention.match(/Set aside until (?:tomorrow|Monday|\d+ [AP]M)/gu)).toEqual(["Set aside until 12 PM", "Set aside until tomorrow"]);
     expect(attention).toContain("Fictional import: invented email and calendar records");
     const sent = render({ brief: sentBrief });
     const progress = sent.slice(sent.indexOf("In progress"), sent.indexOf("Listen to today"));
-    expect(progress).toMatch(/In progress 1 item Waiting for an answer Planning Center Services Waiting since 10:00 AM Waiting for an answer in Planning Center/u);
+    expect(progress).toMatch(/In progress , 1 item Waiting for an answer Planning Center Services On Today since 10:00 AM Waiting for an answer in Planning Center/u);
     expect(progress).toContain("Planning Center shows a request was sent for Lyrics and hasn't been accepted yet.");
     expect(progress).not.toContain("Set aside");
   });
@@ -449,9 +540,10 @@ describe("Today on screen", () => {
     todayMemory(store).setAsideUntil(`sunday:${brief.plan.id}`, "2026-11-23T05:00:00.000Z", FRI);
     const page = render({ store });
     const attention = page.slice(page.indexOf("Needs your attention"), page.indexOf("Ready to review"));
-    expect(attention).toContain("Needs your attention 1 item");
+    // The lede counts only what is shown.
+    expect(page).toContain("What needs you today Tonight's volunteer orientation needs a decision. Needs your attention");
     expect(attention).not.toContain("Sunday has 2 things to decide.");
-    expect(page).toMatch(/Set aside for now 1 item Sunday has 2 things to decide\. Back Monday Bring it back now/u);
+    expect(page).toMatch(/Set aside for now , 1 item Sunday has 2 things to decide\. Back Monday Bring it back now/u);
     // Monday morning it is back where it was.
     const monday = render({ store, now: "2026-11-23T05:00:00.000Z" });
     expect(monday.slice(monday.indexOf("Needs your attention"), monday.indexOf("Ready to review"))).toContain("Sunday has 2 things to decide.");
@@ -463,7 +555,7 @@ describe("Today on screen", () => {
     expect(render({ brief: { ...brief, findings: [...brief.findings, extra] } })).toContain("Sunday has 3 things to decide.");
     const calm = render({ brief: { ...brief, findings: brief.findings.filter(f => f.tone !== "decision") } });
     expect(calm).toContain("Nothing on Sunday needs a decision.");
-    expect(calm).toContain("Needs your attention 1 item");
+    expect(calm).toContain("What needs you today Tonight's volunteer orientation needs a decision. Needs your attention");
   });
 
   it("says each group is empty in plain words", () => {
@@ -473,7 +565,7 @@ describe("Today on screen", () => {
     expect(page).toContain("Nothing needs your attention right now.");
     expect(page).toContain("Nothing to review. Briefings and notes Ozzie prepares will be here.");
     // Never "nothing is under way" while the regular check runs, and never a pointer to Ask (audit item 4).
-    expect(page).toContain("In progress 0 items Nothing runs in the fictional example.");
+    expect(page).toContain("In progress , 0 items Nothing runs in the fictional example.");
     expect(page).not.toMatch(/under way|Ask Ozzie/u);
     expect(page).toContain("Nothing needs you right now.");
   });
@@ -610,7 +702,7 @@ describe("Today says what is running and what was missed (audit item 24)", () =>
       brief: null, names: {}, onSunday: () => {}, now: FRI, zone: ET, store: memoryStore(), regular: regular({ missed: ["2026-11-20T12:00:00.000Z"] }),
     })));
     const progress = page.slice(page.indexOf("In progress"));
-    expect(progress).toMatch(/^In progress 1 item Always on Planning Center Services Ozzie keeps an eye on your services Checks Planning Center at least every hour while Ozzie is open, and when it opens\. Last checked 9:06 AM\. Next check 10:06 AM\. A check was due at 7:00 AM, but Ozzie wasn't running or this Mac was asleep\. It checked again at 9:06 AM\./u);
+    expect(progress).toMatch(/^In progress , 1 item Always on Planning Center Services Ozzie keeps an eye on your services Checks Planning Center at least every hour while Ozzie is open, and when it opens\. Last checked 9:06 AM\. Next check 10:06 AM\. A check was due at 7:00 AM, but Ozzie wasn't running or this Mac was asleep\. It checked again at 9:06 AM\./u);
     expect(page).not.toMatch(/under way/u);
     expect(page).not.toMatch(HIDDEN_WORDS);
   });
@@ -681,5 +773,434 @@ describe("Today names the decisions (audit item 17)", () => {
     const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
     expect(app).toContain("onSundayCard={key => { setSundayFocus(key); setPage(\"sunday\"); }}");
     expect(app).toContain("if (focusProcedure || sundayFocus) return;");
+  });
+});
+
+describe("Today tells the truth about time and counts (FLO-3488)", () => {
+  const render = (props: Partial<React.ComponentProps<typeof TodayPage>> = {}) => renderToStaticMarkup(React.createElement(TodayPage, {
+    brief, names, onSunday: () => {}, now: FRI, zone: ET, store: memoryStore(), example: true, ...props,
+  }));
+  const regular = (over: Partial<RegularCheck> = {}): RegularCheck => ({ ready: true, paused: false, running: false, intervalMinutes: 60, runOnLaunch: true,
+    last: { at: brief.completed_at, ok: true }, next: null, missed: [], ...over });
+  const later = nov22LaterCapture(), laterBrief = buildSundayBrief(later, { sundayLeads: [], checkInAfterSundaysInARow: 3 }, later.completed_at, true);
+
+  it("F2: the Sunday card says when its service was checked; an old check says so in the attention colour, with Check now", () => {
+    expect(checkedText("2026-11-20T15:00:10Z", FRI, ET)).toBe("Checked 10:00 AM");
+    expect(checkedText("2026-11-19T15:00:10Z", FRI, ET)).toBe("Checked Thu 10:00 AM");
+    // Older than the interval and ten minutes more: the scheduled check is late, not just due. No regular check, never.
+    expect(checkIsOld(brief.completed_at, "2026-11-20T16:05:00Z", regular())).toBe(false);
+    expect(checkIsOld(brief.completed_at, "2026-11-20T16:15:00Z", regular())).toBe(true);
+    expect(checkIsOld(brief.completed_at, "2026-11-23T16:15:00Z", null)).toBe(false);
+    // Disconnected or paused, no check is due, so none is late.
+    expect(checkIsOld(brief.completed_at, "2026-11-20T16:15:00Z", regular({ ready: false }))).toBe(false);
+    expect(checkIsOld(brief.completed_at, "2026-11-20T16:15:00Z", regular({ paused: true }))).toBe(false);
+    const fresh = render();
+    expect(text(fresh)).toContain("Planning Center Services · Checked 10:00 AM On Today since 10:00 AM Sunday has 2 things to decide.");
+    expect(fresh).not.toContain("is-old");
+    expect(text(fresh)).not.toContain("Check now");
+    const checks: string[] = [];
+    const old = render({ now: "2026-11-20T16:15:00Z", regular: regular(), onCheckNow: () => checks.push("now") });
+    expect(old).toContain(`<span tabindex="-1" class="find-where is-old">Planning Center Services · Checked 10:00 AM</span><button type="button" class="btn btn-quiet btn-sm">Check now</button>`);
+    // While a check runs, that is said instead of the button.
+    const running = text(render({ now: "2026-11-20T16:15:00Z", regular: regular({ running: true }), onCheckNow: () => {} }));
+    expect(running).toContain("Checked 10:00 AM Checking now…");
+    expect(running).not.toContain("Check now");
+    // A connected church's card, a day later: the day is said too.
+    expect(text(render({ example: false, now: "2026-11-21T15:00:00Z" }))).toContain("Planning Center Services · Checked Fri 10:00 AM");
+  });
+
+  it("F3: a newer check that changes a row or adds one says so on the Sunday card, until Services is opened", () => {
+    const store = memoryStore();
+    expect(text(render({ store }))).not.toMatch(/Changed since|\bNew\b/u);
+    const after = text(render({ store, brief: laterBrief, now: "2026-11-20T17:30:00Z" }));
+    expect(after).toContain("Nursery: 2 more people needed, Sun 9:30 AM. No one else on the team is clear for that time. Changed since the 10:00 AM check (was 1) Open in Services");
+    expect(after).toContain("Greeter: 1 more person needed, Sun 9:30 AM. 1 on the team is clear for that time. See who could help");
+    // Drawn again: still marked. Services opened: gone, and the same check never marks it again.
+    expect(text(render({ store, brief: laterBrief, now: "2026-11-20T17:40:00Z" }))).toContain("Changed since the 10:00 AM check (was 1)");
+    todayMemory(store).servicesSeen();
+    expect(text(render({ store, brief: laterBrief, now: "2026-11-20T17:50:00Z" }))).not.toContain("Changed since");
+    // Pure: a new row is "New"; one that changes again keeps what it was and the check it was last shown at; one that goes
+    // back loses its mark; an older check shown again changes nothing; another plan starts again.
+    const shown = (checked_at: string, values: Record<string, number>, marks = {}) => ({ plan_id: "p", checked_at, values, marks });
+    const a = compareShown(shown("2026-11-20T15:00:00Z", { x: 1 }), { plan_id: "p", checked_at: "2026-11-20T16:00:00Z", values: { x: 2, y: 1 } });
+    expect(a.marks).toEqual({ x: { was: 1, at: "2026-11-20T15:00:00Z" }, y: { was: null, at: "2026-11-20T15:00:00Z" } });
+    const b = compareShown(a, { plan_id: "p", checked_at: "2026-11-20T17:00:00Z", values: { x: 3, y: 1 } });
+    expect(b.marks).toEqual({ x: { was: 1, at: "2026-11-20T15:00:00Z" }, y: { was: null, at: "2026-11-20T15:00:00Z" } });
+    expect(compareShown(b, { plan_id: "p", checked_at: "2026-11-20T18:00:00Z", values: { x: 1, y: 1 } }).marks).toEqual({ y: { was: null, at: "2026-11-20T15:00:00Z" } });
+    expect(compareShown(b, { plan_id: "p", checked_at: "2026-11-20T15:30:00Z", values: { x: 9 } })).toEqual(b);
+    expect(compareShown(b, { plan_id: "q", checked_at: "2026-11-20T19:00:00Z", values: { x: 9 } }).marks).toEqual({});
+    expect(markText({ was: null, at: "2026-11-20T16:00:00Z" }, FRI, ET)).toBe("New");
+    expect(markText({ was: 1, at: "2026-11-19T17:15:00Z" }, FRI, ET)).toBe("Changed since the Thu 12:15 PM check (was 1)");
+    // Kept by keys and numbers only, and anything malformed is dropped on reading.
+    const kept = memoryStore({ "ozzie.today.sunday-shown.v1": JSON.stringify({ version: 1, shown: { plan_id: "p", checked_at: "nope", values: {}, marks: {} } }) });
+    expect(todayMemory(kept).sundayShown()).toBeNull();
+  });
+
+  it("F4: the lede counts decisions by what they are about, and agrees with the card; Needs your attention has no count of its own", () => {
+    const html = render();
+    const page = text(html);
+    expect(page).toContain("What needs you today Tonight's volunteer orientation needs a decision. Sunday has 2. ");
+    expect(page).toContain("Sunday has 2 things to decide.");
+    expect(html).not.toMatch(/Needs your attention<span class="today-count">/u);
+    // Sunday alone; several services; other things that need the person, counted apart.
+    const one = (subject: TodayItem["subject"]) => ({ id: "x", state: "needs-decision", since: null, subject }) as TodayItem;
+    const sunday = one({ type: "sunday", decisions: 3, noticed: null, writeup: null }), email = one({ type: "email", finding: report.findings[0]! }), other = one({ type: "sunday-unchecked" });
+    const say = (i: TodayItem) => i.subject.type === "sunday" ? { subject: "Sunday", n: i.subject.decisions } : i.subject.type === "email" ? { subject: "Tonight's volunteer orientation" } : null;
+    expect(ledeText({ attention: [sunday], review: [], progress: [] }, false, say)).toBe("Sunday has 3 things to decide.");
+    expect(ledeText({ attention: [email, sunday, other], review: [other], progress: [] }, false, say))
+      .toBe("Tonight's volunteer orientation needs a decision. Sunday has 3. 1 other thing needs your attention. 1 is ready to review.");
+    expect(ledeText({ attention: [sunday], review: [], progress: [] }, false, () => ({ subject: "Your services", n: 1, plural: true }))).toBe("Your services have 1 thing to decide.");
+    // More than one service: the lede says them together, as the card does.
+    expect(text(render({ services: 2 }))).toContain("Tonight's volunteer orientation needs a decision. Your services have 2. ");
+  });
+
+  it("F9: no set-aside choice brings an item back after its deadline: tonight, Sunday, and items with none", () => {
+    const tonight = "2026-11-21T00:00:00Z"; // 7:00 PM Friday in New York
+    const sunday = "2026-11-22T14:30:00Z"; // 9:30 AM Sunday
+    // Friday 10 AM, due tonight: a time later today only, at least an hour before it.
+    expect(setAsideChoices(FRI, ET, tonight)).toEqual([{ label: "Set aside until 12 PM", until: "2026-11-20T17:00:00.000Z" }]);
+    expect(backText("2026-11-20T17:00:00.000Z", FRI, ET)).toBe("Back at 12 PM");
+    // Friday 4:30 PM: two hours on is 7 PM, past the hour before it: nothing is offered.
+    expect(setAsideChoices("2026-11-20T21:30:00Z", ET, tonight)).toEqual([]);
+    // Sunday's service: tomorrow from Friday, but never Monday; on Saturday night, midnight still comes before it.
+    expect(setAsideChoices(FRI, ET, sunday)).toEqual([{ label: "Set aside until tomorrow", until: "2026-11-21T05:00:00.000Z" }]);
+    expect(setAsideChoices("2026-11-22T04:00:00Z", ET, sunday)).toEqual([{ label: "Set aside until tomorrow", until: "2026-11-22T05:00:00.000Z" }]);
+    // Sunday at 8 AM: no time later today is an hour before 9:30, so nothing.
+    expect(setAsideChoices("2026-11-22T13:00:00Z", ET, sunday)).toEqual([]);
+    // No deadline, or one already past: as before.
+    expect(setAsideChoices(FRI, ET, null)).toEqual(setAsideChoices(FRI, ET));
+    expect(setAsideChoices("2026-11-22T16:00:00Z", ET, sunday)).toEqual(setAsideChoices("2026-11-22T16:00:00Z", ET));
+    // On Today: the Sunday card is never offered Monday, the email card only later today.
+    const page = text(render());
+    expect(page.match(/Set aside until (?:tomorrow|Monday|\d+ [AP]M)/gu)).toEqual(["Set aside until 12 PM", "Set aside until tomorrow"]);
+  });
+
+  it("F17: a group heading's name has a pause before its count", () => {
+    const html = render();
+    expect(html).toContain(`Ready to review<span class="today-count"><span class="sr-only">, </span>0 items</span></h2>`);
+    expect(html).toContain(`In progress<span class="today-count"><span class="sr-only">, </span>0 items</span></h2>`);
+    const store = memoryStore();
+    todayMemory(store).setAsideUntil(`sunday:${brief.plan.id}`, "2026-11-21T05:00:00.000Z", FRI);
+    expect(render({ store })).toContain(`Set aside for now<span class="today-count"><span class="sr-only">, </span>1 item</span></summary>`);
+  });
+
+  it("F1: the email's event is said by its day from the page's clock", () => {
+    expect(eventDayText("2026-11-21T00:00:00Z", FRI, ET)).toBe("tonight");
+    expect(eventDayText("2026-11-20T17:00:00Z", FRI, ET)).toBe("today");
+    expect(eventDayText("2026-11-21T19:00:00Z", FRI, ET)).toBe("tomorrow");
+    expect(eventDayText("2026-11-20T00:00:00Z", FRI, ET)).toBe("yesterday");
+    expect(eventDayText("2026-11-24T19:00:00Z", FRI, ET)).toBe("Tuesday");
+    expect(eventDayText("2026-11-30T19:00:00Z", FRI, ET)).toBe("Monday, November 30");
+  });
+});
+
+describe("Today's truth about time and counts holds across services, saved set-asides and the example (FLO-3488 review)", () => {
+  const render = (props: Partial<React.ComponentProps<typeof TodayPage>> = {}) => renderToStaticMarkup(React.createElement(TodayPage, {
+    brief, names, onSunday: () => {}, now: FRI, zone: ET, store: memoryStore(), example: true, ...props,
+  }));
+  const shown = (checked_at: string, values: Record<string, number>, marks = {}, more = {}) => ({ plan_id: "p", checked_at, values, marks, ...more });
+
+  it("F3: the same check with other numbers (the person's own decisions) is taken unmarked; what Services showed is what the next check is compared with", () => {
+    const checks = (t: string) => ({ checks: { "": t } });
+    const marked = shown("2026-11-20T16:00:00Z", { x: 2, y: 1 }, { x: { was: 1, at: "2026-11-20T15:00:00Z" } });
+    // The same check, y decided on Services: y is taken as it is, x keeps its mark while it still differs.
+    expect(compareShown(marked, { plan_id: "p", checked_at: "2026-11-20T16:00:00Z", values: { x: 2, y: 0 } }))
+      .toEqual(shown("2026-11-20T16:00:00Z", { x: 2, y: 0 }, { x: { was: 1, at: "2026-11-20T15:00:00Z" } }, checks("2026-11-20T16:00:00Z")));
+    // x decided back to what it was: its mark goes.
+    expect(compareShown(marked, { plan_id: "p", checked_at: "2026-11-20T16:00:00Z", values: { x: 1, y: 1 } }).marks).toEqual({});
+    // A line missing for now (rooms go stale before the next check) keeps its number and mark, so its return isn't "New".
+    const stale = compareShown(shown("2026-11-20T15:00:00Z", { x: 1, rooms: 1 }), { plan_id: "p", checked_at: "2026-11-20T15:00:00Z", values: { x: 1 } });
+    expect(stale.values).toEqual({ x: 1, rooms: 1 });
+    expect(compareShown(stale, { plan_id: "p", checked_at: "2026-11-20T16:00:00Z", values: { x: 1, rooms: 1 } }).marks).toEqual({});
+    // Today drew 9:00; Services showed 10:00 (x 2) and its marks went; the 11:00 check adds y: only y is marked.
+    const memory = todayMemory(memoryStore());
+    memory.showSunday({ plan_id: "p", checked_at: "2026-11-20T14:00:00Z", values: { x: 1 } });
+    memory.servicesSeen({ plan_id: "p", checked_at: "2026-11-20T15:00:00Z", values: { x: 2 } });
+    expect(memory.sundayShown()).toEqual(shown("2026-11-20T15:00:00Z", { x: 2 }, {}, checks("2026-11-20T15:00:00Z")));
+    expect(memory.showSunday({ plan_id: "p", checked_at: "2026-11-20T16:00:00Z", values: { x: 2, y: 1 } }).marks).toEqual({ y: { was: null, at: "2026-11-20T15:00:00Z" } });
+    // Services open with nothing to show: the marks go, nothing else changes.
+    memory.servicesSeen();
+    expect(memory.sundayShown()?.marks).toEqual({});
+  });
+
+  it("F2, F3: with several services, the card says the oldest check, and each line is compared by its own service's check", () => {
+    expect(newestCheck("2026-11-20T15:00:00Z", ["2026-11-20T15:00:02Z", "2026-11-20T14:00:00Z"])).toBe("2026-11-20T15:00:02Z");
+    expect(oldestCheck("2026-11-20T15:00:00Z", ["2026-11-20T15:00:02Z", "2026-11-20T14:00:00Z"])).toBe("2026-11-20T14:00:00Z");
+    expect(serviceChecks("2026-11-20T15:00:00Z", [{ plan_id: "y", completed_at: "2026-11-20T14:00:00Z" }])).toEqual({ "": "2026-11-20T15:00:00Z", y: "2026-11-20T14:00:00Z" });
+    const youth = (key: string) => JSON.stringify(["service", "y", key]);
+    const next = (main: string, other: string | null, values: Record<string, number>) =>
+      ({ plan_id: "p", checked_at: other && other > main ? other : main, values, checks: { "": main, ...(other ? { y: other } : {}) } });
+    // At launch the first service's check comes alone; the other's arrives later: no change, so nothing is marked.
+    let s1 = compareShown(null, next("2026-11-20T15:00:00Z", null, { a: 1 }));
+    s1 = compareShown(s1, next("2026-11-20T15:00:00Z", "2026-11-20T15:00:05Z", { a: 1, [youth("b")]: 1 }));
+    expect(s1.marks).toEqual({});
+    // A round reads the other service first, then the first: each one's change is marked, by its own last check.
+    s1 = compareShown(s1, next("2026-11-20T15:00:00Z", "2026-11-20T16:00:00Z", { a: 1, [youth("b")]: 2 }));
+    s1 = compareShown(s1, next("2026-11-20T16:00:03Z", "2026-11-20T16:00:00Z", { a: 2, [youth("b")]: 2 }));
+    expect(s1.marks).toEqual({ [youth("b")]: { was: 1, at: "2026-11-20T15:00:05Z" }, a: { was: 1, at: "2026-11-20T15:00:00Z" } });
+    // A newer check of a service without a line has settled it: it goes, and its return is "New", never "was" what it was before.
+    const settled = compareShown(s1, next("2026-11-20T17:00:00Z", "2026-11-20T16:00:00Z", { [youth("b")]: 2 }));
+    expect(settled.values).toEqual({ [youth("b")]: 2 });
+    expect(settled.marks).toEqual({ [youth("b")]: { was: 1, at: "2026-11-20T15:00:05Z" } });
+    expect(compareShown(settled, next("2026-11-20T18:00:00Z", "2026-11-20T16:00:00Z", { a: 1, [youth("b")]: 2 })).marks.a).toEqual({ was: null, at: "2026-11-20T17:00:00Z" });
+    // An older copy of one service changes nothing of its lines.
+    expect(compareShown(s1, next("2026-11-20T16:00:03Z", "2026-11-20T15:00:05Z", { a: 2, [youth("b")]: 1 })).values[youth("b")]).toBe(2);
+    // The card says the older check of the two, and it is old.
+    const also = (completed_at: string) => [{ plan_id: "y", completed_at, times: ["2026-11-25T23:00:00Z"], plan: { starts_at: null } }];
+    const regular = { ready: true, paused: false, running: false, intervalMinutes: 60, runOnLaunch: true, last: null, next: null, missed: [] };
+    expect(render({ now: "2026-11-20T16:15:00Z", regular, alsoChecks: also("2026-11-20T13:00:00Z") })).toContain(`<span class="find-where is-old">Planning Center Services · Checked 8:00 AM</span>`);
+  });
+
+  it("F2: Check now says when a check it started is under way, and what went wrong with it", () => {
+    const regular = { ready: true, paused: false, running: false, intervalMinutes: 60, runOnLaunch: true, last: null, next: null, missed: [] };
+    const old = { now: "2026-11-20T16:15:00Z", regular, onCheckNow: () => {} };
+    expect(text(render({ ...old, checkBusy: true }))).toContain("Checked 10:00 AM Checking now…");
+    expect(text(render({ ...old, checkProblem: "Planning Center didn't answer. Try again in a minute." })))
+      .toContain("Checked 10:00 AM Check now Planning Center didn't answer. Try again in a minute.");
+  });
+
+  it("F2: Check now keeps its place and focus while the check runs, and says what went wrong as a status", () => {
+    const regular = { ready: true, paused: false, running: false, intervalMinutes: 60, runOnLaunch: true, last: null, next: null, missed: [] };
+    const old = { now: "2026-11-20T16:15:00Z", regular, onCheckNow: () => {} };
+    expect(render({ ...old, checkBusy: true })).toContain(`<button type="button" class="btn btn-quiet btn-sm" aria-disabled="true">Checking now…</button><span role="status" class="small today-check-problem"></span>`);
+    expect(render({ ...old, checkProblem: "Planning Center didn't answer." })).toContain(`<span role="status" class="small today-check-problem">Planning Center didn&#x27;t answer.</span>`);
+  });
+
+  it("F3: the lines past the named ones are counted in decisions, so \"And N more\" can count its changed ones as it counts them", () => {
+    const lines = decisionLines([], { rooms: 2, followUps: 3 }, ET, undefined, undefined, undefined, 1);
+    expect(lines.named.map(l => l.key)).toEqual(["rooms"]);
+    expect(lines.more).toBe(3);
+    expect(lines.hidden).toEqual({ "follow-ups": 3 });
+  });
+
+  it("F4: the example's email once its event has started is Worth a look, as the briefing says, and the lede doesn't count it", () => {
+    // 7:30 PM Eastern, after the orientation's 7:00 PM start.
+    const page = text(render({ now: "2026-11-21T00:30:00Z" }));
+    expect(page).toContain("Worth a look");
+    expect(page).not.toMatch(/orientation needs a decision\./u);
+  });
+
+  it("F3: a check with a read that failed is no change: what was shown is kept, and nothing it lacks is dropped", () => {
+    const store = memoryStore();
+    render({ store });
+    const before = todayMemory(store).sundayShown();
+    expect(before).not.toBeNull();
+    const failed = { ...brief, completed_at: "2026-11-20T16:00:00Z", findings: [], sources: { ...brief.sources, failed: [{ collection: "needed_positions", outcome: "timeout" }] } };
+    render({ store, brief: failed, now: "2026-11-20T16:05:00Z" });
+    expect(todayMemory(store).sundayShown()).toEqual(before);
+  });
+
+  it("F3: a check that couldn't read its rooms or follow-ups, or is out of date, never drops what it couldn't see", () => {
+    // 10:00 showed the follow-ups line; 11:00 couldn't read follow-ups; 12:00 reads them: not "New".
+    let s1 = compareShown(null, { plan_id: "p", checked_at: "2026-11-20T15:00:00Z", values: { g: 1, "follow-ups": 1 } });
+    s1 = compareShown(s1, { plan_id: "p", checked_at: "2026-11-20T16:00:00Z", values: { g: 1 }, unknown: ["rooms", "follow-ups"] });
+    expect(s1.values).toEqual({ g: 1, "follow-ups": 1 });
+    expect(compareShown(s1, { plan_id: "p", checked_at: "2026-11-20T17:00:00Z", values: { g: 1, "follow-ups": 1 } }).marks).toEqual({});
+    // Which lines a check couldn't read, each part on its own (core partsReadWhole): checks of the fictional church.
+    const read = (c: SundayCapture, o: Parameters<typeof sundayOperations>[2] = {}) => sundayOperations(c, { sundayLeads: [], checkInAfterSundaysInARow: 3 }, o);
+    const edit = (c: SundayCapture, collection: string, change: (r: SundayCapture["reads"][number]) => void) => { c.reads.filter(r => r.collection === collection).forEach(change); return c; };
+    const whole = () => withFictionalOperations(nov22Capture());
+    expect(unreadLines(read(whole()), undefined)).toEqual([]);
+    // Rooms read whole with nothing booked: read, so a room overlap gone is gone (Antigravity round 8).
+    expect(unreadLines(read(edit(whole(), "calendar_resource_bookings", r => { (r.body as { data: unknown[] }).data = []; })), undefined)).toEqual([]);
+    // The room list refused while follow-ups found something: only rooms are unread.
+    expect(unreadLines(read(edit(whole(), "calendar_rooms", r => { r.outcome = "denied"; delete r.body; })), undefined)).toEqual(["rooms"]);
+    expect(unreadLines(read(edit(whole(), "people_workflow_ready_cards", r => { r.outcome = "denied"; delete r.body; })), undefined)).toEqual(["follow-ups"]);
+    // Rooms left out of this check (another service holds the day's rooms): never unknown.
+    expect(unreadLines(read(whole(), { rooms: false }), undefined)).toEqual([]);
+    // Out of date: both unread.
+    expect(unreadLines(read({ ...whole(), kind: "live" }, { now: "2030-01-01T00:00:00Z" }), undefined)).toEqual(["rooms", "follow-ups"]);
+    expect(unreadLines(null, undefined)).toEqual([]);
+    // An out-of-date check is no change on Today.
+    const store = memoryStore();
+    render({ store });
+    const before = todayMemory(store).sundayShown();
+    render({ store, brief: { ...brief, completed_at: "2026-11-20T16:00:00Z", stale: true, findings: [] }, now: "2026-11-20T16:45:00Z" });
+    expect(todayMemory(store).sundayShown()).toEqual(before);
+  });
+
+  it("F9: a set-aside time past an hour before a deadline learned later is brought to that hour at once, and within it is back", () => {
+    const item = { deadline: "2026-11-22T14:30:00Z" };
+    expect(deadlineCap(item, "2026-11-23T05:00:00.000Z", FRI)).toBe("2026-11-22T13:30:00.000Z");
+    expect(deadlineCap(item, "2026-11-21T05:00:00.000Z", FRI)).toBeNull();
+    expect(deadlineCap(item, "2026-11-23T05:00:00.000Z", "2026-11-22T13:45:00Z")).toBe("back");
+    expect(deadlineCap(item, "2026-11-23T05:00:00.000Z", "2026-11-22T15:00:00Z")).toBeNull();
+    expect(deadlineCap({ deadline: null }, "2026-11-23T05:00:00.000Z", FRI)).toBeNull();
+  });
+
+  it("F3: a second line of one key from another service is compared by that service's check (Antigravity round 9)", () => {
+    const second = `${JSON.stringify(["service", "200", "k"])}#1`;
+    expect(partOf(second)).toBe("200");
+    const shown = compareShown(null, { plan_id: "p", checked_at: "2026-11-20T14:00:00Z", values: { [second]: 1 }, checks: { "": "2026-11-20T14:00:00Z", "200": "2026-11-20T13:00:00Z" } });
+    // Only the other service checked again, and that line changed: marked.
+    const next = compareShown(shown, { plan_id: "p", checked_at: "2026-11-20T14:00:00Z", values: { [second]: 2 }, checks: { "": "2026-11-20T14:00:00Z", "200": "2026-11-20T14:15:00Z" } });
+    expect(next.marks[second]).toEqual({ was: 1, at: "2026-11-20T13:00:00Z" });
+  });
+
+  it("F3: two lines with one key (two Greeter roles a B1 Church or Breeze plan keeps apart) are compared each by its own", () => {
+    const role = (remaining: number) => ({ finding: { key: "k", kind: "needs-people", tone: "decision", position: { name: "Greeter", interval: null }, remaining }, state: "open" });
+    const lines = decisionLines([role(1), role(3)], { rooms: 0, followUps: 0 }, ET, undefined, undefined, undefined, 1);
+    expect(lines.values).toEqual({ k: 1, "k#1": 3 });
+    expect(lines.hidden).toEqual({ "k#1": 1 });
+    expect(lines.named.map(l => l.slot)).toEqual(["k"]);
+  });
+
+  it("F2: with nothing to decide, an old check still says when it was, with Check now", () => {
+    const regular = { ready: true, paused: false, running: false, intervalMinutes: 60, runOnLaunch: true, last: null, next: null, missed: [] };
+    const calm: SundayBrief = { ...brief, findings: [] };
+    // A recent check: when it was, plainly, with nothing to press.
+    const fresh = text(render({ brief: calm, regular, onCheckNow: () => {} }));
+    expect(fresh).toContain("Nothing on Sunday needs a decision. Planning Center Services · Checked 10:00 AM Open Services");
+    expect(fresh).not.toContain("Check now");
+    expect(text(render({ brief: calm, regular, onCheckNow: () => {}, now: "2026-11-20T16:15:00Z" })))
+      .toContain("Nothing on Sunday needs a decision. Planning Center Services · Checked 10:00 AM Check now");
+  });
+
+  it("F1: on a phone the example's email and calendar keep their own clock, as before", async () => {
+    const { markPhone } = await import("../src/phone.js");
+    markPhone({ classList: { add: () => {} } }, { userAgent: "Mozilla/5.0 (Linux; Android 16; Pixel 10) AppleWebKit/537.36 Chrome/140.0 Mobile Safari/537.36", maxTouchPoints: 5 });
+    try {
+      const page = text(renderToStaticMarkup(React.createElement(TodayPage, { brief, names, onSunday: () => {}, now: "2026-11-20T15:00:00Z", store: memoryStore(), example: true })));
+      expect(page).toContain("Volunteer orientation · 7:00 PM tonight");
+    } finally {
+      markPhone({ classList: { add: () => {} } }, { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)", maxTouchPoints: 0 });
+    }
+  });
+
+  it("F9: an item set aside past an hour before its deadline (before it was known, or since it moved earlier) is back then", () => {
+    const item = { id: "sunday:p", state: "needs-decision", since: null, deadline: "2026-11-22T14:30:00Z", subject: { type: "sunday-unchecked" } } as TodayItem;
+    const aside = { "sunday:p": "2026-11-23T05:00:00.000Z" };
+    expect(groupToday([item], aside, "2026-11-22T13:00:00Z").setAside).toHaveLength(1);
+    expect(groupToday([item], aside, "2026-11-22T13:30:00Z").attention).toEqual([item]);
+    expect(groupToday([{ ...item, deadline: null }], aside, "2026-11-22T13:30:00Z").setAside).toHaveLength(1);
+    // Once the deadline itself has passed (the event has started), a time set aside then is kept, as offered then.
+    expect(groupToday([item], aside, "2026-11-22T15:00:00Z").setAside).toHaveLength(1);
+  });
+
+  it("F2, F9: a check a week or more old is said with its date; whole hours are said bare on any clock's spacing", () => {
+    expect(checkedText("2026-12-03T15:00:00Z", "2026-12-18T15:00:00Z", ET)).toBe("Checked Dec 3, 10:00 AM");
+    expect(checkedText("2026-12-15T15:00:00Z", "2026-12-18T15:00:00Z", ET)).toBe("Checked Tue 10:00 AM");
+    // macOS writes a narrow no-break space before AM and PM; "Set aside until 1 PM" either way.
+    const spy = vi.spyOn(Date.prototype, "toLocaleTimeString").mockReturnValue("1:00\u202fPM");
+    try { expect(setAsideChoices(FRI, ET, "2026-11-21T00:00:00Z")[0]?.label).toBe("Set aside until 1\u202fPM"); } finally { spy.mockRestore(); }
+  });
+
+  it("F9: a Keep services covered report about the Sunday on the card, shown on its own, is due when that Sunday is", () => {
+    const sunday = { ...sundayAt("2026-11-20T14:00:00.000Z"), starts_at: "2026-11-22T14:30:00Z" };
+    // Read by a newer check than the card's, so shown on its own.
+    const found = noticedItem({ id: "keep-found", responsibility_id: KEEP, kind: "found", decisions: 2, at: "2026-11-20T15:00:00.000Z",
+      check: { plan_id: sunday.plan_id, completed_at: "2026-11-20T15:00:00.000Z" } });
+    const watch = view({ items: [responsibility(KEEP, "keep-sunday-covered")], noticed: [found] });
+    const report = todayItems(input({ watch, sunday })).find(i => i.subject.type === "noticed");
+    expect(report?.deadline).toBe("2026-11-22T14:30:00Z");
+    // About another plan: no deadline is known for it.
+    const other = noticedItem({ ...found, check: { plan_id: "other", completed_at: "2026-11-20T15:00:00.000Z" } });
+    expect(todayItems(input({ watch: view({ items: [responsibility(KEEP, "keep-sunday-covered")], noticed: [other] }), sunday })).find(i => i.subject.type === "noticed")?.deadline).toBeUndefined();
+  });
+
+  it("F9: the deadline is the first time still to come of every service watched, the first of a plan with several, in time order", () => {
+    const at = "2026-11-20T15:00:00Z";
+    // A plan with several start times keeps only its first (brief.ts): that is its deadline.
+    expect(firstStart([{ times: [], plan: { starts_at: "2026-11-22T14:00:00Z" } }], at)).toBe("2026-11-22T14:00:00Z");
+    // A service with a date and no time of day (Breeze): due at its day's start, and on that day by its end.
+    const breeze = [{ times: [], time_zone: "America/Chicago", plan: { starts_at: null, date: "2026-11-22" } }];
+    expect(firstStart(breeze, at)).toBe("2026-11-22T06:00:00.000Z");
+    expect(firstStart(breeze, "2026-11-22T13:00:00Z")).toBe("2026-11-23T06:00:00.000Z");
+    expect(firstStart(breeze, "2026-11-23T07:00:00Z")).toBeNull();
+    // Another service tonight comes first; times written with offsets are put in time order, never as text.
+    expect(firstStart([{ times: ["2026-11-22T14:30:00Z"], plan: {} }, { times: ["2026-11-20T19:00:00-05:00"], plan: {} }], at)).toBe("2026-11-20T19:00:00-05:00");
+    // 8:00 AM at -04:00 is 12:00 UTC, after 11:30 UTC, though it sorts first as text.
+    expect(firstStart([{ times: ["2026-11-22T11:30:00Z", "2026-11-22T08:00:00-04:00"], plan: {} }], at)).toBe("2026-11-22T11:30:00Z");
+    // Past times and none at all: no deadline.
+    expect(firstStart([{ times: ["2026-11-19T14:30:00Z"], plan: {} }, { times: null, plan: { starts_at: null } }], at)).toBeNull();
+    // On Today: a second service tonight means the Sunday card is offered nothing past it.
+    const page = text(render({ alsoChecks: [{ plan_id: "y", completed_at: brief.completed_at, times: ["2026-11-21T00:00:00Z"], plan: {} }] }));
+    expect(page.match(/Set aside until (?:tomorrow|Monday|\d+ [AP]M)/gu)).toEqual(["Set aside until 12 PM", "Set aside until 12 PM"]);
+  });
+
+  it("F4: a plan spread over days is named as services, on the card and in the lede; a weekend is one", () => {
+    const say = (times: string[]) => text(renderToStaticMarkup(React.createElement(DayProvider, { value: dayWords({ times, sort_date: null }, ET) }, React.createElement(TodayPage, {
+      brief, names, onSunday: () => {}, now: FRI, zone: ET, store: memoryStore(), example: true }))));
+    const spread = say(["2026-11-22T14:30:00Z", "2026-11-25T23:00:00Z"]);
+    expect(spread).toContain("These services have 2.");
+    expect(spread).toContain("These services have 2 things to decide.");
+    const weekend = say(["2026-11-21T22:00:00Z", "2026-11-22T14:30:00Z"]);
+    expect(weekend).toContain("This weekend has 2.");
+    expect(weekend).toContain("This weekend has 2 things to decide.");
+  });
+
+  it("F1: the example's page says its times on the example church's clock, and names it on a Mac on another", () => {
+    const page = text(renderToStaticMarkup(React.createElement(TodayPage, { brief, names, onSunday: () => {}, now: FRI, store: memoryStore(), example: true })));
+    const mac = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    expect(page).toContain(`Friday, November 20 · 10:00 AM${mac === ET ? "" : " EST"} What needs you today`);
+    expect(page).toContain("Planning Center Services · Checked 10:00 AM");
+  });
+});
+
+describe("what Today keeps of a service no longer watched (Stop watching, issue 231)", () => {
+  const T = "2026-11-20T15:00:00Z", LATER = "2026-11-20T15:05:00Z";
+  const theirs = '["service","94",["need","7","Greeter"]]', also = '["service","95",["need","8","Usher"]]', first = '["need","6","Greeter"]';
+  const values = () => ({
+    "ozzie.today.sunday-shown.v1": JSON.stringify({ version: 1, shown: { plan_id: "92", checked_at: LATER,
+      values: { [first]: 1, [theirs]: 2, [`${theirs}#1`]: 1, [also]: 3, "follow-ups": 2 }, marks: { [theirs]: { was: null, at: T }, [also]: { was: 1, at: T } },
+      checks: { "": T, "94": LATER, "95": T } } }),
+    "ozzie.today.first-seen.v1": JSON.stringify({ version: 1, items: { "sunday:92": T, "sunday:94": T, "answers:94": T, "noticed:94": T } }),
+    "ozzie.today.gone.v1": JSON.stringify({ version: 1, items: { "roster:94": T, "roster:92": T } }),
+    "ozzie.today.set-aside.v1": JSON.stringify({ version: 1, items: { "sunday:94": LATER, "sunday:95": LATER } }),
+    "ozzie.today.unread-then.v1": JSON.stringify({ version: 1, items: { "sunday:92": ["rooms", '["service","94","rooms"]'], "sunday:94": ["rooms"] } }),
+  });
+  const over = (kept: Map<string, string>, lost: (key: string) => boolean = () => false, unreadable: (key: string) => boolean = () => false) => ({
+    get: (k: string) => unreadable(k) ? null : kept.get(k) ?? null,
+    strictGet: (k: string) => { if (unreadable(k)) throw new Error("blocked"); return kept.get(k) ?? null; },
+    set: (k: string, v: string) => { if (!lost(k)) kept.set(k, v); },
+  });
+  const read = (kept: Map<string, string>, key: string) => JSON.parse(kept.get(`ozzie.today.${key}.v1`)!) as { shown: unknown; items: unknown };
+
+  it("goes, its lines, marks, check time and items' times alike; every other service's stays", () => {
+    const kept = new Map<string, string>(Object.entries(values()));
+    expect(todayMemory(over(kept)).forgetPlans(["94"])).toBe(true);
+    // The time kept for the whole is the newest of the checks that stay, not the one that went.
+    expect(read(kept, "sunday-shown").shown).toEqual({ plan_id: "92", checked_at: T, values: { [first]: 1, [also]: 3, "follow-ups": 2 }, marks: { [also]: { was: 1, at: T } }, checks: { "": T, "95": T } });
+    // (An item of another kind whose own id is the same number is not that plan's.)
+    expect(read(kept, "first-seen").items).toEqual({ "sunday:92": T, "noticed:94": T });
+    expect(read(kept, "gone").items).toEqual({ "roster:92": T });
+    expect(read(kept, "set-aside").items).toEqual({ "sunday:95": LATER });
+    expect(read(kept, "unread-then").items).toEqual({ "sunday:92": ["rooms"] });
+  });
+
+  it("goes whole when what Today last showed was that plan's, and Today starts again unmarked", () => {
+    const kept = new Map<string, string>(Object.entries(values()));
+    expect(todayMemory(over(kept)).forgetPlans(["92"])).toBe(true);
+    expect(todayMemory(over(kept)).sundayShown()).toBeNull();
+    expect(kept.get("ozzie.today.sunday-shown.v1")).not.toMatch(/92|94|Greeter/u);
+    expect(todayMemory(over(kept)).showSunday({ plan_id: "92", checked_at: LATER, values: { [first]: 1 } }).marks).toEqual({});
+  });
+
+  it("goes even past what Today reads of a long record, or from one it can't read", () => {
+    const SHOWN = "ozzie.today.sunday-shown.v1";
+    const kept = new Map<string, string>(Object.entries(values()));
+    const many = Object.fromEntries(Array.from({ length: 250 }, (_, i) => [`["need","6","Role ${i}"]`, 1]));
+    kept.set(SHOWN, JSON.stringify({ version: 1, shown: { plan_id: "92", checked_at: T, values: { ...many, [theirs]: 2 }, marks: {}, checks: { "": T } } }));
+    expect(todayMemory(over(kept)).forgetPlans(["94"])).toBe(true);
+    expect(kept.get(SHOWN)).not.toContain('\\"94\\"');
+    expect(todayMemory(over(kept)).sundayShown()?.values[first.replace("Greeter", "Role 0")]).toBe(1);
+    kept.set(SHOWN, `{"version":1,"shown":{"plan_id":"94"`);
+    expect(todayMemory(over(kept)).forgetPlans(["94"])).toBe(true);
+    expect(kept.get(SHOWN)).toBe('{"version":1,"shown":null}');
+  });
+
+  it("writes nothing when nothing of it is kept", () => {
+    const kept = new Map<string, string>(Object.entries(values())), before = new Map(kept);
+    expect(todayMemory(over(kept)).forgetPlans(["77"])).toBe(true);
+    expect(todayMemory(over(new Map())).forgetPlans(["94"])).toBe(true);
+    expect(kept).toEqual(before);
+  });
+
+  it.each(Object.keys(values()))("says so when a write of %s is lost, or it can't be read just now", key => {
+    const kept = new Map<string, string>(Object.entries(values()));
+    expect(todayMemory(over(kept, k => k === key)).forgetPlans(["94"])).toBe(false);
+    expect(todayMemory(over(new Map(Object.entries(values())), undefined, k => k === key)).forgetPlans(["94"])).toBe(false);
+    // Its next try finishes it.
+    expect(todayMemory(over(kept)).forgetPlans(["94"])).toBe(true);
   });
 });

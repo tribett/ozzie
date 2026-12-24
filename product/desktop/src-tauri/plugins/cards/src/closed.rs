@@ -40,9 +40,10 @@ pub fn setup(run: Run, shown: Shown, left: Left, stop: Stop, opened: Opened) {
     unsafe { ozzie_closed_setup(run, shown, left, stop, opened) }
 }
 
-/// Whether Ozzie runs on an iPad (the run names the device as the page does). On the main thread.
+/// Whether Ozzie runs on an iPad: a run while closed and the page (phone.rs `make_window`) both name the device by it.
+/// On the main thread.
 pub fn on_ipad() -> bool {
-    // SAFETY: no arguments; Swift reads the device's idiom.
+    // SAFETY: no arguments; Swift reads the device's idiom and model.
     unsafe { ozzie_closed_on_ipad() }
 }
 

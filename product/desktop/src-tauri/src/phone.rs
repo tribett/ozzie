@@ -75,17 +75,58 @@ pub fn setup(app: &tauri::App) {
     sheet_check(app);
 }
 
-/// iPhone: a link the phone opened Ozzie with (a verified universal link) comes as `RunEvent::Opened`, in Rust only.
-pub fn on_run_event(event: &tauri::RunEvent) {
+/// iPhone, on the scene lifecycle (issue 188): Ozzie's window is made once iOS connects the scene it belongs in
+/// (`RunEvent::SceneRequested`, from the patched tao in vendor/tao), never at start, so it is made inside its scene: on
+/// iOS 26 a window made before its scene and attached to it later draws the share sheet and other system sheets wrongly.
+/// Ozzie itself still starts at launch, so the launch handlers for checks while closed are in place in time, and a launch
+/// for a check while closed makes no window at all. If iOS later takes the scene away to free memory, the window goes with
+/// it (main.rs keeps Ozzie running) and the scene that replaces it gets a new one.
+///
+/// A link the phone opened Ozzie with (a verified universal link) comes as `RunEvent::Opened`, in Rust only, after the
+/// window when it launched Ozzie.
+pub fn on_run_event(app: &tauri::AppHandle, event: &tauri::RunEvent) {
     #[cfg(target_os = "ios")]
-    if let tauri::RunEvent::Opened { urls } = event {
-        // tao has already parsed the address (an explicit :443 would be gone); Android hands over the original text.
-        for url in urls {
-            link_arrived(url.as_str());
+    match event {
+        tauri::RunEvent::SceneRequested { .. } => make_window(app),
+        tauri::RunEvent::Opened { urls } => {
+            // tao has already parsed the address (an explicit :443 would be gone); Android hands over the original
+            // text.
+            for url in urls {
+                link_arrived(url.as_str());
+            }
         }
+        _ => {}
     }
     #[cfg(not(target_os = "ios"))]
-    let _ = event;
+    let _ = (app, event);
+}
+
+/// What the page is told on an iPad, and nothing else: the web view of an iPhone-only app, as Ozzie is, may call an iPad
+/// an iPhone (WebKit's UserAgentIOS.mm, for an app iPadOS runs in its older iPhone mode; read 2026-12-23).
+#[cfg(target_os = "ios")]
+const ON_IPAD: &str = "window.ozzieOnIPad = true;";
+
+/// The window described in tauri.ios.conf.json (`create: false` there), once, in the scene iOS just connected.
+#[cfg(target_os = "ios")]
+fn make_window(app: &tauri::AppHandle) {
+    if app.get_webview_window("main").is_some() {
+        return;
+    }
+    let Some(config) = app.config().app.windows.iter().find(|window| window.label == "main") else {
+        return;
+    };
+    let made = tauri::WebviewWindowBuilder::from_config(app, config).and_then(|window| {
+        // Before the page starts, so its words and Swift's name one device (phone.ts `markPhone`).
+        let window = if tauri_plugin_ozzie_cards::closed::on_ipad() { window.initialization_script(ON_IPAD) } else { window };
+        window.build()
+    });
+    if let Err(error) = made {
+        // Never expected: Tauri's own start would have stopped Ozzie here. Debug builds say so (`notes`).
+        if let Some(dir) = RETURNS.get().and_then(|returns| returns.notes.clone()) {
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(dir.join("window.txt"), format!("not made: {error}\n"));
+        }
+    }
 }
 
 /// Android: `MainActivity` hands over the address of a link the phone opened Ozzie with (an App Link), as the phone

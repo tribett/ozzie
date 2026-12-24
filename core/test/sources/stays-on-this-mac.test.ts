@@ -193,12 +193,19 @@ describe("church-added lists and notes never reach a model, a notice, Siri or th
     const pinned = [
       // Mounting the app, inside "Move Ozzie to your Applications folder" (install-gate.tsx, issue 63).
       "product/desktop/src/main.tsx: createRoot(document.getElementById(\"root\")!).render(<React.StrictMode><InstallGate><App /></InstallGate></React.StrictMode>);",
-      // The phone apps' class on <html> (phone.ts, issue 76): it adds a class from the user agent and reads no text.
-      "product/desktop/src/main.tsx: markPhone(document.documentElement, navigator);",
+      // The phone apps' class on <html> (phone.ts, issue 76): it adds a class from the user agent, takes
+      // Ozzie's own word that this is an iPad (phone.rs), and reads no text.
+      "product/desktop/src/main.tsx: markPhone(document.documentElement, navigator, screen, \"ozzieOnIPad\" in window);",
       "product/desktop/src/rules-page.tsx: document.getElementById(`procedure-${focus}`)?.scrollIntoView?.({ block: \"start\" });",
       "product/desktop/src/cards-page.tsx: document.body.append(area);",
       // Whether anything has the focus already, before a card just read takes it (issue 81).
       "product/desktop/src/cards-page.tsx: if (!active || !onPhone() || (document.activeElement && document.activeElement !== document.body))",
+      // Whether what had the focus before a finding's sheet opened still has it, after the sheet closes (issue 168).
+      "product/desktop/src/phone-today.tsx: if (had && had !== document.body && document.body.contains(had))",
+      // Whether a finished Check now left the focus nowhere, before the new check time takes it (FLO-3488 F2).
+      "product/desktop/src/today-page.tsx: if (!active || active === document.body)",
+      // Whether the keyboard was on a set-aside line whose item has gone, before the group's heading takes it (FLO-3488).
+      "product/desktop/src/today-page.tsx: if (!active || active === document.body || active.closest?.(\".today-just-aside\"))",
       // Phone fields, card photos and the bars around them: places and sizes only (issues 81 and 163).
       "product/desktop/src/card-in-sight.ts: const main = typed || editable || field?.matches(CHOSEN) ? field!.closest(PANES) as HTMLElement | null : null;",
       "product/desktop/src/card-in-sight.ts: const item = main && typed ? field!.closest(\".cards-item\") as HTMLElement | null : null;",

@@ -217,7 +217,7 @@ const ListTable = memo(function ListTable({ sheet, label }: { sheet: Sheet; labe
 });
 
 function ListCard({ source, read, positions, sources, reading, phone }: {
-  source: SheetSource; read: SourceRead | undefined; positions: readonly PositionLabel[]; sources: ChurchSources; reading: boolean; phone: boolean | "iPhone" | "iPad";
+  source: SheetSource; read: SourceRead | undefined; positions: readonly PositionLabel[]; sources: ChurchSources; reading: boolean; phone: boolean | "iPhone" | "iPad" | "tablet";
 }) {
   const [name, setName] = useState(source.label);
   const [problem, setProblem] = useState<string | null>(null);
@@ -288,14 +288,15 @@ function ListCard({ source, read, positions, sources, reading, phone }: {
     </>}
     {problem && <p role="alert" className="problem">{onThisListDevice(problem, phone)}</p>}
     {!removing && <div className="find-next"><button type="button" ref={removeButton} className="btn btn-quiet btn-sm" onClick={() => setRemoving(true)}>{REMOVE_LIST}</button></div>}
-    {removing && <Confirm question={onThisListDevice(link ? removeLinkConfirm(source.label) : removeConfirm(source.label), phone)} yes="Yes, remove it" no="Keep it"
+    {/* The device is named first, so the list's own name is never reworded. */}
+    {removing && <Confirm question={onThisListDevice((link ? removeLinkConfirm : removeConfirm)("\u0000"), phone).replace("\u0000", () => source.label)} yes="Yes, remove it" no="Keep it"
       onYes={() => { setRemoving(false); void sources.remove(source.id).then(setProblem); }} onNo={() => { setRemoving(false); backToRemove(); }} />}
   </section>;
 }
 
 /** "Forget all lists": the way out when the list on this Mac can't be read, and a clean start any time. */
 function ForgetAll({ sources, onDone, phone }: {
-  sources: ChurchSources; phone: boolean | "iPhone" | "iPad";
+  sources: ChurchSources; phone: boolean | "iPhone" | "iPad" | "tablet";
   /** What came of it, in plain words, said by the page: this goes once no list is left (review T, L7). */
   onDone: (problem: string | null) => void;
 }) {
@@ -309,7 +310,7 @@ function ForgetAll({ sources, onDone, phone }: {
 }
 
 /** "Forget all private links": the way out when the links' own list on this Mac can't be read. Files' lists stay. */
-function ForgetLinks({ sources, phone }: { sources: ChurchSources; phone: boolean | "iPhone" | "iPad" }) {
+function ForgetLinks({ sources, phone }: { sources: ChurchSources; phone: boolean | "iPhone" | "iPad" | "tablet" }) {
   const [confirm, setConfirm] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [forgetButton, backToForget] = useBackTo();
@@ -324,8 +325,8 @@ function ForgetLinks({ sources, phone }: { sources: ChurchSources; phone: boolea
 
 export function ChurchListsPage({ sources, positions, phone = false, phoneStays = LISTS_STAYS_PHONE }: {
   sources: ChurchSources;
-  /** Ozzie on a phone, "iPhone" on an iPhone and "iPad" on an iPad (issue 76; App passes phone.ts `phoneKind()`): links only, in a phone's words. */
-  phone?: boolean | "iPhone" | "iPad";
+  /** Ozzie on a phone, "iPhone" on an iPhone, "iPad" on an iPad and "tablet" on an Android tablet (issue 76; App passes phone.ts `phoneKind()`): links only, in a phone's words. */
+  phone?: boolean | "iPhone" | "iPad" | "tablet";
   /**
    * Where the lists stay, on a phone: LISTS_STAYS_PHONE, which an iPhone says with the backups clause (App passes
    * phone-words.ts `staysOnPhone(LISTS_STAYS_PHONE, "them")`; this page imports nothing that keeps state).

@@ -336,10 +336,10 @@ export const useCalendarState = (calendars: Calendars): CalendarState => useSync
  * and the words are chosen here, as phone-words.ts `onThisDevice` chooses them elsewhere. A phone's own sentence (one
  * with no Mac words) comes through here too, for its iPhone and iPad words.
  */
-export const onThisCalendarDevice = (mac: string, phone: boolean | "iPhone" | "iPad"): string => !phone ? mac
+export const onThisCalendarDevice = (mac: string, phone: boolean | "iPhone" | "iPad" | "tablet"): string => !phone ? mac
   : onThisCalendarPhone(CALENDAR_PROBLEMS_PHONE.get(mac) ?? mac.replace(/\bthis Mac\b/gu, "this phone").replace(/\bThis Mac\b/gu, "This phone"), phone);
-/** A phone sentence on an iPhone or iPad: "this iPhone", "your iPad" (phone-words.ts `onThisPhone`, spelled out here). */
-const onThisCalendarPhone = (text: string, phone: boolean | "iPhone" | "iPad"): string =>
+/** A phone sentence on an iPhone, an iPad or an Android tablet: "this iPhone", "your iPad", "this tablet" (phone-words.ts `onThisPhone`, spelled out here). */
+const onThisCalendarPhone = (text: string, phone: boolean | "iPhone" | "iPad" | "tablet"): string =>
   typeof phone === "string" ? text.replace(/\b([Tt]his|[Yy]our|[Tt]he) phone\b/gu, `$1 ${phone}`) : text;
 /**
  * The two problems that name the Mac's Keychain, as a phone says them: its own secure storage, with phone-words.ts

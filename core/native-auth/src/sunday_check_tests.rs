@@ -1256,6 +1256,215 @@ fn deleting_one_services_plans_keeps_the_other_plans_and_organizations() {
 }
 
 #[test]
+fn stopping_a_service_deletes_all_its_saved_checks_even_plans_no_longer_remembered() {
+    let root = TempDir::new("service");
+    let dir = root.0.join("recordings");
+    let ours = captured_at(1_794_571_260_000);
+    let service = ours.service_type_id.clone();
+    // A plan of the same service Ozzie no longer remembers watching (past its 12 earlier plans).
+    let mut forgotten = captured_at(1_794_571_200_000);
+    forgotten.plan_id = format!("{}7", ours.plan_id);
+    // Another service of the same church, and the same service type id at another church.
+    let mut other_service = captured_at(1_794_571_320_000);
+    other_service.plan_id = format!("{}1", ours.plan_id);
+    other_service.service_type_id = format!("{service}1");
+    let mut theirs = captured_at(1_794_571_380_000);
+    theirs.organization = "999".into();
+    for read in theirs
+        .reads
+        .iter_mut()
+        .filter(|r| r.collection == "organization")
+    {
+        read.body.as_mut().unwrap()["data"]["id"] = json!("999");
+    }
+    for capture in [&ours, &forgotten, &other_service, &theirs] {
+        save_recording(&dir, capture).unwrap();
+    }
+    // An unfinished save of the forgotten plan, and one that isn't a saved check at all.
+    let partial = dir.join(format!(
+        ".sunday-1001-{}-1794571100000.json.partial",
+        forgotten.plan_id
+    ));
+    std::fs::write(&partial, serde_json::to_vec(&forgotten).unwrap()).unwrap();
+    let unreadable = dir.join(format!("sunday-1001-{}-1794571000000.json", ours.plan_id));
+    std::fs::write(&unreadable, b"not json").unwrap();
+    // Only the remembered plan is named; the forgotten one goes by what it says it was a check of.
+    assert_eq!(
+        delete_service_recordings(&dir, "1001", &service, std::slice::from_ref(&ours.plan_id))
+            .unwrap(),
+        4
+    );
+    assert!(!partial.exists() && !unreadable.exists());
+    let left: Vec<_> = list_recordings(&dir, "1001")
+        .unwrap()
+        .into_iter()
+        .map(|r| r.plan_id)
+        .collect();
+    assert_eq!(left, [other_service.plan_id.clone()]);
+    assert_eq!(list_recordings(&dir, "999").unwrap().len(), 1);
+    // With no plans named, the service type alone still finds them.
+    save_recording(&dir, &forgotten).unwrap();
+    assert_eq!(
+        delete_service_recordings(&dir, "1001", &service, &[]).unwrap(),
+        1
+    );
+    assert_eq!(list_recordings(&dir, "1001").unwrap().len(), 1);
+    // Nothing is deleted on anything that isn't an id.
+    for (org, svc, plans) in [
+        ("1001", "", vec![]),
+        ("1001", "1/..", vec![]),
+        ("x", service.as_str(), vec![]),
+        ("1001", service.as_str(), vec!["".to_string()]),
+    ] {
+        assert!(delete_service_recordings(&dir, org, svc, &plans).is_err());
+    }
+    assert_eq!(list_recordings(&dir, "1001").unwrap().len(), 1);
+    assert_eq!(
+        delete_service_recordings(&root.0.join("absent"), "1001", &service, &[]).unwrap(),
+        0
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn stopping_a_service_fails_on_a_saved_check_it_cannot_read_and_keeps_watching_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = TempDir::new("service-unreadable");
+    let dir = root.0.join("recordings");
+    let ours = captured_at(1_794_571_260_000);
+    let service = ours.service_type_id.clone();
+    save_recording(&dir, &ours).unwrap();
+    // An older check of this service, of a plan no longer named, that can't be opened just now.
+    let old = dir.join(format!("sunday-1001-{}1-1794571100000.json", ours.plan_id));
+    std::fs::write(&old, serde_json::to_vec(&ours).unwrap()).unwrap();
+    std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::File::open(&old).is_ok() {
+        // Run with rights that read it anyway (root): nothing to prove here.
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o600)).unwrap();
+        return;
+    }
+    let result = delete_service_recordings(&dir, "1001", &service, &[]);
+    std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o600)).unwrap();
+    // A failure, never a quiet success that passed it over: Stop watching keeps the service watched.
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    assert!(old.exists());
+    // Readable again: it goes, with the rest (some may have gone before the failure).
+    delete_service_recordings(&dir, "1001", &service, &[]).unwrap();
+    assert!(!old.exists());
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+}
+
+#[test]
+fn a_saved_check_is_known_by_its_start_even_cut_short_or_too_big() {
+    let root = TempDir::new("service-head");
+    let dir = root.0.join("recordings");
+    let ours = captured_at(1_794_571_260_000);
+    let service = ours.service_type_id.clone();
+    // serde writes the fields in order: the start names the organization and the service type.
+    let bytes = serde_json::to_vec(&ours).unwrap();
+    let start = format!(
+        "{{\"version\":{},\"kind\":\"{}\",\"organization\":\"1001\",\"service_type_id\":\"{service}\",",
+        ours.version, ours.kind
+    );
+    assert!(bytes.starts_with(start.as_bytes()));
+    save_recording(&dir, &ours).unwrap();
+    let plan = |n: u32| format!("{}{n}", ours.plan_id);
+    // Plans no longer named: an unfinished save cut short, a file past the size cap, one with another church's
+    // content under this church's name, another service's unfinished save, and files that aren't saved checks.
+    let cut = dir.join(format!(
+        ".sunday-1001-{}-1794571100000.json.partial",
+        plan(1)
+    ));
+    std::fs::write(&cut, &bytes[..start.len() + 40]).unwrap();
+    let big = dir.join(format!("sunday-1001-{}-1794571000000.json", plan(2)));
+    std::fs::write(&big, &bytes).unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&big)
+        .unwrap()
+        .set_len(MAX_RECORDING_BYTES + 1)
+        .unwrap();
+    let mut elsewhere = captured_at(1_794_571_380_000);
+    elsewhere.organization = "999".into();
+    let misnamed = dir.join(format!("sunday-1001-{}-1794571200000.json", plan(3)));
+    std::fs::write(&misnamed, serde_json::to_vec(&elsewhere).unwrap()).unwrap();
+    let mut other = captured_at(1_794_571_320_000);
+    other.service_type_id = format!("{service}1");
+    let other_partial = dir.join(format!(
+        ".sunday-1001-{}-1794571300000.json.partial",
+        plan(4)
+    ));
+    std::fs::write(&other_partial, serde_json::to_vec(&other).unwrap()).unwrap();
+    let garbage = dir.join(format!("sunday-1001-{}-1794571400000.json", plan(5)));
+    std::fs::write(&garbage, b"not json").unwrap();
+    // A kind holding an escaped quote, with the fields this service's checks start with after it: without the
+    // backslash rule its start would read as this church and service.
+    let escaped = dir.join(format!("sunday-1001-{}-1794571500000.json", plan(6)));
+    std::fs::write(
+        &escaped,
+        format!(
+            "{{\"version\":1,\"kind\":\"a\\\",\"organization\":\"1001\",\"service_type_id\":\"{service}\","
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        delete_service_recordings(&dir, "1001", &service, &[]).unwrap(),
+        3
+    );
+    assert!(!cut.exists() && !big.exists());
+    assert!(misnamed.exists() && other_partial.exists() && garbage.exists() && escaped.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn stopping_a_service_never_waits_on_a_pipe_and_removes_a_named_link_as_a_link() {
+    let root = TempDir::new("service-pipe");
+    let dir = root.0.join("recordings");
+    let ours = captured_at(1_794_571_260_000);
+    save_recording(&dir, &ours).unwrap();
+    // A pipe named like a saved check of a plan not named: opening it to read would wait for a writer forever.
+    let pipe = dir.join(format!("sunday-1001-{}7-1794571000000.json", ours.plan_id));
+    let c_path = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+    // A link named for a plan that is named: the link goes, never what it points to.
+    let outside = root.0.join("outside.json");
+    std::fs::write(&outside, b"kept").unwrap();
+    let link = dir.join(format!("sunday-1001-{}8-1794571000000.json", ours.plan_id));
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    assert_eq!(
+        delete_service_recordings(
+            &dir,
+            "1001",
+            &ours.service_type_id,
+            &[format!("{}8", ours.plan_id)]
+        )
+        .unwrap(),
+        2
+    );
+    assert!(std::fs::symlink_metadata(&pipe).is_ok());
+    assert!(std::fs::symlink_metadata(&link).is_err() && outside.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn stopping_a_service_never_reads_a_saved_check_through_a_link() {
+    let root = TempDir::new("service-link");
+    let dir = root.0.join("recordings");
+    let outside = root.0.join("outside.json");
+    let ours = captured_at(1_794_571_260_000);
+    save_recording(&dir, &ours).unwrap();
+    std::fs::write(&outside, serde_json::to_vec(&ours).unwrap()).unwrap();
+    let link = dir.join(format!("sunday-1001-{}7-1794571000000.json", ours.plan_id));
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    // The link isn't followed to learn its service, so it stays; the file it points to is untouched.
+    assert_eq!(
+        delete_service_recordings(&dir, "1001", &ours.service_type_id, &[]).unwrap(),
+        1
+    );
+    assert!(std::fs::symlink_metadata(&link).is_ok() && outside.exists());
+}
+
+#[test]
 fn only_the_five_newest_recordings_per_organization_and_plan_are_kept() {
     let root = TempDir::new("keep");
     let dir = root.0.join("recordings");
@@ -2028,8 +2237,9 @@ fn a_plan_person_with_no_groups_profile_is_in_no_group_not_unchecked() {
 
 #[test]
 fn a_404_from_any_other_read_is_still_a_provider_failure_that_counts() {
-    // Only memberships read 404 as "in no group". Anywhere else it is a failure, recorded as
-    // provider-failure (never the internal not-found) and counted by the shared breaker.
+    // Only memberships read 404 as "in no group", and a person's background checks as not-found
+    // (issue 98, tested below). Anywhere else it is a failure, recorded as provider-failure (never
+    // not-found) and counted by the shared breaker.
     let mut script = operations()
         .fail(
             format!("{PLAN}/plan_times?per_page=100&offset=0"),
@@ -2986,7 +3196,8 @@ fn background_checks_are_read_for_at_most_forty_people_and_never_mark_the_plan_t
 }
 
 #[test]
-fn a_background_404_is_a_provider_failure_never_an_empty_answer() {
+fn a_background_404_is_that_persons_not_found_never_an_empty_answer() {
+    // People has no record for person 50: a fact about that one person (issue 98), never "clear".
     let script = kids_sunday().fail(background_url("50"), SourceError::NotFound);
     let capture = kids_check(&granted(), &script, &["71"]).unwrap();
     let outcomes: Vec<(Option<&str>, &str, bool)> = reads(&capture, "people_background_checks")
@@ -3001,11 +3212,123 @@ fn a_background_404_is_a_provider_failure_never_an_empty_answer() {
         .collect();
     assert_eq!(
         outcomes,
+        [(Some("50"), "not-found", false), (Some("53"), "ok", true)]
+    );
+    assert_eq!(SourceError::NotFound.reason(), NOT_FOUND);
+    // A recording keeps it, and loads it again.
+    let root = TempDir::new("background-not-found");
+    let dir = root.0.join("recordings");
+    let path_id = save_recording(&dir, &capture).unwrap();
+    let loaded = load_recording(&dir, "1001", &path_id).unwrap();
+    assert_eq!(
+        serde_json::to_value(&loaded.reads).unwrap(),
+        serde_json::to_value(&capture.reads).unwrap()
+    );
+    // Only a background check's read can say not-found, and never with a body.
+    let original: Value =
+        serde_json::from_slice(&std::fs::read(dir.join(&path_id)).unwrap()).unwrap();
+    let at = read_index(&original, "people_background_checks");
+    let plan = read_index(&original, "plan_times");
+    type Tamper = Box<dyn Fn(&mut Value)>;
+    let tampers: Vec<Tamper> = vec![
+        Box::new(move |v| v["reads"][at]["body"] = json!({"data":[]})),
+        Box::new(move |v| {
+            v["reads"][plan]["outcome"] = json!("not-found");
+            v["reads"][plan].as_object_mut().unwrap().remove("body");
+        }),
+    ];
+    for (i, tamper) in tampers.iter().enumerate() {
+        let mut value = original.clone();
+        tamper(&mut value);
+        std::fs::write(dir.join(&path_id), serde_json::to_vec(&value).unwrap()).unwrap();
+        assert_eq!(
+            load_recording(&dir, "1001", &path_id).err(),
+            Some(RecordingError::Unavailable),
+            "tamper {i}"
+        );
+    }
+}
+
+#[test]
+fn a_person_with_no_people_record_neither_strikes_nor_resets_the_provider_breaker() {
+    // Two provider failures, then a 404 (no People record), then a third failure: the 404 is no
+    // success, so the third failure still trips the breaker and the person after is not asked.
+    let rows: Vec<Value> = (0..5)
+        .map(|i| json!({"id":format!("{}", 4000 + i),"type":"PlanPerson","attributes":{"status":"C","team_position_name":"Keys"},
+            "relationships":{"person":person_rel(&format!("{}", 600 + i)),"team":team_rel("71")}}))
+        .collect();
+    let script = operations()
+        .page(
+            format!("{PLAN}/team_members?include=person&per_page=100&offset=0"),
+            json!({"data": rows, "meta":{"count":5,"total_count":5}}),
+        )
+        .fail(background_url("600"), SourceError::ProviderFailure)
+        .fail(background_url("601"), SourceError::ProviderFailure)
+        .fail(background_url("602"), SourceError::NotFound)
+        .fail(background_url("603"), SourceError::ProviderFailure);
+    let capture = kids_check(&granted(), &script, &["71"]).unwrap();
+    assert_eq!(
+        reads(&capture, "people_background_checks")
+            .iter()
+            .map(|r| (r.people_person_id.clone().unwrap(), r.outcome.clone()))
+            .collect::<Vec<_>>(),
         [
-            (Some("50"), "provider-failure", false),
-            (Some("53"), "ok", true)
+            ("600".to_string(), "provider-failure".to_string()),
+            ("601".to_string(), "provider-failure".to_string()),
+            ("602".to_string(), "not-found".to_string()),
+            ("603".to_string(), "provider-failure".to_string()),
+            ("604".to_string(), "provider-failure".to_string()),
         ]
     );
+    assert!(!script.seen().contains(&background_url("604")));
+}
+
+#[test]
+fn people_with_no_people_record_strike_no_breaker() {
+    // Four people in a row with no People record (404), then a fifth: each 404 is that person's
+    // fact, so no breaker trips and the fifth person's checks are still read (issue 98).
+    let rows: Vec<Value> = (0..5)
+        .map(|i| json!({"id":format!("{}", 4000 + i),"type":"PlanPerson","attributes":{"status":"C","team_position_name":"Keys"},
+            "relationships":{"person":person_rel(&format!("{}", 600 + i)),"team":team_rel("71")}}))
+        .collect();
+    let mut script = operations().page(
+        format!("{PLAN}/team_members?include=person&per_page=100&offset=0"),
+        json!({"data": rows, "meta":{"count":5,"total_count":5}}),
+    );
+    for p in ["600", "601", "602", "603"] {
+        script = script.fail(background_url(p), SourceError::NotFound);
+    }
+    let capture = kids_check(&granted(), &script, &["71"]).unwrap();
+    for p in ["600", "601", "602", "603", "604"] {
+        assert_eq!(
+            script
+                .seen()
+                .iter()
+                .filter(|u| **u == background_url(p))
+                .count(),
+            1,
+            "{p}"
+        );
+    }
+    assert_eq!(
+        reads(&capture, "people_background_checks")
+            .iter()
+            .map(|r| (r.people_person_id.clone().unwrap(), r.outcome.clone()))
+            .collect::<Vec<_>>(),
+        [
+            ("600".to_string(), "not-found".to_string()),
+            ("601".to_string(), "not-found".to_string()),
+            ("602".to_string(), "not-found".to_string()),
+            ("603".to_string(), "not-found".to_string()),
+            ("604".to_string(), "ok".to_string()),
+        ]
+    );
+    // Every other read of the check is as it would be without them.
+    assert!(capture
+        .reads
+        .iter()
+        .filter(|r| r.collection != "people_background_checks")
+        .all(|r| r.outcome == "ok" || r.outcome == NOT_REQUESTED));
 }
 
 #[test]
@@ -3107,6 +3430,169 @@ fn as_recorded(capture: &SundayCapture) -> Vec<String> {
             )
         })
         .collect()
+}
+
+#[test]
+fn a_check_asked_for_before_its_service_was_stopped_keeps_nothing_and_one_after_does() {
+    let stops = Stops::default();
+    let before = Instant::now();
+    assert!(!stops.stopped_since("1001", "1600", before));
+    std::thread::sleep(Duration::from_millis(2));
+    stops.stopped("1001", "1600");
+    // Asked for before the stop: keeps nothing. Another service or church: unaffected.
+    assert!(stops.stopped_since("1001", "1600", before));
+    assert!(!stops.stopped_since("1001", "1500", before));
+    assert!(!stops.stopped_since("2002", "1600", before));
+    // Asked for after it (watched again): kept as always.
+    std::thread::sleep(Duration::from_millis(2));
+    assert!(!stops.stopped_since("1001", "1600", Instant::now()));
+}
+
+#[test]
+fn stopping_a_service_says_which_plans_its_files_were_of() {
+    let root = TempDir::new("service-plans");
+    let dir = root.0.join("recordings");
+    let first = captured_at(1_794_571_260_000);
+    let service = first.service_type_id.clone();
+    let mut again = captured_at(1_794_571_320_000);
+    again.plan_id = first.plan_id.clone();
+    let mut older = captured_at(1_794_571_200_000);
+    older.plan_id = format!("{}9", first.plan_id);
+    let mut other = captured_at(1_794_571_380_000);
+    other.plan_id = format!("{}8", first.plan_id);
+    other.service_type_id = format!("{service}1");
+    for c in [&first, &again, &older, &other] {
+        save_recording(&dir, c).unwrap();
+    }
+    // Asked first, nothing goes: the same plans.
+    let found = service_recording_plans(&dir, "1001", &service, &[]).unwrap();
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 4);
+    let removed = delete_service_recordings_of(&dir, "1001", &service, &[]).unwrap();
+    assert_eq!(found, removed.plans);
+    // Three files, of two plans, each once; the other service's plan is not among them.
+    let mut plans = vec![first.plan_id.clone(), older.plan_id.clone()];
+    plans.sort();
+    assert_eq!(removed, Removed { files: 3, plans });
+}
+
+#[test]
+fn a_service_watched_again_while_its_saved_checks_go_keeps_the_rest() {
+    let root = TempDir::new("watched-again");
+    let dir = root.0.join("recordings");
+    let first = captured_at(1_794_571_260_000);
+    let mut second = captured_at(1_794_571_320_000);
+    second.plan_id = format!("{}1", first.plan_id);
+    for c in [&first, &second] {
+        save_recording(&dir, c).unwrap();
+    }
+    // Watched again once the first file has gone.
+    let watching = Watching::default();
+    let service = first.service_type_id.clone();
+    let remove = |path: &Path| {
+        let gone = watching
+            .unless_listed("1001", &service, || remove_saved(path))
+            .unwrap_or_else(|| Err(still_watched_error()));
+        watching.set("1001", 1, vec![service.clone()]);
+        gone
+    };
+    let error = delete_service_recordings_with(&dir, "1001", &service, &[], &remove).unwrap_err();
+    assert!(still_watched(&error));
+    assert_eq!(list_recordings(&dir, "1001").unwrap().len(), 1);
+    // Any other failure isn't that one.
+    assert!(!still_watched(&io::Error::from(io::ErrorKind::Interrupted)));
+    // Not watched: all of it goes.
+    assert_eq!(
+        delete_service_recordings_with(&dir, "1001", &service, &[], &remove_saved)
+            .unwrap()
+            .files,
+        1
+    );
+}
+
+#[test]
+fn a_service_the_latest_word_leaves_out_is_known_only_once_a_word_came() {
+    let watching = Watching::default();
+    // No word yet for that church: nothing is left out.
+    assert!(!watching.leaves_out("1001", "1700"));
+    watching.set("1001", 1, vec!["1500".to_owned()]);
+    assert!(watching.leaves_out("1001", "1700"));
+    assert!(!watching.leaves_out("1001", "1500"));
+    // Another church's word says nothing of this one.
+    assert!(!watching.leaves_out("2002", "1700"));
+    watching.set("1001", 2, vec!["1500".to_owned(), "1700".to_owned()]);
+    assert!(!watching.leaves_out("1001", "1700"));
+}
+
+#[test]
+fn a_word_that_names_a_service_waits_for_the_file_going_and_then_stops_the_rest() {
+    let watching = Watching::default();
+    // Not listed: removed, and a word sent meanwhile waits until that file has gone.
+    let order = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        let took = watching.unless_listed("1001", "1700", || {
+            let word = scope.spawn(|| {
+                watching.set("1001", 1, vec!["1700".to_owned()]);
+                order.lock().unwrap().push("word");
+            });
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            order.lock().unwrap().push("file");
+            word
+        });
+        took.unwrap().join().unwrap();
+    });
+    assert_eq!(*order.lock().unwrap(), ["file", "word"]);
+    // Listed now: nothing is called.
+    let called = std::cell::Cell::new(false);
+    assert!(
+        watching
+            .unless_listed("1001", "1700", || called.set(true))
+            .is_none()
+    );
+    assert!(!called.get());
+    assert!(watching.unless_listed("1001", "1800", || true).is_some());
+}
+
+#[test]
+fn a_saved_check_of_another_service_is_never_taken_by_a_plan_named() {
+    let root = TempDir::new("service-named");
+    let dir = root.0.join("recordings");
+    // The first service's check of a plan, and one of the same plan that says it was of the service being stopped.
+    let mine = captured_at(1_794_571_260_000);
+    let stopped = format!("{}1", mine.service_type_id);
+    let mut typed = captured_at(1_794_571_320_000);
+    typed.plan_id = mine.plan_id.clone();
+    typed.service_type_id = stopped.clone();
+    for c in [&mine, &typed] {
+        save_recording(&dir, c).unwrap();
+    }
+    // A file of that plan whose start isn't a saved check's: by the plan named.
+    let stray = dir.join(format!("sunday-1001-{}-1794571380000.json", mine.plan_id));
+    std::fs::write(&stray, "not a saved check").unwrap();
+    // A folder named like one of that plan: passed over, and never stops the delete.
+    let folder = dir.join(format!("sunday-1001-{}-1794571440000.json", mine.plan_id));
+    std::fs::create_dir(&folder).unwrap();
+    let named = [mine.plan_id.clone()];
+    assert_eq!(
+        service_recording_plans(&dir, "1001", &stopped, &named).unwrap(),
+        vec![mine.plan_id.clone()]
+    );
+    let removed = delete_service_recordings_of(&dir, "1001", &stopped, &named).unwrap();
+    // The one that says it was of the stopped service, and the stray; the first service's own check stays.
+    assert_eq!(
+        removed,
+        Removed {
+            files: 2,
+            plans: vec![mine.plan_id.clone()]
+        }
+    );
+    assert!(!stray.exists());
+    assert!(folder.is_dir());
+    assert_eq!(list_recordings(&dir, "1001").unwrap().len(), 1);
+    // Nor does it stop a plan's delete, or the church's.
+    assert_eq!(delete_plan_recordings(&dir, "1001", &named).unwrap(), 1);
+    assert!(folder.is_dir());
+    assert_eq!(delete_recordings(&dir, "1001").unwrap(), 0);
+    assert!(folder.is_dir());
 }
 
 #[test]
@@ -3320,4 +3806,33 @@ fn a_closed_runs_own_time_cuts_its_reads_short_and_holds_waits_to_it() {
     let clock = FakeClock::new();
     check(&queued(), &clock).unwrap();
     assert_eq!(clock.sleeps(), [7_000]);
+}
+
+#[test]
+fn the_services_watched_are_the_pages_newest_word_for_each_church() {
+    let watching = Watching::default();
+    assert!(!watching.lists("1001", "1700"));
+    assert_eq!(
+        watching.set("1001", 5, vec!["1500".into(), "1700".into()]),
+        5
+    );
+    assert!(watching.lists("1001", "1700"));
+    assert!(!watching.lists("2002", "1700"));
+    // An older word arriving late changes nothing; a newer one replaces it.
+    // Not taken: the seq held is answered, so the page can send again past it.
+    assert_eq!(watching.set("1001", 4, vec!["1500".into()]), 5);
+    assert!(watching.lists("1001", "1700"));
+    // The same seq again (a page that started at the same moment): taken, the last word wins.
+    assert_eq!(
+        watching.set("1001", 5, vec!["1500".into(), "1700".into(), "1800".into()]),
+        5
+    );
+    assert!(watching.lists("1001", "1800"));
+    assert_eq!(watching.set("1001", 6, vec!["1500".into()]), 6);
+    assert!(!watching.lists("1001", "1700"));
+    assert!(watching.lists("1001", "1500"));
+    // Each church apart.
+    assert_eq!(watching.set("2002", 1, vec!["1700".into()]), 1);
+    assert!(watching.lists("2002", "1700"));
+    assert!(!watching.lists("1001", "1700"));
 }

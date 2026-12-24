@@ -109,14 +109,17 @@ person ("Follow-up for ..."), so they never sit inside a read's `body`.
 
 - Person display names come from PCO `full_name` (falling back to `name`);
   2018-11-01 Person has no `name` attribute.
-- `person_schedules` falls back once to an unfiltered read if `filter=all`
-  fails with `provider-failure`; those reads carry `fallback: true`.
-- `outcome` is `ok`, `truncated`, or a SourceError reason: `timeout`, `denied`,
-  `provider-failure`, `invalid-response`, `oversized`, `busy`,
-  `invalid-credentials`, `missing-credentials`, `locked`, `store-unavailable`,
-  `organization-unverified`, `binding-mismatch`, `invalid-request`. The
-  internal `not-found` (a `groups_person_memberships` 404, below) is never an
-  outcome; a recording holding it is refused.
+- `person_schedules` falls back once to an unfiltered read if Planning Center
+  refuses `filter=all` (400/422, `rejected`); those reads carry `fallback: true`.
+- `outcome` is `ok`, `truncated`, `not-requested`, or a SourceError reason:
+  `timeout`, `denied`, `provider-failure`, `invalid-response`, `oversized`,
+  `busy`, `cancelled` (accepted, never recorded: a cancelled check saves
+  nothing), `rate-limited`, `rejected`, `invalid-credentials`,
+  `missing-credentials`, `locked`, `store-unavailable`,
+  `organization-unverified`, `binding-mismatch`, `invalid-request`. A
+  `groups_person_memberships` 404 (below) is never recorded as `not-found`;
+  only a `people_background_checks` read can be `not-found` (Kids rules,
+  below; issue 98), and a recording holding it on any other read is refused.
 - The check has a 180 s budget; unstarted reads are listed as `timeout`.
   Cancellation (disconnect/quit) aborts and saves nothing. When rate headers
   show 10 or fewer requests left, the check waits out the window (max 20 s).
@@ -429,16 +432,18 @@ interface SundayCapture {        // additive; absent when empty and in older rec
   organization): Groups answers `GET /groups/v2/people/{id}/memberships` with
   HTTP 404 (`{"errors":[{"status":"404","title":"Not Found",…}]}`) when the
   Services person has no Groups profile, and 200 with their memberships when
-  they have one. For `groups_person_memberships` only, a 404 maps to the
-  internal `SourceError::NotFound` (`status_error`, by status alone; the body
-  is not read), and the check records that read as `ok` with the body
+  they have one. For `groups_person_memberships` (and `people_background_checks`,
+  recorded as `not-found` instead: Kids rules, below), a 404 maps to
+  `SourceError::NotFound` (`status_error`, by status alone; the body is not
+  read). For memberships the check records that read as `ok` with the body
   `{"data":[],"meta":{"count":0,"total_count":0}}`: no strike, no retry, and it
   resets breakers like any answered read. That person then adds no groups, and
   the page counts their group meetings as checked (none), not as "couldn't be
   checked". Every other collection's 404 stays `provider-failure` and counts
-  against the provider as before, and the stdin protocol never sees
-  `not-found`. Not distinguished: a 404 for every plan person reads as nobody
-  on the plan being in Groups.
+  against the provider as before (except `people_background_checks`, Kids
+  rules below), and the stdin protocol never sees `not-found`. Not
+  distinguished: a 404 for every plan person reads as nobody on the plan being
+  in Groups.
 - Same 180 s budget, rate-header pacing and Retry-After handling as v1.
 
 ### Recordings (S1 fixes)
@@ -448,7 +453,8 @@ On save and load, beyond re-projecting every body:
 - `not-requested` is valid only on operations reads, and marks every
   operations read of a capture or none (it is the connection's consent).
 - A `groups_person_memberships` 404 is stored as the `ok` empty read above
-  and loads like any other; `not-found` is never a valid outcome.
+  and loads like any other; `not-found` is valid only on a
+  `people_background_checks` read, without a body (issue 98).
 - Child reads must take their id from their parent read: steps and cards from
   a `people_workflows` row, `groups_group_events` from a group linked by a
   `groups_person_memberships` row, `groups_person_memberships` from a person
@@ -517,14 +523,20 @@ webview (`core/src/kids-rules.ts`):
   Sunday's date. A row without a `current` or `expires_on` field couldn't be read. Otherwise: "no current background check on file", or "expires before Sunday" (Worth a look
   when it expires on the Sunday itself). A failed, refused or partial read is listed as not checked, never as
   no check; when every read that answered is empty, each finding is Worth a look (the login may not see them).
+- **No People record (issue 98):** live on 2026-12-19 on the test church, through Planning Center's own
+  connector (not the app's request with its filter), the background checks of an id with no People record
+  answered "resource not found", and a person with no check an empty list. A 404 for this read is recorded as
+  `not-found` with no body: a gap that stands from check to check (`core/src/kids-rules.ts`), shown with the
+  same "couldn't be read" words. It strikes no breaker and resets none.
 - **Never to a model:** background-check findings and their "not checked" lines stay on this Mac: the agent
   tools, Ask, procedures and the shared check read the brief through `forModels` (`core/src/kids-rules.ts`),
   and the fixed vocabulary has no word for them. Kids-team counts may go, as placeholders and counts.
 - Verified from the live published documentation (People 2025-11-10 OpenAPI and vertex): the path, the
   `filter` enum (including `complete_clear`), the attributes, `meta.parent` `Person`, the `people` OAuth
   scope. Not yet verified live: that People person ids equal Services person ids here (as they do for Groups),
-  whether a login without background-check access gets 403 or an empty list, and the meaning of `current` and
-  of a null `expires_on` in reads.
+  whether a login without background-check access gets 403 or an empty list, the meaning of `current` and
+  of a null `expires_on` in reads, and that the app's own filtered request answers HTTP 404 for an id with no
+  People record (inferred from the connector's "resource not found", issue 98).
 
 ## Reads for a change you confirm (2026-11-17)
 

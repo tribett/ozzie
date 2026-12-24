@@ -26,6 +26,8 @@ export interface TriggerStore {
   /** The Planning Center service type a check read (an id only), so What happened folds each service's quiet checks apart. */
   service?(id: string): string | undefined;
   setService?(id: string, serviceTypeId: string): void;
+  /** A service no longer watched (Stop watching): no check is said to have read it any more. False when some still are. */
+  forgetService?(serviceTypeId: string): boolean;
 }
 const TRIGGERS_KEY = "ozzie.ledger.checks.v1";
 const TRIGGERS_KEPT = 200;
@@ -39,7 +41,7 @@ const SOURCE_LIST = "ozzie.ledger.systems.v1";
 /** The parts a church system's check didn't read in full, the same way (closed words only). */
 const PARTS_LIST = "ozzie.ledger.system-parts.v1";
 /** Which Planning Center service type each check read (ids only), under its own key for the same reason. */
-const SERVICE_LIST = "ozzie.ledger.services.v1";
+export const SERVICE_LIST = "ozzie.ledger.services.v1";
 type Kept = [string, TaskStart | null, TaskEnd?];
 /**
  * The closed words kept beside each task, in `store()` (looked up at each use; none: nothing is kept or read). The page
@@ -83,6 +85,19 @@ export function keptTriggers(storeNow: () => { getItem(k: string): string | null
       if (!/^[1-9]\d{0,31}$/u.test(serviceTypeId)) return;
       try { storeNow()?.setItem(SERVICE_LIST, JSON.stringify([[id, serviceTypeId], ...readService().filter(([k]) => k !== id)].slice(0, TRIGGERS_KEPT))); } catch { /* per-device convenience only */ }
     },
+    forgetService: serviceTypeId => {
+      try {
+        const store = storeNow();
+        if (!store) return false;
+        // Read here first: one that can't be read just now fails, never "none kept".
+        const text = store.getItem(SERVICE_LIST);
+        const left = JSON.stringify(servicesIn(text).filter(([, s]) => s !== serviceTypeId));
+        // (Text that can't be parsed goes too: what it says isn't known.)
+        if (text !== null && text !== left) store.setItem(SERVICE_LIST, left);
+        const after = store.getItem(SERVICE_LIST);
+        return after === null || after === left;
+      } catch { return false; }
+    },
     source: id => readSource().find(([k]) => k === id)?.[1],
     setSource: (id, system) => {
       if (!(SYSTEM_IDS as readonly unknown[]).includes(system)) return;
@@ -97,11 +112,7 @@ export function keptTriggers(storeNow: () => { getItem(k: string): string | null
     } catch { return []; }
   }
   function readService(): [string, string][] {
-    try {
-      const raw = JSON.parse(storeNow()?.getItem(SERVICE_LIST) ?? "[]") as unknown;
-      return Array.isArray(raw) ? raw.filter((e): e is [string, string] => Array.isArray(e) && e.length === 2 && typeof e[0] === "string"
-        && typeof e[1] === "string" && /^[1-9]\d{0,31}$/u.test(e[1])) : [];
-    } catch { return []; }
+    try { return servicesIn(storeNow()?.getItem(SERVICE_LIST)); } catch { return []; }
   }
   function readSource(): [string, SystemId][] {
     try {
@@ -117,4 +128,13 @@ export function keptTriggers(storeNow: () => { getItem(k: string): string | null
         && (CHECK_FOUND as readonly unknown[]).includes(e[1])) : [];
     } catch { return []; }
   }
+}
+
+/** Which service each check read, as SERVICE_LIST's text holds it (unreadable text: none). */
+export function servicesIn(text: string | null | undefined): [string, string][] {
+  try {
+    const raw = JSON.parse(text ?? "[]") as unknown;
+    return Array.isArray(raw) ? raw.filter((e): e is [string, string] => Array.isArray(e) && e.length === 2 && typeof e[0] === "string"
+      && typeof e[1] === "string" && /^[1-9]\d{0,31}$/u.test(e[1])) : [];
+  } catch { return []; }
 }

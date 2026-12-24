@@ -60,7 +60,7 @@ export function keepFieldInSight(page: Window): () => void {
     if (swipe && swipe.pane.scrollTop !== swipe.top) away = true;
   };
   let edges: Span | null = null;
-  const settle = () => {
+  const settle = (canRestore: boolean) => {
     restorePadding();
     checkSwipe(); // The scroll position can change before its event reaches us.
     const field = doc.activeElement;
@@ -79,13 +79,24 @@ export function keepFieldInSight(page: Window): () => void {
     }
     typing = item;
     if (!field || !main) { edges = null; return; }
+    // An iPhone's web view keeps the page's full height under the keyboard but scrolls the whole document up to the field,
+    // taking the page's top and a sheet's top under the clock (issue 188); its window then reads as short as what is seen.
+    // Ozzie's frame never scrolls as a document, so it is put back, and the keyboard measured against the frame's height:
+    // the pane makes room under the field itself, as it does for any keyboard over the page. Zoomed in, the person's own
+    // panning of the document is kept; the pane still makes room.
+    if (canRestore && editable && page.scrollY > 0 && (seen?.scale ?? 1) <= 1) {
+      page.scrollTo(0, 0);
+      // The measurements can lag behind scrollTo without a viewport event. Measure once more without scrolling the document.
+      schedule(false);
+    }
+    const full = Math.max(page.innerHeight, doc.documentElement.clientHeight);
     // An overlay keyboard leaves even the last field needing somewhere to scroll. Measure after adding that space:
     // a short sheet grows upwards and Ask's composer sits below the scrolling answers.
     const visible = { top: seen?.offsetTop ?? 0, bottom: seen ? seen.offsetTop + seen.height : page.innerHeight };
-    const overlay = editable && high() < page.innerHeight;
+    const overlay = editable && high() < full;
     if (!overlay) clearRoom();
     else {
-      main.style.setProperty("--keyboard", `${Math.max(0, page.innerHeight - visible.bottom)}px`);
+      main.style.setProperty("--keyboard", `${Math.max(0, full - visible.bottom)}px`);
       if (main.matches(".ask-panel")) main.style.setProperty("--viewport-top", `${visible.top}px`);
     }
     const box = main.getBoundingClientRect(), onPage = main.matches(".main");
@@ -119,14 +130,28 @@ export function keepFieldInSight(page: Window): () => void {
       item.dataset.typing = beside.pinned && !under ? "beside" : "alone";
       if (beside.pinned) room = beside;
     }
-    const way = away ? 0 : wayIntoSight(field.getBoundingClientRect(), room);
-    if (Math.abs(way) >= 1) {
+    if (away) return;
+    const boxToShow = field.getBoundingClientRect();
+    // A compact input still has a minimum touch height. If even the gaps aren't enough,
+    // let its edges tuck under the header and keyboard equally so the centered line stays whole.
+    const inset = compact && edges && field.matches("input")
+      ? Math.max(0, Math.min(GAP, (boxToShow.height - (edges.bottom - edges.top)) / 2)) : 0;
+    const way = wayIntoSight({ top: boxToShow.top + inset, bottom: boxToShow.bottom - inset }, room);
+    // Moves under a pixel are skipped, except for a compact box already tucked into the gaps: there half a pixel is
+    // what keeps its typed line whole (a resize from 101px to 100px). Android's web view keeps the fraction, snapped to
+    // device pixels. An iPhone's keeps whole pixels and drops the fraction, so there this changes nothing upward and a
+    // whole pixel downward (not seen on a phone either way).
+    if (Math.abs(way) >= 1 || (inset > 0 && Math.abs(way) >= 0.25)) {
       main.scrollBy({ top: way });
       // Its scroll event comes later. Count only movement beyond where we put it.
       if (swipe?.pane === main) swipe.top = main.scrollTop;
     }
   };
-  const soon = () => { clearTimeout(timer); timer = setTimeout(settle, SETTLE_MS); };
+  const schedule = (canRestore: boolean) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => settle(canRestore), SETTLE_MS);
+  };
+  const soon = () => schedule(true);
   const changes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(soon);
   const chosen = () => { swipe = null; away = false; soon(); };
   const tapped = (e: Event) => {

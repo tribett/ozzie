@@ -21,7 +21,7 @@ import { findGroups, findItems, GROUPS, listsForFind, nameColumns, namesUnaskabl
   type FindService } from "../src/find-items.js";
 import { systemWords, type MainSystem } from "../src/church-system.js";
 import { partKey } from "../src/services-merge.js";
-import { SETTINGS_SECTIONS } from "../src/connection-page.js";
+import { settingsSections } from "../src/connection-page.js";
 import { genesisExample } from "../src/genesis-church.js";
 
 const rules = { sundayLeads: [], checkInAfterSundaysInARow: 3 };
@@ -35,7 +35,7 @@ const systemService = (c: SystemCapture): FindService => {
 };
 const base = (over: Partial<FindInput> = {}, system: MainSystem = "planning-center"): FindInput => ({
   words: systemWords(system), pages: [{ id: "today", label: "Today" }, { id: "sunday", label: "Services" }, { id: "connection", label: "Settings" }], settingUp: null,
-  settings: SETTINGS_SECTIONS.map(s => ({ id: s.id, label: s.label })), rules: rulesHeadings({ other: system !== "planning-center", systemName: systemWords(system).name, leads: "Scheduled leads", told: false, procedures: true }),
+  settings: settingsSections(false).map(s => ({ id: s.id, label: s.label })), rules: rulesHeadings({ other: system !== "planning-center", systemName: systemWords(system).name, leads: "Scheduled leads", told: false, procedures: true }),
   procedures: [{ id: "who-could-help", title: "Who could help with a role" }], example: false,
   lists: [{ id: "list-1", label: "Key holders", people: ["Jordan Quillfeather", "Pat Example"] }], services: [], genesis: null, openCards: 0,
   can: { check: true, ask: true, checkSetup: true }, ...over,

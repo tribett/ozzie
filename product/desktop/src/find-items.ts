@@ -130,6 +130,7 @@ const SETTINGS_WORDS: Readonly<Record<string, readonly string[]>> = {
   "updates-title": ["update", "updates", "version", "new version", "download"],
   "saved-title": ["saved", "copies", "delete", "history"],
   "check-setup": ["setup", "troubleshoot", "problem", "not working", "walk through setup again"],
+  "privacy-title": ["privacy", "policy", "data", "what ozzie keeps"],
 };
 const RULE_WORDS: Readonly<Record<string, readonly string[]>> = {
   "streak-rules": ["streak", "weeks in a row", "check in", "care"],

@@ -27,8 +27,10 @@ function Chevron() {
 }
 
 /** "Listen to today's briefing": a compact bar that reads this page's findings aloud. Stopping never marks anything done. */
-export function BriefingPanel({ input, names, attentionTimeZone, timeZone = localZone(), phone = false }: {
+export function BriefingPanel({ input, names, attentionTimeZone, timeZone = localZone(), checkedTimeZone = localZone(), phone = false }: {
   input: BriefingInput; names: Readonly<Record<string, string>>; attentionTimeZone?: string;
+  /** The clock the check's time is said on: this Mac's, or the page's own (the example's, Eastern; FLO-3488 F1). */
+  checkedTimeZone?: string;
   /**
    * On a phone (issue 76): the written briefing alone. The voice is the Mac's own (local_tools.rs `/usr/bin/say`), so
    * nothing is read aloud or played, and the script is the whole of it.
@@ -53,9 +55,9 @@ export function BriefingPanel({ input, names, attentionTimeZone, timeZone = loca
   // And a part of the check with no role to say it with, said at its own service ("At Youth Night, one role couldn't be checked").
   const findingServices = useFindingServices();
   const briefing = useMemo(() => buildSpokenBriefing(input, {
-    timeZone, checkedTimeZone: localZone(), includeNames: withNames, names, day, ...(attentionTimeZone ? { attentionTimeZone } : {}),
+    timeZone, checkedTimeZone, includeNames: withNames, names, day, ...(attentionTimeZone ? { attentionTimeZone } : {}),
     ...(teamServices ? { teamServices } : {}), ...(findingServices ? { findingServices } : {}),
-  }), [input, names, withNames, timeZone, attentionTimeZone, day, teamServices, findingServices]);
+  }), [input, names, withNames, timeZone, checkedTimeZone, attentionTimeZone, day, teamServices, findingServices]);
   const stop = () => {
     run.current++;
     setState("ready");

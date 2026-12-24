@@ -15,6 +15,23 @@ const native = vi.hoisted(() => ({
   status: null as Record<string, unknown> | null, keychain: null as Record<string, unknown> | null,
   recordings: [] as { organization: string; plan_id: string; completed_at: string; path_id: string }[], saved: new Map<string, unknown>(),
   shareHold: null as Promise<void> | null, noticeHold: null as Promise<void> | null,
+  /** Stop watching's delete answers only once this settles. */
+  stopHold: null as Promise<void> | null,
+  /** The next Stop watching's delete is refused, as native refuses one of a service it is told is watched. */
+  stopRefuses: false,
+  /** Plans native names as having saved checks of the service a stop asks about. */
+  recordingPlans: [] as string[],
+  /** The next watch.json reads that fail. */
+  readFails: 0,
+  /** watch.json kept in step with the page (device-storage.ts started, its writes taken), as on a real phone. */
+  mirror: false,
+  fileRev: 0,
+  /** watch.json refuses writes of keys this matches. */
+  fileRefuses: null as ((key: string) => boolean) | null,
+  /** What watch.json holds, as watch_file.rs keeps it: a removal answers rev 0, an unchanged value its own rev. */
+  file: new Map<string, { value: string; rev: number }>(),
+  /** watch.json holds another writer's value of keys this matches: a write of one is answered conflict, with it. */
+  fileOther: null as ((key: string) => string | null) | null,
   sent: [] as { command: string; args: Record<string, unknown> }[], phone: false,
   /** `pick_service`'s answer (onboarding-fakes.ts pickReply); null: it never answers. */
   pick: null as unknown,
@@ -47,6 +64,26 @@ vi.mock("@tauri-apps/api/core", () => ({
       case "dev_defaults": return { clientId: "", organization: "", serviceTypeId: "", planId: "", autopilot: false };
       case "list_sunday_recordings": return native.recordings.filter(r => r.organization === args.organization);
       case "delete_sunday_plan_recordings": return null;
+      case "delete_sunday_service_recordings": await native.stopHold; if (native.stopRefuses) { native.stopRefuses = false; throw { sundayCheck: "still-watched" }; } return null;
+      case "sunday_watching": return null;
+      // watch.json as watch_file.rs keeps it: the page's values copied in once (none it holds already), then read back.
+      case "watch_copy_once": {
+        for (const [k, v] of Object.entries((args.entries ?? {}) as Record<string, string>)) if (!native.file.has(k)) native.file.set(k, { value: v, rev: ++native.fileRev });
+        return { copied: true, entries: Object.fromEntries(native.file) };
+      }
+      case "watch_read": if (native.readFails > 0) { native.readFails--; throw "busy"; } return { copied: true, entries: Object.fromEntries(native.file) };
+      case "watch_write": {
+        const key = String(args.key), value = args.value as string | null;
+        if (native.fileRefuses?.(key)) throw "busy";
+        const other = native.fileOther?.(key);
+        if (other) { native.file.set(key, { value: other, rev: ++native.fileRev }); return { outcome: "conflict", value: other, rev: native.fileRev }; }
+        const now = native.file.get(key);
+        if (value === null) { native.file.delete(key); return { outcome: "saved", rev: 0 }; }
+        if (now?.value === value) return { outcome: "saved", rev: now.rev };
+        native.file.set(key, { value, rev: ++native.fileRev });
+        return { outcome: "saved", rev: native.fileRev };
+      }
+      case "sunday_service_recording_plans": return native.recordingPlans;
       case "load_sunday_recording": { const c = native.saved.get(String(args.pathId)); if (!c) throw { recording: "not-found" }; return c; }
       case "check_sunday": {
         // Of the church connected when it was asked, as native reads it.
@@ -129,7 +166,7 @@ beforeEach(() => {
   // Just before the fictional church's Sunday, as the other phone walks are.
   vi.useFakeTimers({ shouldAdvanceTime: true });
   vi.setSystemTime(new Date("2026-11-20T15:05:00Z"));
-  kept.clear(); native.shareHold = null; native.noticeHold = null; native.saved.clear(); native.sent = []; native.status = null; native.keychain = null; native.recordings = [];
+  kept.clear(); native.mirror = false; native.fileRev = 0; native.fileRefuses = null; native.stopRefuses = false; native.recordingPlans = []; native.readFails = 0; native.file.clear(); native.fileOther = null; native.shareHold = null; native.noticeHold = null; native.stopHold = null; native.saved.clear(); native.sent = []; native.status = null; native.keychain = null; native.recordings = [];
   native.pick = null; native.pickFails = 0; native.refreshHold = null; native.failedService = null; native.capture = () => nov22Capture(); native.hold = null; native.checkFails = 0; native.next = undefined; native.notices = "prompt"; native.answerNotices = "denied"; events.clear(); back.handler = null;
 });
 afterEach(async () => {
@@ -143,6 +180,7 @@ async function start(nav: { userAgent: string; maxTouchPoints: number }) {
   native.phone = markPhone({ classList: { add: () => {} } }, nav);
   const { act } = await import("react");
   const { createRoot } = await import("react-dom/client");
+  if (native.mirror) await (await import("../src/device-storage.js")).startDeviceStorage();
   const { App } = await import("../src/App.js");
   const root = createRoot(dom.root as unknown as Element);
   await act(async () => { root.render(React.createElement(App)); });
@@ -812,6 +850,216 @@ describe("review regressions: unfinished choices and native actions survive remo
   }, 120_000);
 
 
+  it("a phone whose watch.json isn't in step yet stops a service but forgets nothing of it: the stop stays owed", async () => {
+    native.pick = pickReply(SUNDAY_MORNING, YOUTH_NIGHT);
+    const app = await start(PIXEL);
+    await app.connect();
+    await app.press("Watch these too");
+    await app.tab("Services");
+    await app.press("Stop watching");
+    // The question names the device in hand, never a Mac (review round 48).
+    expect(shown()).toContain("Ozzie forgets its saved checks and your decisions for it on this phone.");
+    await app.press("Yes, stop watching it");
+    await app.settle(4);
+    expect(JSON.parse(kept.get("ozzie.also-watched.v1")!).services).toEqual([]);
+    const owed = JSON.parse(kept.get("ozzie.stop-owed.v1") ?? "[]") as { owed: { serviceTypeId: string }[] }[];
+    expect(owed.flatMap(c => c.owed).some(o => o.serviceTypeId === YOUTH_NIGHT.id)).toBe(true);
+    // Its retry waits for watch.json too: no second delete meanwhile.
+    expect(commandCalls("delete_sunday_service_recordings")).toHaveLength(1);
+  }, 120_000);
+
+  it("an owed stop is finished at the phone's next start once watch.json is in step (the start's own writes answered first)", async () => {
+    native.pick = pickReply(SUNDAY_MORNING, YOUTH_NIGHT);
+    const app = await start(PIXEL);
+    await app.connect();
+    await app.press("Watch these too");
+    await app.tab("Services");
+    await app.press("Stop watching");
+    await app.press("Yes, stop watching it");
+    await app.settle(4);
+    const owedOf = () => (JSON.parse(kept.get("ozzie.stop-owed.v1") ?? "[]") as { owed: { serviceTypeId: string }[] }[]).flatMap(c => c.owed);
+    expect(owedOf().some(o => o.serviceTypeId === YOUTH_NIGHT.id)).toBe(true);
+    await close();
+    native.mirror = true;
+    native.sent = [];
+    const again = await start(PIXEL);
+    await again.settle(8);
+    expect(commandCalls("delete_sunday_service_recordings").length).toBeGreaterThan(0);
+    expect(owedOf()).toEqual([]);
+  }, 120_000);
+
+  it("a stop whose forgotten decisions watch.json didn't take stays owed (a quit then would bring them back)", async () => {
+    native.mirror = true;
+    native.fileRefuses = key => key.startsWith("ozzie.sunday-decisions.v1:");
+    native.pick = pickReply(SUNDAY_MORNING, YOUTH_NIGHT);
+    const app = await start(PIXEL);
+    await app.connect();
+    await app.press("Watch these too");
+    await app.tab("Services");
+    await app.press("Stop watching");
+    await app.press("Yes, stop watching it");
+    await app.settle(8);
+    expect(JSON.parse(kept.get("ozzie.also-watched.v1")!).services).toEqual([]);
+    expect(commandCalls("delete_sunday_service_recordings").length).toBeGreaterThan(0);
+    const owed = (JSON.parse(kept.get("ozzie.stop-owed.v1") ?? "[]") as { owed: { serviceTypeId: string }[] }[]).flatMap(c => c.owed);
+    expect(owed.some(o => o.serviceTypeId === YOUTH_NIGHT.id)).toBe(true);
+  }, 120_000);
+
+  it.each([["didn't take", true], ["took", false]])("a stop whose service is out of the list of what each check read, which watch.json %s, stays owed: %s (issue 231)", async (_, refuses) => {
+    native.mirror = true;
+    native.pick = pickReply(SUNDAY_MORNING, YOUTH_NIGHT);
+    const app = await start(PIXEL);
+    await app.connect();
+    await app.press("Watch these too");
+    await app.tab("Services");
+    await app.settle(8);
+    // (A check of each, as this phone keeps it.)
+    const LIST = "ozzie.ledger.services.v1";
+    kept.set(LIST, JSON.stringify([["a", YOUTH_NIGHT.id], ["b", SUNDAY_MORNING.id]]));
+    if (refuses) native.fileRefuses = key => key === LIST;
+    await app.press("Stop watching");
+    await app.press("Yes, stop watching it");
+    await app.settle(8);
+    expect(commandCalls("delete_sunday_service_recordings").length).toBeGreaterThan(0);
+    expect(kept.get(LIST)).toContain(`"${SUNDAY_MORNING.id}"`);
+    expect(kept.get(LIST)).not.toContain(`"${YOUTH_NIGHT.id}"`);
+    const owed = (JSON.parse(kept.get("ozzie.stop-owed.v1") ?? "[]") as { owed: { serviceTypeId: string }[] }[]).flatMap(c => c.owed);
+    expect(owed.some(o => o.serviceTypeId === YOUTH_NIGHT.id)).toBe(refuses);
+  }, 120_000);
+
+  it("a stop whose forgotten decisions watch.json gave back (another writer's) stays owed", async () => {
+    native.mirror = true;
+    native.pick = pickReply(SUNDAY_MORNING, YOUTH_NIGHT);
+    const app = await start(PIXEL);
+    await app.connect();
+    await app.press("Watch these too");
+    await app.tab("Services");
+    // A decision of Youth Night's plan, as the page keeps it, that the file holds another value of.
+    const key = `ozzie.sunday-decisions.v1:${JSON.stringify(["church", ORG, YOUTH_NIGHT.next.id])}`;
+    kept.set(key, "[]");
+    native.fileOther = k => k === key ? '[{"kind":"other"}]' : null;
+    await app.press("Stop watching");
+    await app.press("Yes, stop watching it");
+    await app.settle(8);
+    expect(commandCalls("delete_sunday_service_recordings").length).toBeGreaterThan(0);
+    // The file's value came back here: the stop's note stays, and its next try forgets it again.
+    expect(kept.get(key)).toBe('[{"kind":"other"}]');
+    const owed = (JSON.parse(kept.get("ozzie.stop-owed.v1") ?? "[]") as { owed: { serviceTypeId: string }[] }[]).flatMap(c => c.owed);
+    expect(owed.some(o => o.serviceTypeId === YOUTH_NIGHT.id)).toBe(true);
+  }, 120_000);
+
+  it("a service watched again on a phone has its owed stop kept only once watch.json holds the list with it", async () => {
+    native.mirror = true;
+    native.fileRefuses = k => k === "ozzie.also-watched.v1";
+    native.pick = pickReply(SUNDAY_MORNING, YOUTH_NIGHT);
+    const app = await start(PIXEL);
+    await app.connect();
+    await app.press("Watch these too");
+    await app.settle(8);
+    // Youth Night's Stop watching is owed from before (a plan of it no longer remembered), and its retry comes.
+    kept.set("ozzie.stop-owed.v1", JSON.stringify([{ organization: ORG, owed: [{ serviceTypeId: YOUTH_NIGHT.id, plans: ["93999990"] }] }]));
+    const { act } = await import("react");
+    await act(async () => { await vi.advanceTimersByTimeAsync(31 * 60_000); });
+    await app.settle(4);
+    // Watched again here, but watch.json refused the list: a quit now would bring back the list without it, so its note
+    // stays owed (not kept), and nothing of it is deleted while it is watched.
+    expect(JSON.parse(kept.get("ozzie.also-watched.v1")!).services.some((s: { serviceTypeId: string }) => s.serviceTypeId === YOUTH_NIGHT.id)).toBe(true);
+    const owed = (JSON.parse(kept.get("ozzie.stop-owed.v1") ?? "[]") as { owed: { serviceTypeId: string; kept?: boolean }[] }[]).flatMap(c => c.owed);
+    expect(owed.find(o => o.serviceTypeId === YOUTH_NIGHT.id)).toEqual({ serviceTypeId: YOUTH_NIGHT.id, plans: ["93999990"] });
+    expect(commandCalls("delete_sunday_service_recordings")).toHaveLength(0);
+  }, 120_000);
+
+  it("a refused stop put back on a phone is kept once watch.json takes the list with it, not only at a later try", async () => {
+    native.mirror = true;
+    native.pick = pickReply(SUNDAY_MORNING, YOUTH_NIGHT);
+    const app = await start(PIXEL);
+    await app.connect();
+    await app.press("Watch these too");
+    await app.tab("Services");
+    native.stopRefuses = true;
+    await app.press("Stop watching");
+    await app.press("Yes, stop watching it");
+    await app.settle(8);
+    // Put back on the list, in watch.json too, and its note kept: nothing of it is deleted later while it is watched.
+    expect(JSON.parse(native.file.get("ozzie.also-watched.v1")!.value).services.some((s: { serviceTypeId: string }) => s.serviceTypeId === YOUTH_NIGHT.id)).toBe(true);
+    const owed = (JSON.parse(kept.get("ozzie.stop-owed.v1") ?? "[]") as { owed: { serviceTypeId: string; kept?: boolean }[] }[]).flatMap(c => c.owed);
+    expect(owed.find(o => o.serviceTypeId === YOUTH_NIGHT.id)?.kept).toBe(true);
+  }, 120_000);
+
+  it("a stop takes watch.json's history first: what a check while Ozzie was closed remembered of its plan is forgotten too", async () => {
+    native.mirror = true;
+    const HISTORY = "ozzie.proactive.history.v1";
+    native.pick = pickReply(SUNDAY_MORNING, YOUTH_NIGHT);
+    const app = await start(PIXEL);
+    await app.connect();
+    await app.press("Watch these too");
+    await app.tab("Services");
+    // What Keeping watch remembers holds nothing of Youth Night (written by another writer, taken by the page)...
+    const LATER = "94009999";
+    native.recordingPlans = [LATER];
+    const now = native.file.get(HISTORY);
+    const others = (JSON.parse(now?.value ?? '{"version":1,"entries":[]}') as { entries: { plan_id?: string }[] }).entries.filter(e => e.plan_id !== YOUTH_NIGHT.next.id);
+    native.file.set(HISTORY, { value: JSON.stringify({ version: 1, entries: others }), rev: ++native.fileRev });
+    await (await import("../src/device-storage.js")).refreshDeviceStorage();
+    await app.settle(2);
+    expect(kept.get(HISTORY) ?? "").not.toContain(YOUTH_NIGHT.next.id);
+    // ...then a check while Ozzie was closed saved a check of a later Youth Night plan and wrote its entry to watch.json;
+    // the page hasn't taken it yet, and holds nothing of either plan, so the forget alone would write no history.
+    native.file.set(HISTORY, { value: JSON.stringify({ version: 1, entries: [{ at: "2026-11-21T12:00:00.000Z", kind: "first-check", plan_id: LATER }, ...others] }), rev: ++native.fileRev });
+    await app.press("Stop watching");
+    await app.press("Yes, stop watching it");
+    await app.settle(12);
+    expect(native.file.get(HISTORY)?.value ?? "").not.toContain(LATER);
+    expect(native.file.get(HISTORY)?.value ?? "").not.toContain(YOUTH_NIGHT.next.id);
+    const owed = (JSON.parse(kept.get("ozzie.stop-owed.v1") ?? "[]") as { owed: { serviceTypeId: string }[] }[]).flatMap(c => c.owed);
+    expect(owed.some(o => o.serviceTypeId === YOUTH_NIGHT.id)).toBe(false);
+  }, 120_000);
+
+  it("a stop whose watch.json read failed just before its forget stays owed, and finishes at its next try", async () => {
+    native.mirror = true;
+    native.pick = pickReply(SUNDAY_MORNING, YOUTH_NIGHT);
+    const app = await start(PIXEL);
+    await app.connect();
+    await app.press("Watch these too");
+    await app.tab("Services");
+    const owedNow = () => (JSON.parse(kept.get("ozzie.stop-owed.v1") ?? "[]") as { owed: { serviceTypeId: string }[] }[]).flatMap(c => c.owed);
+    // Every read fails while the stop runs (the one just before its forget among them).
+    native.readFails = 1000;
+    await app.press("Stop watching");
+    await app.press("Yes, stop watching it");
+    await app.settle(8);
+    expect(owedNow().some(o => o.serviceTypeId === YOUTH_NIGHT.id)).toBe(true);
+    native.readFails = 0;
+    const { act } = await import("react");
+    await act(async () => { await vi.advanceTimersByTimeAsync(31 * 60_000); });
+    await app.settle(8);
+    expect(owedNow().some(o => o.serviceTypeId === YOUTH_NIGHT.id)).toBe(false);
+  }, 120_000);
+
+  it("a stop whose forgotten history watch.json refused once is finished by its retry, which sends that history again", async () => {
+    native.mirror = true;
+    const HISTORY = "ozzie.proactive.history.v1";
+    // What Keeping watch remembers of Youth Night's plan, kept from before.
+    kept.set(HISTORY, JSON.stringify({ version: 1, entries: [{ at: "2026-11-20T12:00:00.000Z", kind: "first-check", plan_id: YOUTH_NIGHT.next.id }] }));
+    let refuse = 0;
+    native.fileRefuses = k => k === HISTORY && refuse > 0 && refuse-- > 0;
+    native.pick = pickReply(SUNDAY_MORNING, YOUTH_NIGHT);
+    const app = await start(PIXEL);
+    await app.connect();
+    await app.press("Watch these too");
+    await app.tab("Services");
+    expect(native.file.get(HISTORY)?.value).toContain(YOUTH_NIGHT.next.id);
+    refuse = 1;
+    await app.press("Stop watching");
+    await app.press("Yes, stop watching it");
+    await app.settle(12);
+    // The first forget's history write was refused; the retry right after sent it again, and only then did its note go.
+    expect(refuse).toBe(0);
+    expect(native.file.get(HISTORY)?.value ?? "[]").not.toContain(YOUTH_NIGHT.next.id);
+    const owed = (JSON.parse(kept.get("ozzie.stop-owed.v1") ?? "[]") as { owed: { serviceTypeId: string }[] }[]).flatMap(c => c.owed);
+    expect(owed.some(o => o.serviceTypeId === YOUTH_NIGHT.id)).toBe(false);
+  }, 120_000);
+
   it("clears the service confirmation after stopping a service from the Services page", async () => {
     native.pick = pickReply(SUNDAY_MORNING, YOUTH_NIGHT);
     const app = await start(PIXEL);
@@ -828,6 +1076,25 @@ describe("review regressions: unfinished choices and native actions survive remo
     showing("Yes, check these");
     expect(confirmation()).toBeUndefined();
     expect(answers().services).toBe("yes");
+  }, 120_000);
+
+  it("while a Stop watching waits, the start cards wait too, so none says a service was added that wasn't", async () => {
+    native.pick = pickReply(SUNDAY_MORNING, YOUTH_NIGHT);
+    const app = await start(PIXEL);
+    await app.connect();
+    await app.press("Watch these too");
+    showing("Yes, check these");
+    let answer = () => {};
+    native.stopHold = new Promise<void>(r => { answer = r; });
+    await app.tab("Services");
+    await app.press("Stop watching");
+    await app.press("Yes, stop watching it");
+    await app.tab("Today");
+    // No card offered while it waits.
+    expect(cards()).toHaveLength(0);
+    answer();
+    await app.settle();
+    showing("Yes, check these");
   }, 120_000);
 
   it("clears the kids confirmation after unmarking a team in Church rules", async () => {
@@ -1200,6 +1467,155 @@ describe("round 2: a settled onboarding sequence", () => {
     await again.tab("Today");
     noCards();
     expect(answers()).toEqual({ services: "not-applicable", kids: "not-applicable", notices: "not-applicable", share: "not-now" });
+  }, 120_000);
+});
+
+describe("issue 104: the cards settle nothing while Ozzie is in the background", () => {
+  /** The page hides or shows, as Android says when Ozzie goes to the background or comes back. */
+  const onScreen = async (visible: boolean) => {
+    const { act } = await import("react");
+    const doc = globalThis.document as unknown as { visibilityState: string; dispatchEvent(e: { type: string }): void };
+    await act(async () => { doc.visibilityState = visible ? "visible" : "hidden"; doc.dispatchEvent({ type: "visibilitychange" }); await tick(); });
+  };
+  afterEach(() => { Object.assign(globalThis.document as object, { visibilityState: "visible" }); });
+
+  it("a first check that finishes in the background records no card as not applying until the person is back", async () => {
+    const withoutKids = () => JSON.parse(JSON.stringify(nov22Capture()).replaceAll("Nursery", "Helper")) as SundayCapture;
+    native.capture = withoutKids;
+    native.pick = pickReply(SUNDAY_MORNING);
+    native.notices = "granted";
+    const app = await start(PIXEL);
+    await app.press("Connect Planning Center");
+    await app.press("Open Planning Center");
+    let release!: () => void;
+    native.hold = new Promise<void>(r => { release = r; });
+    await app.allow();
+    expect(checkedPlans().length, "the first check is under way").toBeGreaterThan(0);
+    await onScreen(false);
+    release(); native.hold = null;
+    await app.settle(12);
+    expect(answers(), "nothing settled while Ozzie was in the background").toEqual({});
+    await onScreen(true);
+    await app.settle(8);
+    showing("Send me the Mac link");
+    expect(answers()).toEqual({ services: "not-applicable", kids: "not-applicable", notices: "not-applicable" });
+  }, 120_000);
+
+  it("reads the list of other services for the card only once Ozzie is back on screen", async () => {
+    native.pick = pickReply(SUNDAY_MORNING);
+    const app = await start(PIXEL);
+    await app.connect();
+    saveCurrent();
+    await close();
+    kept.delete(KEY); // A saved church from before the setup cards: its services card is still to be offered.
+    native.pick = pickReply(SUNDAY_MORNING, YOUTH_NIGHT);
+    native.pickFails = 1; // The list can't be read at this opening; the next check tries again.
+    const again = await start(PIXEL);
+    noCards();
+    await again.tab("Services");
+    let release!: () => void;
+    native.hold = new Promise<void>(r => { release = r; });
+    await again.press("Check Planning Center now");
+    await again.tab("Today");
+    const before = commandCalls("pick_service").length;
+    // The check finishes while Ozzie is in the background.
+    await onScreen(false);
+    release(); native.hold = null;
+    await again.settle(12);
+    expect(commandCalls("pick_service"), "no list read while Ozzie is in the background").toHaveLength(before);
+    expect(answers()).toEqual({});
+    await onScreen(true);
+    await again.settle(8);
+    expect(commandCalls("pick_service")).toHaveLength(before + 1);
+    showing("Watch these too");
+    expect(shown(cards()[0])).toContain("Youth Night");
+  }, 120_000);
+
+  it("a card drawn while no one could see it doesn't keep its place: an earlier card that applies by the person's return comes first", async () => {
+    const withoutKids = () => JSON.parse(JSON.stringify(nov22Capture()).replaceAll("Nursery", "Helper")) as SundayCapture;
+    native.capture = withoutKids;
+    native.pick = pickReply(SUNDAY_MORNING);
+    native.notices = "granted"; // Already allowed: no notices card, so sharing is the last card.
+    const app = await start(PIXEL);
+    await app.press("Connect Planning Center");
+    await app.press("Open Planning Center");
+    let release!: () => void;
+    native.hold = new Promise<void>(r => { release = r; });
+    await app.allow();
+    // The first check finds no kids team and finishes in the background: the share card is drawn, unseen.
+    await onScreen(false);
+    release(); native.hold = null;
+    await app.settle(8);
+    expect(shown(cards()[0])).toContain("Send me the Mac link");
+    expect(answers()).toEqual({});
+    // A second check, still in the background, finds the Nursery team.
+    native.capture = () => nov22Capture();
+    await app.tab("Services");
+    await app.press("Check Planning Center now");
+    await app.tab("Today");
+    await app.settle(8);
+    await onScreen(true);
+    await app.settle(8);
+    showing("Yes, check these");
+    expect(answers()).toEqual({ services: "not-applicable" });
+    await app.press("Not now");
+    showing("Send me the Mac link");
+    expect(answers()).toEqual({ services: "not-applicable", kids: "not-now", notices: "not-applicable" });
+  }, 120_000);
+
+  it("two checks that finish in the background still read the list once when the person is back (review Low 2)", async () => {
+    native.pick = pickReply(SUNDAY_MORNING, { ...YOUTH_NIGHT, next: null, problem: "unreadable" });
+    const app = await start(PIXEL);
+    await app.press("Connect Planning Center");
+    await app.press("Open Planning Center");
+    let release!: () => void;
+    native.hold = new Promise<void>(r => { release = r; });
+    await app.allow();
+    const before = commandCalls("pick_service").length;
+    // The first check, with the first read's partial list, finishes in the background; so does the next.
+    await onScreen(false);
+    release(); native.hold = null;
+    await app.settle(8);
+    await app.tab("Services");
+    await app.press("Check Planning Center now");
+    await app.tab("Today");
+    await app.settle(8);
+    expect(checkedPlans().length, "a second check ran").toBeGreaterThanOrEqual(2);
+    expect(commandCalls("pick_service"), "no list read while Ozzie is in the background").toHaveLength(before);
+    await onScreen(true);
+    await app.settle(8);
+    expect(commandCalls("pick_service")).toHaveLength(before + 1);
+    showing("Ozzie couldn't check every service for upcoming plans.");
+  }, 120_000);
+
+  it("a church whose answers couldn't be deleted at all: the next church's first answer is saved alone (review Low 1)", async () => {
+    native.pick = pickReply(SUNDAY_MORNING, SATURDAY_NIGHT);
+    const app = await start(PIXEL);
+    await app.connect();
+    await app.press("Not now");
+    await app.press("Not now");
+    expect(answers()).toEqual({ services: "not-now", kids: "not-now" });
+    // This device refuses to delete or overwrite the answers while disconnecting.
+    const { removeItem, setItem } = storage;
+    storage.removeItem = (k: string) => { if (k === KEY) throw Error("refused"); removeItem(k); };
+    storage.setItem = (k: string, v: string) => { if (k === KEY) throw Error("refused"); setItem(k, v); };
+    try {
+    await app.press("Not your church?");
+    await app.press("Disconnect and try again");
+    expect(answers(), "the old church's answers are still on the device").toEqual({ services: "not-now", kids: "not-now" });
+    const other = { ...CHECKED, organization: "2002", in_use: { organization: "2002", client_id: "", name: "Fictional Hope Church" }, organization_name: "Fictional Hope Church" };
+    await app.press("Open Planning Center");
+    await app.allow(other);
+    await app.settle(8);
+    showing("Watch these too");
+    expect(answers(), "still on the device as the next church connects").toEqual({ services: "not-now", kids: "not-now" });
+    } finally {
+      // Writing works again for the next church's first answer (and for every later test, whatever happened here).
+      storage.removeItem = removeItem; storage.setItem = setItem;
+    }
+    await app.press("Not now");
+    expect(answers()).toEqual({ services: "not-now" });
+    showing("Yes, check these");
   }, 120_000);
 });
 

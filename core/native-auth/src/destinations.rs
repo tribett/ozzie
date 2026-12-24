@@ -23,11 +23,13 @@ pub const AI_COMPANY_HOSTS: [&str; 3] = [
 pub const THIS_MAC: [&str; 2] = ["http://127.0.0.1:11434", "http://127.0.0.1:1234"];
 /// Ozzie's AI.
 pub const OZZIE_HOST: &str = "ozzie.church";
-/// Ozzie's own pages opened in the browser (open_help_page "ozzie-account", "ozzie-terms"): "See my plan", "Update
-/// my card", "Cancel it in my browser", "Read the terms". Fixed addresses, never from the page.
-pub const OZZIE_PAGES: [(&str, &str); 2] = [
+/// Ozzie's own pages opened in the browser (open_help_page "ozzie-account", "ozzie-terms", "ozzie-privacy"): "See my
+/// plan", "Update my card", "Cancel it in my browser", "Read the terms", and a phone's "Read the privacy policy" (public
+/// release, owner decision 2026-12-19). Fixed addresses, never from the page.
+pub const OZZIE_PAGES: [(&str, &str); 3] = [
     ("ozzie-account", "https://ozzie.church/account"),
     ("ozzie-terms", "https://ozzie.church/terms"),
+    ("ozzie-privacy", "https://ozzie.church/privacy"),
 ];
 /// Opened in the browser only (open_help_page), never requested by Ozzie.
 pub const BROWSER_PAGE_HOSTS: [&str; 4] = [

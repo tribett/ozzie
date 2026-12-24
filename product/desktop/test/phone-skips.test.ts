@@ -210,6 +210,22 @@ describe("the skips kept on this phone", () => {
     expect(memory.forget(CHURCH, [brief.plan.id])).toEqual([other, elsewhere]);
   });
 
+  it("Stop watching forgets a service's skips once their day has passed too, and says when one may still be kept (issue 231)", () => {
+    const s = store(), a = skipOf(CHURCH, brief, greeter, AT)!;
+    skipMemory(s, today).add(a);
+    const later = skipMemory(s, () => "2027-01-01");
+    expect(later.all()).toEqual([]);
+    expect(later.holds(CHURCH, [a.plan_id])).toBe(true);
+    // Another church's plan of the same number is not this one's.
+    expect(later.holds(skipChurch("live", "2002"), [a.plan_id])).toBe(false);
+    const lost = skipMemory({ get: k => s.get(k), set: () => {} }, () => "2027-01-01");
+    lost.forget(CHURCH, [a.plan_id]);
+    expect(lost.holds(CHURCH, [a.plan_id])).toBe(true);
+    later.forget(CHURCH, [a.plan_id]);
+    expect(later.holds(CHURCH, [a.plan_id])).toBe(false);
+    expect(s.get("ozzie.phone.skips.v1")).not.toContain(a.plan_id);
+  });
+
   it("reads nothing it can't trust, and never holds the example's beside a church's", () => {
     const s = store();
     const a = skipOf(CHURCH, brief, greeter, AT)!;
@@ -444,8 +460,8 @@ describe("a check forgets a skip only when it read everything that finding comes
   // Issue 96 (owner decision 2026-12-09): a background-check read that fails the same way on every check (Planning Center
   // denies it, its page can't be read as one or is too big, it isn't found) is a gap that stands, not a read that didn't
   // finish. With Blake's read failing so, Cameron's background check shown changed goes (A → B), and changed back (B → A)
-  // it shows, never hidden again by itself. A read that may finish next time still holds it. "not-found" is made up here:
-  // the native check doesn't record a background check's 404 as not-found today, but as provider-failure (issue 98).
+  // it shows, never hidden again by itself. A read that may finish next time still holds it. "not-found" is what the native
+  // check records when People has no record for the person (issue 98).
   describe("issue 96: Blake's background-check read failing the same way on every check", () => {
     const camOf = (b: SundayBrief) => b.findings.find(f => f.kind === "background-check" && f.person_id === PEOPLE.lyricsPending)!;
     const blakes = (r: SundayRead) => r.collection === "people_background_checks" && r.people_person_id === PEOPLE.nurseryConfirmed;

@@ -342,6 +342,17 @@ describe("a responsibility, from confirmation to what Ozzie noticed", () => {
     expect(h.runner.view().open_today).toBe(false);
   });
 
+  it("a check refused because its service's Stop watching finished while it was read ends quietly, as cancelled", async () => {
+    const h = setup();
+    await h.start(sunday());
+    h.set("2026-11-20T17:00:00.000Z");
+    h.failWith("stopped");
+    await h.runner.tick();
+    expect(h.runner.view().noticed.filter(i => i.kind === "couldnt-check")).toEqual([]);
+    expect(h.notify).not.toHaveBeenCalledWith("couldnt-check");
+    expect(h.fake.calls.at(-1)).toBe("end failed cancelled 0 0");
+  });
+
   it("a check that couldn't finish says so once, and tries again an hour later", async () => {
     const h = setup();
     await h.start(sunday());
@@ -469,6 +480,22 @@ describe("a responsibility, from confirmation to what Ozzie noticed", () => {
     h.set("2026-11-20T17:30:00.000Z");
     await h.runner.tick();
     expect(h.runner.view().noticed.find(i => i.kind === "missed")).toMatchObject({ missed_reason: "waiting" });
+  });
+
+  it("a change that waits for the turn while its plan is forgotten (its Stop watching finished) runs nothing", async () => {
+    const h = setup();
+    await h.start(sunday());
+    const worse: SundayChange = { id: "need-opened:x", kind: "need-opened", effect: "worse", urgency: "attention", position: "Greeter", from: 0, to: 1 };
+    // (Late enough that a change would bring a check sooner.)
+    h.set(at(FRI, 45));
+    const plan = nov22Capture().plan_id;
+    const waiting = h.runner.changes([worse], { plan_id: plan, notice: false, told: false });
+    h.runner.forgetPlans?.([plan]);
+    expect(await waiting).toBe(false);
+    expect(h.fake.calls.filter(c => c.startsWith("begin"))).toEqual(["begin start"]);
+    // One of the same plan sent after the forget (watched again) runs as ever.
+    await h.runner.changes([worse], { plan_id: plan, notice: false, told: false });
+    expect(h.fake.calls.filter(c => c.startsWith("begin"))).toEqual(["begin start", "begin change"]);
   });
 
   it("a relevant change brings a check sooner, not more than every half hour", async () => {
@@ -626,6 +653,132 @@ describe("a responsibility, from confirmation to what Ozzie noticed", () => {
       expect(Object.values(h.runner.view().writeups).filter(w => w.kind === "written"), how).toHaveLength(how === "neither" ? 1 : 0);
       expect(h.store.get("ozzie.responsibilities.writeups.v1")!.includes("{{person:501}}"), how).toBe(how === "neither");
     }
+  });
+
+  it("Stop watching a service forgets each write-up made from its check, one that doesn't say what it was made from, and no other (owner decision 2026-12-23)", async () => {
+    const ORG = nov22Capture().organization, FIRST = nov22Capture().service_type_id;
+    const h = setup({ modelReady: true });
+    const r = await h.start(sunday());
+    h.runner.forgetAllWriteups();
+    const run = async (minutes: number, services?: readonly string[]) => {
+      h.prepare.mockResolvedValue({ ...WRITTEN, ...(services ? { services } : {}) });
+      h.set(at(FRI, minutes));
+      await h.runner.runNow(r.id);
+    };
+    const kept = () => Object.values(h.runner.view().writeups).map(w => w.services ?? null);
+    await run(31, [FIRST]);
+    await run(62, [FIRST, "1700"]);
+    await run(93);
+    expect(kept()).toHaveLength(3);
+    // Another church's service with the same number, and a service none was made from, but the one that can't say.
+    expect(h.runner.forgetService?.("fictional-other-church", "1700")).toBe(true);
+    expect(kept()).toHaveLength(3);
+    expect(h.runner.forgetService?.(ORG, "1700")).toBe(true);
+    expect(kept()).toEqual([[FIRST]]);
+    expect((JSON.parse(h.store.get("ozzie.responsibilities.writeups.v1")!) as { items: unknown[] }).items).toHaveLength(1);
+    // Watched again later: a run that starts after it keeps its write-up as ever.
+    await run(124, [FIRST, "1700"]);
+    expect(kept()).toHaveLength(2);
+  });
+
+  describe("what jobs keep of a stopped service's plans (issue 231)", () => {
+    const STATE = "ozzie.responsibilities.state.v1", NOTICED = "ozzie.responsibilities.noticed.v1", HELD = "ozzie.responsibilities.held.v1";
+    const plan = nov22Capture().plan_id;
+    type Kept = Record<string, { memory: unknown; reported: string[]; failures: number }>;
+    /** A job that has run, then what it would keep of another service's plan 94 and still another's 95. */
+    type Store = Parameters<typeof createRunner>[0]["store"];
+    const ran = async (over: Partial<Store> = {}) => {
+      const first = setup();
+      const r = await first.start(sunday());
+      const state = JSON.parse(first.store.get(STATE)!) as Kept;
+      state[r.id]!.reported = ['["seen","94"]', '["seen","95"]', '["service","94","7:x"]', '["service","95","7:x"]', "first-key"];
+      const items = (JSON.parse(first.store.get(NOTICED)!) as { items: { id: string }[] }).items;
+      const values = new Map([[STATE, JSON.stringify(state)], [NOTICED, JSON.stringify({ version: 1, items })], [HELD, JSON.stringify(items.map(i => ({ item: i.id })))]]);
+      const store: Store = { get: k => values.get(k) ?? null, set: (k, v) => { values.set(k, v); }, ...over };
+      const runner = createRunner({ native: first.fake.native, store, now: first.now, notify: first.notify, nextDue: first.nextDue, log: () => {} });
+      return { r, values, runner, state: () => (JSON.parse(values.get(STATE)!) as Kept)[r.id]!, items: () => (JSON.parse(values.get(NOTICED)!) as { items: unknown[] }).items };
+    };
+
+    it("the marks of its plans go; every other service's, and the first one's memory and notices, stay", async () => {
+      const h = await ran();
+      expect(h.runner.forgetPlans?.(["94"])).toBe(true);
+      expect(h.state().reported).toEqual(['["seen","95"]', '["service","95","7:x"]', "first-key"]);
+      expect(h.state().memory).not.toBeNull();
+      expect(h.items().length).toBeGreaterThan(0);
+    });
+
+    it("a service that was once the first one: the job's memory of its plan and what its checks found go too", async () => {
+      const h = await ran();
+      expect(h.runner.forgetPlans?.([plan])).toBe(true);
+      expect(h.state()).toMatchObject({ memory: null, reported: ['["seen","94"]', '["seen","95"]', '["service","94","7:x"]', '["service","95","7:x"]', "first-key"] });
+      expect(h.items()).toEqual([]);
+      expect(JSON.parse(h.values.get(HELD)!)).toEqual([]);
+    });
+
+    it("a notice held for quiet hours stands only for the services that stay, and one whose item went before goes (review round 62)", async () => {
+      const h = await ran();
+      const item = (h.items()[0] as { id: string }).id;
+      const theirs = { key: '["service","94","7:x"]', kind: "group-meeting", tone: "look" }, first = { key: "first-key", kind: "needs-people", tone: "decision" };
+      const held = [{ kind: "needs-decision", at: FRI, item, found: [theirs, first] }, { kind: "needs-decision", at: FRI, item: "an-item-gone-already", found: [first] }];
+      h.values.set(HELD, JSON.stringify(held));
+      const store: Store = { get: k => h.values.get(k) ?? null, set: (k, v) => { h.values.set(k, v); } };
+      const first2 = setup();
+      const again = (over: Partial<Store> = {}) => createRunner({ native: first2.fake.native, store: { ...store, ...over }, now: first2.now, notify: first2.notify, nextDue: first2.nextDue, log: () => {} });
+      expect(again({ set: (k, v) => { if (k !== HELD) h.values.set(k, v); } }).forgetPlans?.(["94"])).toBe(false);
+      expect(again().forgetPlans?.(["94"])).toBe(true);
+      expect(JSON.parse(h.values.get(HELD)!)).toEqual([{ ...held[0], found: [first] }]);
+      // Nothing of its own went: every held notice whose item is there stays as it was.
+      expect(again().forgetPlans?.(["77"])).toBe(true);
+      expect(JSON.parse(h.values.get(HELD)!)).toEqual([{ ...held[0], found: [first] }]);
+    });
+
+    it("says so when a write of it is lost, or it can't be read back", async () => {
+      expect((await ran({ set: () => {} })).runner.forgetPlans?.(["94"])).toBe(false);
+      expect((await ran({ strictGet: () => { throw new Error("blocked"); } })).runner.forgetPlans?.(["94"])).toBe(false);
+    });
+  });
+
+  it("a write-up still being prepared, or whose run still reads, when a service it is made from is forgotten is never kept", async () => {
+    const ORG = nov22Capture().organization, FIRST = nov22Capture().service_type_id;
+    for (const [service, services, stays] of [["1700", [FIRST, "1700"], false], ["1700", undefined, false], ["1700", [FIRST], true], ["1800", [FIRST, "1700"], true]] as const) {
+      for (const when of ["reading", "preparing"] as const) {
+        const h = setup({ modelReady: true });
+        const r = await h.start(sunday());
+        h.runner.forgetAllWriteups();
+        let release: (p: Prepared) => void = () => {};
+        h.prepare.mockImplementation(() => new Promise<Prepared>(resolve => { release = resolve; }));
+        const read = heldCheck();
+        h.check.mockImplementationOnce(async () => { await read.gate; return captureAt(h.now()); });
+        h.set(at(FRI, 31));
+        const running = h.runner.runNow(r.id);
+        await vi.waitFor(() => expect(h.check).toHaveBeenCalledTimes(2));
+        if (when === "reading") h.runner.forgetService?.(ORG, service);
+        read.release();
+        await vi.waitFor(() => expect(h.prepare).toHaveBeenCalledTimes(2));
+        if (when === "preparing") h.runner.forgetService?.(ORG, service);
+        release({ ...WRITTEN, ...(services ? { services } : {}) });
+        await running;
+        expect(Object.values(h.runner.view().writeups).filter(w => w.kind === "written"), `${when} ${service} ${String(services)}`).toHaveLength(stays ? 1 : 0);
+        expect(h.store.get("ozzie.responsibilities.writeups.v1")!.includes("{{person:501}}")).toBe(stays);
+      }
+    }
+  });
+
+  it("a write-up this device didn't let go of is never counted as forgotten, and goes at the next try", async () => {
+    const ORG = nov22Capture().organization, KEY = "ozzie.responsibilities.writeups.v1";
+    const h = setup({ modelReady: true });
+    h.prepare.mockResolvedValue({ ...WRITTEN, services: ["1700"] });
+    await h.start(sunday());
+    const set = h.store.set.bind(h.store);
+    h.store.set = (key, value) => { if (key !== KEY) set(key, value); };
+    expect(h.runner.forgetService?.(ORG, "1700")).toBe(false);
+    expect(h.store.get(KEY)).toContain("{{person:501}}");
+    h.store.set = set;
+    expect(h.runner.forgetService?.(ORG, "1700")).toBe(true);
+    expect(h.store.get(KEY)).toBe(JSON.stringify({ version: 1, items: [] }));
+    // One it can't read just now may still be kept.
+    (h.store as { strictGet?: () => string | null }).strictGet = () => { throw new Error("no storage"); };
+    expect(h.runner.forgetService?.(ORG, "1700")).toBe(false);
   });
 
   it("notes the native code a job's AI step was refused with, so a spent allowance is told apart from the run's own limit (review G)", async () => {

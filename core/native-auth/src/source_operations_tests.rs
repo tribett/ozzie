@@ -1434,12 +1434,18 @@ fn labels_are_bounded_single_line_display_text() {
 }
 
 #[test]
-fn only_a_groups_membership_404_means_not_found_and_every_other_404_stays_a_failure() {
-    // Live, 2026-11-13: Groups answers 404 for a Services person with no Groups profile. That
-    // is the one collection where 404 is an answer; everywhere else it is still a failure.
+fn only_a_groups_membership_or_background_check_404_means_not_found_and_every_other_404_stays_a_failure() {
+    // Live, 2026-11-13: Groups answers 404 for a Services person with no Groups profile. Live,
+    // 2026-12-19 (test church, through Planning Center's own connector, not the app's request): the
+    // background checks of an id with no People record answered "resource not found", a person with
+    // none an empty list. Those two collections are where a 404 is an answer; everywhere else it is
+    // still a failure.
     for collection in ALL {
         let request = valid(collection);
-        let expected = if collection == Collection::GroupsPersonMemberships {
+        let expected = if matches!(
+            collection,
+            Collection::GroupsPersonMemberships | Collection::PeopleBackgroundChecks
+        ) {
             SourceError::NotFound
         } else {
             SourceError::ProviderFailure

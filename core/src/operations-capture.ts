@@ -511,6 +511,22 @@ const partsText = (parts: readonly string[]) => {
 
 /** Each evaluated check whose own day's rooms were read and checked in full (roomsReadComplete). Never part of the result. */
 const ROOMS_READ = new WeakMap<SundayOperations, true>();
+/** Each evaluated check's parts read and checked in full, whatever they found (sundayOperations `checked`). Never part of the result. */
+const PARTS_READ = new WeakMap<SundayOperations, readonly OperationsPart[]>();
+/**
+ * The parts of this check read and evaluated in full (none off, refused, partial, unreadable or unevaluated, and the check not
+ * out of date), found something or not: the only parts whose absence of findings means none (desktop Today, FLO-3488 F3).
+ */
+export const partsReadWhole = (ops: SundayOperations | null): readonly OperationsPart[] => (ops && PARTS_READ.get(ops)) ?? [];
+/** Each check's parts that were part of it (not left out, off or never requested) but not read and evaluated in full. */
+const PARTS_UNREAD = new WeakMap<SundayOperations, readonly OperationsPart[]>();
+/**
+ * The parts this check set out to read and couldn't read whole (refused, partial, unreadable, unevaluated, or the check out
+ * of date): what their lines say is unknown. A part left out of the check, turned off or never requested says nothing
+ * either way and is not named (desktop Today, FLO-3488 F3 and F19).
+ */
+export const partsUnread = (ops: SundayOperations | null): readonly OperationsPart[] => (ops && PARTS_UNREAD.get(ops)) ?? [];
+const unreadOf = (out: SundayOperations, parts: readonly OperationsPart[]) => { PARTS_UNREAD.set(out, parts); return out; };
 /**
  * Whether this check read its plan's church-local day of room bookings in full and checked them (no part off, refused,
  * partial, unreadable or unevaluated), judged as of the check itself.
@@ -537,7 +553,8 @@ export function sundayOperations(capture: SundayCapture, rules: SundayRules, opt
   const held = partsText([...(withRooms ? ["rooms"] : []), ...(withFollowUps ? ["follow-ups"] : []), "group meetings"]);
   const empty = { result: null, labels: {}, group_meetings: [], stale: false, clear: [], checked_at: null };
   const evaluated_at = capture.kind === "recording" ? capture.completed_at : options.now ?? capture.completed_at;
-  if (!instant(evaluated_at)) return { ...empty, not_checked: [`${held} couldn't be checked, so nothing about them is shown.`] };
+  if (!instant(evaluated_at)) return unreadOf({ ...empty, not_checked: [`${held} couldn't be checked, so nothing about them is shown.`] },
+    [...(withRooms ? ["rooms" as const] : []), ...(withFollowUps ? ["follow-ups" as const] : [])]);
   // The church's own zone decides its local Sunday: Services' plan sort_date is local wall-clock time, so its date is that Sunday.
   const church = churchZone(capture);
   const zone = church.zone;
@@ -560,6 +577,7 @@ export function sundayOperations(capture: SundayCapture, rules: SundayRules, opt
   const opsTimes = capture.reads.filter(r => isOperationsRead(r) && r.outcome !== "not-requested");
   const first = earliest(opsTimes);
   const stale = capture.kind === "live" && !!first && ms(evaluated_at) >= ms(first) + LIVE_CHECK_VALID_MS;
+  const attempted = ([["rooms", rooms], ["follow-ups", followUps]] as const).filter(([, p]) => !p.off && !p.absent).map(([k]) => k);
 
   const lines: string[] = [];
   if (rooms.off && followUps.off) lines.push("Rooms and follow-ups weren't checked. Turn this on in Settings.");
@@ -571,8 +589,8 @@ export function sundayOperations(capture: SundayCapture, rules: SundayRules, opt
   // An out-of-date check shows its out-of-date state only: no results, no meetings, nothing clear.
   // Another service's part says it without "check … out of date", which only the first service's own whole sentence may
   // carry past the background-check wording guard (fixed/background-wording.json ozzies_own).
-  if (stale) return { ...empty, stale, not_checked: unique([...lines, withRooms && withFollowUps
-    ? "Rooms, follow-ups and group meetings: this check is out of date, so they aren't shown." : `${held} aren't shown: they were read more than 30 minutes ago.`]) };
+  if (stale) return unreadOf({ ...empty, stale, not_checked: unique([...lines, withRooms && withFollowUps
+    ? "Rooms, follow-ups and group meetings: this check is out of date, so they aren't shown." : `${held} aren't shown: they were read more than 30 minutes ago.`]) }, attempted);
   const needZone = [...(!rooms.off && !rooms.absent ? ["room bookings"] : []), ...(!groups.off && !groups.absent ? ["group meetings"] : [])];
   if (church.problem && needZone.length) lines.push(`${ZONE[church.problem]}, so ${needZone.join(" and ")} weren't checked.`);
 
@@ -614,6 +632,8 @@ export function sundayOperations(capture: SundayCapture, rules: SundayRules, opt
     ...(hidden.length ? { hidden } : {}),
   };
   if (withRooms && checked.includes("rooms")) ROOMS_READ.set(out, true);
+  PARTS_READ.set(out, checked);
+  PARTS_UNREAD.set(out, attempted.filter(k => !checked.includes(k)));
   return out;
 }
 

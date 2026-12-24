@@ -32,7 +32,11 @@ export const WAITING_KEY = "ozzie.proactive.waiting.v1";
 /** At most this many waiting hand-offs are kept (newest first); a phone that isn't opened for days drops the oldest. */
 const WAITING_KEPT = 20;
 
-export interface KeyValueStore { get(key: string): string | null; set(key: string, value: string): void }
+export interface KeyValueStore {
+  get(key: string): string | null; set(key: string, value: string): void;
+  /** A read that throws when the store can't be read just now (get answers null then); none: always readable. */
+  strictGet?(key: string): string | null;
+}
 
 /** Per-person preferences on this device. The urgency window is a Church rule. */
 export interface ProactivePrefs {

@@ -1,6 +1,6 @@
 [package]
 name = "ozzie-desktop"
-version = "0.18.0"
+version = "0.18.1"
 edition = "2024"
 publish = false
 license = "Apache-2.0"
@@ -102,3 +102,9 @@ custom-protocol = ["tauri/custom-protocol"]
 # Planning Center sign-in, updater, phone notice or login item. Never on by default and never in a release
 # (tools/release-mac.sh passes no features).
 test-copy = ["ozzie-native-auth/test-copy", "ozzie-church-systems/test-copy"]
+
+# Issue 188: tao 0.37.2 with three small iPhone changes (vendor/tao/OZZIE-PATCHES.md): start at launch on the scene
+# lifecycle, announce a first scene that has no window yet, and take a link that launches Ozzie from the scene's
+# connection options (from tao 0.38.0). Remove once a stable Tauri uses a tao with these.
+[patch.crates-io]
+tao = { path = "vendor/tao" }

@@ -24,7 +24,7 @@ import { askForOperations, judgedStatus, ofSignIn, useOperationsReads } from "./
 import { CARD_NAMES_READ, PEOPLE_CHECKING, PEOPLE_ENDS, PEOPLE_TO_READ, peopleOutcome, peopleWaiting } from "./people-question.js";
 import { finishMemory, type FinishStore, type KeyValue } from "./moments.js";
 import { onPhone } from "./phone.js";
-import { onDevice } from "./phone-words.js";
+import { myDevice, onDevice } from "./phone-words.js";
 import type { Settings } from "./sunday-source.js";
 import type { SundayRead } from "../../../core/src/sunday-capture.js";
 import "./finish.css";
@@ -133,7 +133,7 @@ export const moreRefused = (products: readonly Product[]) => `Planning Center di
  * Ozzie is, what it may change (promises.ts `request`), and what the account can't see. No name, church, service or number; no permission path
  * Ozzie hasn't read in Planning Center's own help (Services' is in sunday-source.ts `adminMessage`).
  */
-export const productsAdminMessage = (products: readonly Product[]) => "Hi! I'd like to use Ozzie, an app on my Mac that reads our church's Planning Center "
+export const productsAdminMessage = (products: readonly Product[]) => `Hi! I'd like to use Ozzie, an app on my ${myDevice()} that reads our church's Planning Center `
   + `to show me who's scheduled and what still needs people. ${promise("request")} Planning Center doesn't let my account see ${and(products)} yet. `
   + `Could you give my account access to ${products.length === 1 ? "it" : "them"} in Planning Center? Thank you!`;
 const ALL: readonly Product[] = ["Calendar", "People", "Groups"];

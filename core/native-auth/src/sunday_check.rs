@@ -58,6 +58,9 @@ const NOT_IN_GROUPS: &[u8] = br#"{"data":[],"meta":{"count":0,"total_count":0}}"
 /// A Calendar, People or Groups read the saved connection never consented to (it was signed in
 /// with Services only). Never attempted; it means "not checked", never "clear".
 pub const NOT_REQUESTED: &str = "not-requested";
+/// A person's background checks People answered 404 for (no People record): recorded for
+/// `people_background_checks` only (issue 98).
+const NOT_FOUND: &str = "not-found";
 /// Every outcome a read can carry: `ok`, `truncated`, `not-requested`, or a source error reason.
 const OUTCOMES: &[&str] = &[
     OK,
@@ -444,6 +447,11 @@ impl Check<'_> {
             Err(SourceError::NotFound) if collection == Collection::GroupsPersonMemberships => {
                 crate::source::project_page(&request, NOT_IN_GROUPS, &BTreeMap::new())
             }
+            // People has no record for this person: recorded as `not-found`, a fact about that one
+            // person that stands from check to check (core/src/kids-rules.ts, issue 98).
+            Err(SourceError::NotFound) if collection == Collection::PeopleBackgroundChecks => {
+                Err(SourceError::NotFound)
+            }
             // Anywhere else a 404 is the provider failure it always was.
             Err(SourceError::NotFound) => Err(SourceError::ProviderFailure),
             result => result,
@@ -504,8 +512,14 @@ impl Check<'_> {
                 Err(error) => {
                     record.outcome = error.reason().into();
                     refused = error == SourceError::Rejected;
-                    // Malformed pages are content facts, not a failing provider.
-                    if !matches!(error, SourceError::InvalidResponse | SourceError::Oversized) {
+                    // Malformed pages are content facts, not a failing provider; so is one person
+                    // with no People record (a background check's 404), which strikes no breaker.
+                    if !matches!(
+                        error,
+                        SourceError::InvalidResponse
+                            | SourceError::Oversized
+                            | SourceError::NotFound
+                    ) {
                         let breaker =
                             if matches!(error, SourceError::Denied | SourceError::Rejected) {
                                 endpoint
@@ -1216,8 +1230,6 @@ pub(crate) fn run_with_church(
 pub const MAX_RECORDING_BYTES: u64 = 64 * 1024 * 1024;
 /// Newest recordings kept per organization and plan.
 pub const KEEP_RECORDINGS: usize = 5;
-#[cfg(target_os = "macos")]
-const O_NOFOLLOW: i32 = 0x0100;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -1489,8 +1501,12 @@ fn valid_read(capture: &SundayCapture, binding: &Binding, read: &SundayRead) -> 
         return false;
     };
     let answered = read.outcome == OK || read.outcome == TRUNCATED;
+    // `not-found` is only ever a person's background checks (issue 98); a memberships 404 is an
+    // empty page, never recorded as such.
+    let known = OUTCOMES.contains(&read.outcome.as_str())
+        || (read.outcome == NOT_FOUND && collection == Collection::PeopleBackgroundChecks);
     if parse_rfc3339(&read.checked_at).is_none()
-        || !OUTCOMES.contains(&read.outcome.as_str())
+        || !known
         || answered != read.body.is_some()
     {
         return false;
@@ -1590,6 +1606,44 @@ pub fn save_recording(dir: &Path, capture: &SundayCapture) -> io::Result<String>
     }
     Ok(name)
 }
+/// A saved file opened for reading only if it is a plain file: never through a link (`O_NOFOLLOW` on every Unix, the
+/// phones too), never a pipe or device whose open could wait (it is looked at first and opened without waiting), and
+/// looked at again once open.
+fn open_recording_file(path: &Path) -> Result<std::fs::File, RecordingError> {
+    if !std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_file()) {
+        return Err(RecordingError::Unavailable);
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(
+        &mut options,
+        libc::O_NOFOLLOW | libc::O_NONBLOCK,
+    );
+    let file = options
+        .open(path)
+        .map_err(|_| RecordingError::Unavailable)?;
+    if !file.metadata().is_ok_and(|meta| meta.is_file()) {
+        return Err(RecordingError::Unavailable);
+    }
+    Ok(file)
+}
+/// A saved file's bytes, opened as `open_recording_file` opens one, never past MAX_RECORDING_BYTES.
+fn read_recording_file(path: &Path) -> Result<Vec<u8>, RecordingError> {
+    let file = open_recording_file(path)?;
+    let meta = file.metadata().map_err(|_| RecordingError::Unavailable)?;
+    if meta.len() > MAX_RECORDING_BYTES {
+        return Err(RecordingError::Unavailable);
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_RECORDING_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| RecordingError::Unavailable)?;
+    if bytes.len() as u64 > MAX_RECORDING_BYTES {
+        return Err(RecordingError::Unavailable);
+    }
+    Ok(bytes)
+}
 /// One organization's saved capture, always labeled `recording` so it is never shown as a
 /// current check. Usable without a live session: it is the offline fallback.
 pub fn load_recording(
@@ -1600,29 +1654,7 @@ pub fn load_recording(
     let name = recording_name(path_id)
         .filter(|name| numeric_id(organization) && name.organization == organization)
         .ok_or(RecordingError::InvalidName)?;
-    let path = dir.join(path_id);
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(target_os = "macos")]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, O_NOFOLLOW);
-    #[cfg(not(target_os = "macos"))]
-    if !std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_file()) {
-        return Err(RecordingError::Unavailable);
-    }
-    let file = options
-        .open(&path)
-        .map_err(|_| RecordingError::Unavailable)?;
-    let meta = file.metadata().map_err(|_| RecordingError::Unavailable)?;
-    if !meta.is_file() || meta.len() > MAX_RECORDING_BYTES {
-        return Err(RecordingError::Unavailable);
-    }
-    let mut bytes = Vec::new();
-    file.take(MAX_RECORDING_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| RecordingError::Unavailable)?;
-    if bytes.len() as u64 > MAX_RECORDING_BYTES {
-        return Err(RecordingError::Unavailable);
-    }
+    let bytes = read_recording_file(&dir.join(path_id))?;
     let mut capture: SundayCapture =
         serde_json::from_slice(&bytes).map_err(|_| RecordingError::Unavailable)?;
     if capture.organization != organization
@@ -1689,7 +1721,10 @@ pub fn delete_recordings(dir: &Path, organization: &str) -> io::Result<usize> {
             .strip_prefix('.')
             .and_then(|f| f.strip_suffix(".partial"))
             .unwrap_or(&file);
-        if recording_name(bare).is_some_and(|n| n.organization == organization) {
+        // A folder named like one is no saved check (and can't be removed as one).
+        if recording_name(bare).is_some_and(|n| n.organization == organization)
+            && !not_a_file(&entry)?
+        {
             std::fs::remove_file(entry.path())?;
             removed += 1;
         }
@@ -1697,9 +1732,10 @@ pub fn delete_recordings(dir: &Path, organization: &str) -> io::Result<usize> {
     Ok(removed)
 }
 
-/// Deletes one organization's recordings of the given plans only (a service no longer watched, with
-/// the plans Ozzie watched of it), and their unfinished `.partial` files; the organization's other
-/// plans keep theirs. Every plan must be a numeric id: anything else deletes nothing.
+/// Deletes one organization's recordings of the given plans only, and their unfinished `.partial`
+/// files; the organization's other plans keep theirs. Every plan must be a numeric id: anything else
+/// deletes nothing. (No app command uses it: Stop watching goes by service, with
+/// `service_recordings`, which never takes another service's saved check.)
 pub fn delete_plan_recordings(
     dir: &Path,
     organization: &str,
@@ -1723,12 +1759,301 @@ pub fn delete_plan_recordings(
             .unwrap_or(&file);
         if recording_name(bare)
             .is_some_and(|n| n.organization == organization && plans.iter().any(|p| p == n.plan))
+            && !not_a_file(&entry)?
+            && removed_now(&entry.path())?
         {
-            std::fs::remove_file(entry.path())?;
             removed += 1;
         }
     }
     Ok(removed)
+}
+
+/// How much of a saved file's start `recording_owner` reads.
+const OWNER_HEAD: u64 = 512;
+/// The organization and service type a saved check says it was taken for, from the start of its file alone. A
+/// `SundayCapture` is written by serde in its fields' order, so every saved check (and an unfinished save) begins
+/// `{"version":N,"kind":"…","organization":"…","service_type_id":"…",`: read this way, one cut short or past
+/// MAX_RECORDING_BYTES is still known, and finding one service's saved checks reads OWNER_HEAD bytes of each file, not
+/// all of it. None when the start isn't that, with two numeric ids.
+fn recording_owner(path: &Path) -> io::Result<Option<(String, String)>> {
+    // Gone meanwhile, or not a file of its own (a link, a pipe): nothing it can be said to own. Anything else that stops
+    // it being read is a failure, so no saved check is passed over because of a passing error.
+    let gone = |error: &io::Error| {
+        error.kind() == io::ErrorKind::NotFound || {
+            #[cfg(unix)]
+            {
+                error.raw_os_error() == Some(libc::ELOOP)
+            }
+            #[cfg(not(unix))]
+            {
+                false
+            }
+        }
+    };
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_file() => {}
+        Ok(_) => return Ok(None),
+        Err(error) if gone(&error) => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(
+        &mut options,
+        libc::O_NOFOLLOW | libc::O_NONBLOCK,
+    );
+    let file = match options.open(path) {
+        Ok(file) => file,
+        Err(error) if gone(&error) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if !file.metadata()?.is_file() {
+        return Ok(None);
+    }
+    let mut head = Vec::new();
+    file.take(OWNER_HEAD).read_to_end(&mut head)?;
+    Ok(owner_of_head(&String::from_utf8_lossy(&head)))
+}
+/// The organization and service type a saved check's first bytes name (`recording_owner`).
+fn owner_of_head(head: &str) -> Option<(String, String)> {
+    let rest = head.strip_prefix("{\"version\":")?;
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let rest = rest[digits..]
+        .strip_prefix(",\"kind\":\"")
+        .filter(|_| digits > 0)?;
+    let (kind, rest) = rest.split_once('"')?;
+    let rest = rest
+        .strip_prefix(",\"organization\":\"")
+        .filter(|_| !kind.contains('\\'))?;
+    let (organization, rest) = rest.split_once('"')?;
+    let rest = rest.strip_prefix(",\"service_type_id\":\"")?;
+    let (service_type_id, _) = rest.split_once('"')?;
+    (numeric_id(organization) && numeric_id(service_type_id))
+        .then(|| (organization.to_owned(), service_type_id.to_owned()))
+}
+
+/// Deletes all of one service's saved checks for one organization (a service no longer watched):
+/// every one whose capture says it was of that service type, and of the given plans only a file
+/// that isn't a saved check (an unfinished save, one past the size cap) — a saved check of another
+/// service is never taken — however long ago its plan was, so Stop watching forgets
+/// them all and not only the plans Ozzie still remembers watching. Unfinished `.partial` saves go
+/// by the same rules (one cut short is still known by its start: `recording_owner`). The
+/// organization's other services keep theirs, and so does a file of another plan whose start isn't
+/// a saved check's, which no service can be said to own (Delete saved checks removes it). One that
+/// can't be opened or read (not gone, not a link) fails the whole call: the service stays watched.
+/// Every id must be numeric: anything else deletes nothing.
+pub fn delete_service_recordings(
+    dir: &Path,
+    organization: &str,
+    service_type_id: &str,
+    plans: &[String],
+) -> io::Result<usize> {
+    delete_service_recordings_of(dir, organization, service_type_id, plans).map(|r| r.files)
+}
+/// What `delete_service_recordings_of` removed: how many files, and the plans they were of (each once, in order), so
+/// the page also forgets the decisions of plans it no longer remembered.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Removed {
+    pub files: usize,
+    pub plans: Vec<String>,
+}
+/// `delete_service_recordings`, saying which plans' files went.
+pub fn delete_service_recordings_of(
+    dir: &Path,
+    organization: &str,
+    service_type_id: &str,
+    plans: &[String],
+) -> io::Result<Removed> {
+    delete_service_recordings_with(dir, organization, service_type_id, plans, &remove_saved)
+}
+/// As `delete_service_recordings_of`, each file going by `remove` (`remove_saved`, or native's: asked under the watched
+/// list's lock, failing `still_watched_error` once the service is watched again, so nothing more goes; what went
+/// before stays gone).
+pub fn delete_service_recordings_with(
+    dir: &Path,
+    organization: &str,
+    service_type_id: &str,
+    plans: &[String],
+    remove: RemoveFile<'_>,
+) -> io::Result<Removed> {
+    service_recordings(dir, organization, service_type_id, plans, Some(remove))
+}
+/// How a delete removes each file it takes (`remove_saved`, or native's own around it).
+pub type RemoveFile<'a> = &'a dyn Fn(&Path) -> io::Result<bool>;
+/// Removes one saved check's file; one already gone (renamed or trimmed by a save meanwhile) is no failure: false.
+pub fn remove_saved(path: &Path) -> io::Result<bool> {
+    removed_now(path)
+}
+const STILL_WATCHED: &str = "watched again while its saved checks went";
+/// The failure a delete ends with once its service is watched again (`still_watched` knows it).
+pub fn still_watched_error() -> io::Error {
+    io::Error::new(io::ErrorKind::Interrupted, STILL_WATCHED)
+}
+/// Whether a delete stopped because the service was watched again.
+pub fn still_watched(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::Interrupted
+        && error
+            .get_ref()
+            .is_some_and(|e| e.to_string() == STILL_WATCHED)
+}
+/// Whether a folder entry is passed over as no saved check: a folder, or one that went meanwhile.
+fn not_a_file(entry: &std::fs::DirEntry) -> io::Result<bool> {
+    match entry.file_type() {
+        Ok(kind) => Ok(kind.is_dir()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(error),
+    }
+}
+/// The plans one service's saved checks are of, as `delete_service_recordings_of` would find them, deleting nothing:
+/// noted before the delete, so a delete cut short (Ozzie quit, a file it couldn't remove) still knows them all after.
+pub fn service_recording_plans(
+    dir: &Path,
+    organization: &str,
+    service_type_id: &str,
+    plans: &[String],
+) -> io::Result<Vec<String>> {
+    service_recordings(dir, organization, service_type_id, plans, None).map(|r| r.plans)
+}
+fn service_recordings(
+    dir: &Path,
+    organization: &str,
+    service_type_id: &str,
+    plans: &[String],
+    delete: Option<RemoveFile<'_>>,
+) -> io::Result<Removed> {
+    if !numeric_id(organization)
+        || !numeric_id(service_type_id)
+        || plans.iter().any(|p| !numeric_id(p))
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let entries = match std::fs::read_dir(dir) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Removed::default()),
+        result => result?,
+    };
+    let mut removed = Removed::default();
+    // A folder that can't be read through to its end is a failure: none of its files is passed over unseen.
+    for entry in entries {
+        let entry = entry?;
+        let Ok(file) = entry.file_name().into_string() else {
+            continue;
+        };
+        let bare = file
+            .strip_prefix('.')
+            .and_then(|f| f.strip_suffix(".partial"))
+            .unwrap_or(&file);
+        let Some(name) = recording_name(bare).filter(|n| n.organization == organization) else {
+            continue;
+        };
+        // A folder named like one is no saved check, and is never taken (nor stops a delete: it can't be removed as one).
+        if not_a_file(&entry)? {
+            continue;
+        }
+        // Its start says whose it is: this service's, or never (another service's, even of a plan named: a saved check
+        // whose ids were typed to disagree is never taken from the service it says it is of). A start that isn't a
+        // saved check's: by the plans named.
+        let theirs = match recording_owner(&entry.path())? {
+            Some((org, service)) => org == organization && service == service_type_id,
+            None => plans.iter().any(|p| p == name.plan),
+        };
+        if !theirs {
+            continue;
+        }
+        // Each file goes by `remove` (native's asks first whether the service is watched again, and fails then).
+        if let Some(remove) = delete
+            && !remove(&entry.path())?
+        {
+            continue;
+        }
+        removed.files += 1;
+        if !removed.plans.iter().any(|p| p == name.plan) {
+            removed.plans.push(name.plan.to_owned());
+        }
+    }
+    removed.plans.sort();
+    Ok(removed)
+}
+
+/// When each service was last stopped (Stop watching) in this process, by organization and service type. A check of
+/// that service asked for before then, that got its turn only after the delete, keeps nothing (`stopped_since`): its
+/// copy would be the stopped service's, saved after its saved checks went.
+#[derive(Debug, Default)]
+pub struct Stops(std::sync::Mutex<std::collections::HashMap<(String, String), Instant>>);
+impl Stops {
+    /// Notes that `service_type_id` was stopped for `organization` now.
+    pub fn stopped(&self, organization: &str, service_type_id: &str) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(
+            (organization.to_owned(), service_type_id.to_owned()),
+            Instant::now(),
+        );
+    }
+    /// Whether it was stopped at or after `asked` (a check asked for then mustn't keep its copy).
+    pub fn stopped_since(&self, organization: &str, service_type_id: &str, asked: Instant) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&(organization.to_owned(), service_type_id.to_owned()))
+            .is_some_and(|at| *at >= asked)
+    }
+}
+/// The services the page watches now, by organization, as it last said (`seq` rising: an older word that arrives late is
+/// ignored). A Stop watching's delete, once it holds the turn, deletes nothing of a service listed here: on the Mac this
+/// is the one place a change of the services watched made while the delete waited for a check (Settings, setup, a pick
+/// Ozzie makes itself) is seen, as watch.json is on a phone.
+#[derive(Debug, Default)]
+pub struct Watching(std::sync::Mutex<std::collections::HashMap<String, (u64, Vec<String>)>>);
+impl Watching {
+    /// The page's list for `organization` as of `seq`, kept unless a newer word is already held. Answers the `seq`
+    /// held now: `seq` itself once taken, a later one when not (the page then sends again past it).
+    pub fn set(&self, organization: &str, seq: u64, service_type_ids: Vec<String>) -> u64 {
+        let mut all = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((held, _)) = all.get(organization).filter(|(held, _)| *held > seq) {
+            return *held;
+        }
+        all.insert(organization.to_owned(), (seq, service_type_ids));
+        seq
+    }
+    /// `remove` while the page's latest list for `organization` doesn't name `service_type_id`, holding that list the
+    /// whole time (a newer word waits for it, so once native has answered a word, no file goes against it); None,
+    /// without calling it, when it names it.
+    pub fn unless_listed<R>(
+        &self,
+        organization: &str,
+        service_type_id: &str,
+        remove: impl FnOnce() -> R,
+    ) -> Option<R> {
+        let all = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let listed = all
+            .get(organization)
+            .is_some_and(|(_, ids)| ids.iter().any(|id| id == service_type_id));
+        (!listed).then(remove)
+    }
+    /// Whether the page has said what it watches for `organization` and that doesn't name `service_type_id` (a check
+    /// of it keeps no copy then: one no longer watched, its stop perhaps done already). False before any word.
+    pub fn leaves_out(&self, organization: &str, service_type_id: &str) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(organization)
+            .is_some_and(|(_, ids)| !ids.iter().any(|id| id == service_type_id))
+    }
+    /// Whether the page's latest list for `organization` names `service_type_id`.
+    pub fn lists(&self, organization: &str, service_type_id: &str) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(organization)
+            .is_some_and(|(_, ids)| ids.iter().any(|id| id == service_type_id))
+    }
+}
+/// Removes one file; one already gone (renamed or trimmed by a save meanwhile) is no failure.
+fn removed_now(path: &Path) -> io::Result<bool> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 /// The Sunday check, setup's picker, filling in To on a note (contact.rs) and a change a person
@@ -1745,7 +2070,10 @@ pub struct Turns(std::sync::Arc<(std::sync::Mutex<Option<Reader>>, std::sync::Co
 pub enum Reader {
     Check,
     /// Setup's picker; also a visitor card's name looked up in People (card_lookup.rs), the same kind of brief, bounded
-    /// read that a check waits for and a note or a change hears as Ozzie reading Planning Center.
+    /// read that a check waits for and a note or a change hears as Ozzie reading Planning Center. Stop watching's delete
+    /// of a service's saved checks takes it this way too (the desktop app's delete_sunday_service_recordings): it reads
+    /// nothing from Planning Center, waits for whoever holds the turn so a check of that service saves first, and holds
+    /// it only for one scan of the folder.
     Picker,
     /// Filling in To on a note: one person's email address or mobile number (contact.rs).
     Note,

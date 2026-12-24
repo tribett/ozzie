@@ -102,7 +102,12 @@ describe("Settings' Planning Center", () => {
     as(PIXEL);
     expect(page(null)).toContain(SIGN_IN_FIND_PHONE);
     expect(page(waiting)).toContain(WAITING_PHONE);
-    expect(page(waiting)).not.toMatch(IN_THE_BROWSER);
+    // The sign-in never says the browser on a phone; the privacy policy row does, since that page opens in the phone's
+    // browser (public release, owner decision 2026-12-19), so it is left out here.
+    const signIn = page(waiting).replace(/<section class="settings-sec" aria-labelledby="privacy-title">.*?<\/section>/su, "");
+    expect(signIn).not.toContain("Read the privacy policy");
+    expect(signIn).not.toMatch(IN_THE_BROWSER);
+    expect(page(waiting)).toContain("It opens in your browser.");
   });
 
   it("a sign-in that couldn't open, a saved one gone, and a switch of church: said on a phone without the browser", () => {

@@ -12,7 +12,7 @@ import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { evaluateAttentionImport, type AttentionReport } from "../../../core/src/attention-import/index.js";
 import { exampleAttention } from "../../../core/src/example.js";
 import type { ExampleShift } from "../../../core/src/example-dates.js";
-import { exampleNow } from "./example-now.js";
+import { exampleMoment, exampleNow } from "./example-now.js";
 import { bundledSkills } from "../../../core/src/harness/bundled-skills.js";
 import type { AgentRuntime, AgentStepReply, FailureCode, ModelStep, Skill, TaskEvent, TaskOutcome, ToolEnvelope } from "../../../core/src/harness/contract.js";
 import { REFUSALS } from "../../../core/src/ask.js";
@@ -175,11 +175,14 @@ export const sundayBrief = (capture: SundayCapture, rules: SundayRules, now: str
 export const sundayOps = (capture: SundayCapture, rules: SundayRules, now: string, fictional: boolean): SundayOperations | null =>
   sundayOperations(capture, rules, fictional ? {} : { now });
 
-let fictionalImport: { shift: ExampleShift; report: AttentionReport | null } | undefined;
-const attentionImport = () => {
-  // The example's import as it is shown now (example-now.ts): read again when the example moves to another week.
-  const shift = exampleNow();
-  if (fictionalImport?.shift !== shift) { const r = evaluateAttentionImport(exampleAttention(shift)); fictionalImport = { shift, report: r.ok ? r : null }; }
+let fictionalImport: { shift: ExampleShift; at: string; report: AttentionReport | null } | undefined;
+const attentionImport = (now?: string) => {
+  // The example's import as it is shown now (example-now.ts): read again when the example moves to another week, or is
+  // read at another moment (FLO-3488 F1: it is on the day it is looked at).
+  const shift = exampleNow(), at = exampleMoment(now);
+  if (fictionalImport?.shift !== shift || fictionalImport.at !== at) {
+    const r = evaluateAttentionImport(exampleAttention(shift, at)); fictionalImport = { shift, at, report: r.ok ? r : null };
+  }
   return fictionalImport.report;
 };
 const OPERATIONS_READ = /^(?:calendar|people|groups)_/u;
@@ -235,7 +238,7 @@ export function buildHarnessData(s: AppSnapshot, refresh?: HarnessData["refresh"
     brief: s.brief !== undefined ? s.brief : capture ? sundayBrief(capture, rules, now, fictional) : null,
     operations: s.operations !== undefined ? s.operations : capture ? sundayOps(capture, rules, now, fictional) : null,
     decisions: s.decisions, rules,
-    attention: fictional && capture && s.fictionalImport !== false ? attentionImport() : null,
+    attention: fictional && capture && s.fictionalImport !== false ? attentionImport(now) : null,
     granted: grantedFor(capture, fictional, s.status),
     mode: modeOf(capture, fictional),
     connected,

@@ -1599,10 +1599,11 @@ describe("Review round 1 fixes", () => {
 
     const pane = descendants(el as unknown as El).find(n => tagOf(n) === "main" && classesOf(n).has("main"))! as unknown as HTMLElement;
     const settingsCol = descendants(el as unknown as El).find(n => classesOf(n).has("settings"))! as unknown as HTMLElement;
-    const target = descendants(el as unknown as El).find(n => attr(n, "id") === "check-setup")! as unknown as HTMLElement;
+    // The last section on a phone is the privacy policy row (public release, owner decision 2026-12-19).
+    const target = descendants(el as unknown as El).find(n => attr(n, "id") === "privacy-title")! as unknown as HTMLElement;
     const links = descendants(el as unknown as El).filter(n => tagOf(n) === "a");
     const lastLink = links[links.length - 1]!;
-    expect(attr(lastLink as El, "href")).toBe("#check-setup");
+    expect(attr(lastLink as El, "href")).toBe("#privacy-title");
     expect(target).toBeTruthy();
 
     // Simulate a scroll pane with maxScrollTop = 850 where single-step scrollTop = 822 clears the 56px bar + 16px margin,

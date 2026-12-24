@@ -83,9 +83,11 @@ pub enum SourceError {
     RateLimited(Option<u16>),
     /// HTTP 400/422: the provider refused this exact query. Capture reads only.
     Rejected,
-    /// HTTP 404 from `groups_person_memberships` only: Groups has no profile for this Services
-    /// person, so they are in no group. Internal: the check reads it as an empty page and it
-    /// is never a recorded outcome. Every other 404 stays `ProviderFailure`.
+    /// HTTP 404 from `groups_person_memberships` or `people_background_checks` only. Memberships:
+    /// Groups has no profile for this Services person, so they are in no group; the check reads it
+    /// as an empty page and never records it. Background checks: People has no record for this
+    /// person, a fact about that one person, recorded as `not-found` (issue 98). Every other 404
+    /// stays `ProviderFailure`.
     NotFound,
 }
 impl SourceError {
@@ -2398,7 +2400,8 @@ pub(crate) fn retry_after_seconds(value: &str) -> Option<u16> {
 }
 /// Closed status vocabulary. The stdin protocol keeps its original denied/provider-failure
 /// pair, so its envelope never changes; only in-process capture reads see 429 and 400/422,
-/// and only `groups_person_memberships` (capture-only) sees 404 as `NotFound`.
+/// and only `groups_person_memberships` and `people_background_checks` (capture-only) see 404
+/// as `NotFound`.
 pub(crate) fn status_error(
     request: &SourceRequest,
     status: u16,
@@ -2413,7 +2416,15 @@ pub(crate) fn status_error(
         )),
         400 | 422 if capture => Some(SourceError::Rejected),
         // Live, 2026-11-13: Groups answers 404 for a Services person with no Groups profile.
-        404 if capture && request.collection == Collection::GroupsPersonMemberships => {
+        // Live, 2026-12-19 (test church, through Planning Center's own connector, not the app's request
+        // with its filter): the background checks of an id with no People record answered "resource not
+        // found"; a person with no check, an empty list (issue 98).
+        404 if capture
+            && matches!(
+                request.collection,
+                Collection::GroupsPersonMemberships | Collection::PeopleBackgroundChecks
+            ) =>
+        {
             Some(SourceError::NotFound)
         }
         _ => Some(SourceError::ProviderFailure),

@@ -302,7 +302,7 @@ describe("On your calendar, on Today", () => {
   it("calls out two things at the same time first, as facts with their calendars and check times", () => {
     const html = group();
     const words = text(html);
-    expect(words).toContain("On your calendar 6 events");
+    expect(words).toContain("On your calendar , 6 events");
     expect(words).toContain("Needs a decision");
     expect(words).toContain("Two things at the same time");
     expect(words).toContain("“Staff meeting” (9:00 AM – 10:00 AM) and “Hospital visit” (9:30 AM – 10:30 AM) overlap from 9:30 AM to 10:00 AM.");

@@ -544,7 +544,7 @@ export function usePhoneFirstRead({ settings, onSettings, onWatching, onUndecide
     const failed = (problem: Problem) => setState(reading.by === "look" ? { at: "idle" }
       : { at: "problem", problem, during: "read", plan: reading.plan, zone: reading.zone, service: reading.service, failedAt: Date.now() });
     const source = reading.by === "person" ? undefined : "automatic";
-    // A check already under way is joined, not started again (proactive.ts `checkNow`): after "Not your church?" it can
+    // A check already under way may be joined, not started again (proactive.ts `checkNow`): after "Not your church?" it can
     // be the other church's, or another plan's. Then this plan is read again, at most twice more; after that, it says
     // Ozzie is busy, with Try again (review of bfa50888, L3).
     const ours = (c: SundayCapture) => c.plan_id === reading.plan.id && (!settingsRef.current.organization || c.organization === settingsRef.current.organization);

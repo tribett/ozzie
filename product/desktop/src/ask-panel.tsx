@@ -366,6 +366,13 @@ export function settledRoles(brief: SundayBrief, decisions: readonly SundayDecis
 /** Said beside the question box while nothing can be asked yet (Ozzie is still loading what it answers with). */
 export const ASK_UNAVAILABLE = "Ask Ozzie isn't available yet.";
 
+/** Keys that can scroll a list when something in it has the keyboard. */
+const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
+/** How soon after a wheel turn or a key the list's own scroll still counts as the person's. */
+const HAND_MS = 250;
+/** How far a finger goes before it's moving the list, not tapping (a tap wobbles a little). */
+const SWIPE_PX = 10;
+
 export function AskPanel(props: {
   open: boolean; onClose: () => void;
   /** Null until Ozzie's procedures are loaded. */
@@ -458,12 +465,53 @@ export function AskPanel(props: {
   const submitted = useRef<number | null>(null);
   // On a phone with no room to read beside its keyboard, the answer gets the keyboard's place until the box is tapped again.
   const reading = useRef(false);
+  // Where the answers were left for the card on show. An answer that comes later, to the same card, doesn't move someone
+  // who has scrolled away from there in the meantime, to earlier questions say (issue 163 item 3). The list also moves by
+  // itself (the keyboard going, a turn, a taller window), so only the list's own scroll counts, and only while a finger
+  // or the mouse holds it, or just after a wheel turn, a scrolling key, or a finger that moved and let go (a quick flick
+  // can lift before the list's first scroll).
+  const placed = useRef<{ id: number | undefined; top: number } | null>(null);
+  const byHand = useRef(false);
+  const hand = useRef({ held: 0, from: NaN, swiped: false, at: -Infinity });
+  const handNow = () => { hand.current.at = Date.now(); };
+  const handScrolled = () => { if (hand.current.held || Date.now() - hand.current.at < HAND_MS) byHand.current = true; };
+  /**
+   * A finger or the mouse holds the list until it lets go. A finger's touch ends only with touch events: a phone cancels
+   * its pointer as soon as the finger starts to scroll. The mouse ends with its pointer, or when the window is left.
+   */
+  const handHeld = (finger: EventTarget | null) => {
+    const h = hand.current, stop = new AbortController(), heard = { capture: true, signal: stop.signal };
+    h.held += 1;
+    const up = (e: Event) => {
+      if ((e as TouchEvent).touches?.length) return; // Another finger is still on the glass.
+      if (e.type === "blur" && e.target !== window) return; // Only the window itself, not the box losing focus.
+      stop.abort();
+      h.held = Math.max(0, h.held - 1);
+      if (finger && h.swiped) h.at = Date.now();
+      if (finger) h.swiped = false;
+    };
+    const ends = finger ? ["touchend", "touchcancel"] : ["pointerup", "pointercancel", "blur"];
+    for (const name of ends) {
+      window.addEventListener(name, up, heard);
+      // A touch's end goes to what was touched, even once that has left the page, where the window can't hear it.
+      finger?.addEventListener(name, up, heard);
+    }
+  };
   useEffect(() => {
     const card = cardRef.current, answers = answersRef.current, panel = panelRef.current, head = shownHead.current;
     if (!card || !answers || !panel) return;
-    if (!phone) { card.scrollIntoView?.({ block: "start" }); return; }
+    // Also lets go of any hold whose end never came (released outside the window, say), so it can't count forever.
+    const left = () => { placed.current = { id: current?.id, top: answers.scrollTop }; byHand.current = false; hand.current = { held: 0, from: NaN, swiped: false, at: -Infinity }; };
+    const was = placed.current;
+    if (byHand.current && was && was.id === current?.id && Math.abs(answers.scrollTop - was.top) > 1) {
+      left();
+      // Its answer is in: a later reopen of this card isn't a question just sent.
+      if (current?.state !== "asking" && submitted.current === current?.id) submitted.current = null;
+      return;
+    }
+    if (!phone) { card.scrollIntoView?.({ block: "start" }); left(); return; }
     // Only the answers: scrollIntoView would also move the panel under the person's finger.
-    const toTop = (el: HTMLElement) => { answers.scrollTop += el.getBoundingClientRect().top - answers.getBoundingClientRect().top - 12; };
+    const toTop = (el: HTMLElement) => { answers.scrollTop += el.getBoundingClientRect().top - answers.getBoundingClientRect().top - 12; left(); };
     toTop(reading.current && head ? head : card);
     if (!head) return;
     if (submitted.current === current?.id) {
@@ -615,7 +663,15 @@ export function AskPanel(props: {
     <div className="convo-head"><AskIcon /><div className="ask-head"><span className="ask-head-title">Ask Ozzie</span>
       <span className="ask-head-scope">Questions about {props.answerHere ? "what Genesis shares" : SERVICES}</span></div><span className="spacer" />
       <button type="button" className="ibtn" aria-label="Close Ask Ozzie" onClick={props.onClose}><Icon name="x" /></button></div>
-    <div ref={answersRef} className="ask-scroll">
+    <div ref={answersRef} className="ask-scroll" onScroll={handScrolled} onWheel={handNow}
+      onKeyDown={e => { if (SCROLL_KEYS.has(e.key)) handNow(); }}
+      onTouchStart={e => { hand.current.from = e.touches[0]?.clientY ?? NaN; handHeld(e.target); }}
+      onTouchMove={e => { if (Math.abs((e.touches[0]?.clientY ?? NaN) - hand.current.from) > SWIPE_PX) hand.current.swiped = true; }}
+      onPointerDown={e => {
+        // A mouse or pen pressed on the list itself, not on something in it, is on its scroll bar (or on its padding,
+        // which doesn't scroll). A finger is the touch above; a Control-click opens a menu, which may swallow the release.
+        if (e.pointerType !== "touch" && e.button === 0 && !e.ctrlKey && e.target === e.currentTarget) handHeld(null);
+      }}>
       {!answered && !props.notHere && notes}
       {/* No button to the page already on screen. */}
       {props.notHere && <div className="panel-info"><Icon name="info" /><p>{props.notHere}</p></div>}

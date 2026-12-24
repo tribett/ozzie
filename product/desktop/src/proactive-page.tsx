@@ -13,7 +13,7 @@ import { CopyForAdministrator } from "./planning-center-forms.js";
 import type { DayWords } from "../../../core/src/service-day.js";
 import { useSystemWords } from "./church-system.js";
 import { onAndroid, onPhone } from "./phone.js";
-import { appleDevice } from "./phone-words.js";
+import { deviceWord, onThisPhone } from "./phone-words.js";
 import { ASK_FOR_NOTICES, CLOSED_WIFI_ONLY, closedChecks, closedChecksOn, closedHowOften, closedNext, closedOff, closedRefreshOff, closedRunProblem,
   closedWaitsForWifi, noticesOff, OPEN_DATA_SETTINGS, OPEN_NOTICE_SETTINGS, OPEN_SETTINGS, readAgain, useClosedChecks } from "./closed-checks.js";
 
@@ -80,7 +80,7 @@ export function zoneLabel(zone: string): string {
 export function zoneText(churchTimeZone: string | null, mac = macZone(), source = "Planning Center"): string {
   // A phone's own (issue 76), with quiet hours to follow (notices: Android's in slice 4, an iPhone's or iPad's in slice 5);
   // an iPhone and an iPad name themselves (owner decision 2026-12-09, item 2).
-  const device = onPhone() ? appleDevice() ?? "phone" : "Mac";
+  const device = onPhone() ? deviceWord() ?? "phone" : "Mac";
   if (!churchTimeZone) return `${zoneLabel(mac)}, this ${device}'s time. The church's own time zone shows here once a check reads it from ${source}.`;
   return churchTimeZone === mac ? `${zoneLabel(churchTimeZone)}, the church's time zone in ${source}. This ${device} is on the same time.`
     : `${zoneLabel(churchTimeZone)}, the church's time zone in ${source}. Times on this page and quiet hours follow this ${device}'s clock: ${zoneLabel(mac)}.`;
@@ -107,7 +107,7 @@ const FRESH_MINUTES = LIVE_CHECK_VALID_MS / 60_000;
 const notice = (): Record<NonNullable<HistoryEntry["notice"]>, string | null> => ({
   sent: "Notice sent", held: "Notice waiting for quiet hours to end", "sent-later": "Notice sent after quiet hours",
   // A phone's own (slices 4 and 5; wording proposed, for the owner's read).
-  "in-app": "Seen in Ozzie", unavailable: onPhone() ? `This ${appleDevice() ?? "phone"} didn't show the notice` : "The Mac didn't show the notice", briefing: "Kept for your briefing, as your Church rules say",
+  "in-app": "Seen in Ozzie", unavailable: onPhone() ? `This ${deviceWord() ?? "phone"} didn't show the notice` : "The Mac didn't show the notice", briefing: "Kept for your briefing, as your Church rules say",
   handed: `${keepTitle()} is checking this`, responsibility: `${keepTitle()} took care of the notice`, none: null,
 });
 /** What became of a check's notice: on every device, a phone's too since each has notices (slices 4 and 5). */
@@ -129,6 +129,9 @@ function ChangeLine({ change, names, d }: { change: SundayChange; names: Names; 
   </li>;
 }
 
+/** Why a check failed, as kept: a check made while Ozzie was closed says its first sentence only; every one names this device as it is now (kept by a tablet, or a folding phone started open, it says "tablet"). */
+const keptProblem = ({ trigger, problem }: { trigger?: string | undefined; problem?: string | undefined }) =>
+  problem && onThisPhone((trigger === "closed" ? closedRunProblem(problem) : problem).replace(/\b([Tt]his|[Yy]our|[Tt]he) tablet\b/gu, "$1 phone"));
 function Entry({ entry, names, d }: { entry: HistoryEntry; names: Names; d: DayWords }) {
   const attention = entry.kind === "missed" || entry.kind === "failed" || entry.changes?.some(c => c.effect === "worse");
   let body: React.ReactNode;
@@ -137,7 +140,7 @@ function Entry({ entry, names, d }: { entry: HistoryEntry; names: Names; d: DayW
     case "first-check": body = <span>First check for {entry.plan_dates ?? d.thisOne}. Later checks are compared with it.</span>; break;
     case "missed": body = <span>A scheduled check was missed at {time(entry.scheduled_for!)}. Ozzie was closed or this Mac was asleep.</span>; break;
     // A check made while Ozzie was closed: its failure's first sentence only (owner decision 2026-12-09, item 8).
-    case "failed": body = <span>A check couldn't finish. {entry.trigger === "closed" && entry.problem ? closedRunProblem(entry.problem) : entry.problem}</span>; break;
+    case "failed": body = <span>A check couldn't finish. {keptProblem(entry)}</span>; break;
     case "interrupted": body = entry.trigger === "closed"
       ? <span>A check while Ozzie was closed, started {time(entry.scheduled_for!)}, ran out of time before it finished. Ozzie checks again later.</span>
       : <span>A check that started {time(entry.scheduled_for!)} stopped when Ozzie closed.</span>; break;
@@ -193,7 +196,7 @@ export function ProactivePage({ view, names, organization, planId, readiness, sh
   // 1, L3; App also reads them on each focus).
   useEffect(() => { readAgain(); }, []);
   const closedOn = closedChecksOn();
-  const device = onPhone() ? appleDevice() ?? "phone" : "Mac";
+  const device = onPhone() ? deviceWord() ?? "phone" : "Mac";
   // The church's own system (Planning Center's words unchanged): a church on B1 Church or Breeze is kept watch over the same way.
   const w = useSystemWords();
   // Ozzie's hourly look is at "your services", whatever day they are on (owner decision 2026-11-19).
@@ -241,7 +244,7 @@ export function ProactivePage({ view, names, organization, planId, readiness, sh
     {recentMissed && <p className="panel-warn" role="status"><Icon name="clock" small />
       A scheduled check was missed at {time(recentMissed.scheduled_for!)}. Ozzie was closed or this Mac was asleep, so it checked again when it could.</p>}
     {last?.outcome === "failed" && !schedule.paused && <p className="panel-warn" role="status"><Icon name="info" small />
-      The last check couldn't finish. {last.trigger === "closed" && last.problem ? closedRunProblem(last.problem) : last.problem} {schedule.next_run_at ? `Ozzie will try again ${!onPhone() ? time(schedule.next_run_at) : closedOn ? `${time(schedule.next_run_at)}${closedNext()}` : `${time(schedule.next_run_at)}, or when you next open it after that`}.` : ""}</p>}
+      The last check couldn't finish. {keptProblem(last)} {schedule.next_run_at ? `Ozzie will try again ${!onPhone() ? time(schedule.next_run_at) : closedOn ? `${time(schedule.next_run_at)}${closedNext()}` : `${time(schedule.next_run_at)}, or when you next open it after that`}.` : ""}</p>}
     {/* Not under a check made while Ozzie was closed: only that it was refused shows (asked after the build, owner, 2026-12-09). */}
     {last?.outcome === "failed" && !schedule.paused && last.problem === CHECK_REFUSED && last.trigger !== "closed" && <CopyForAdministrator />}
     {shownReadiness !== "ready" && !schedule.paused && <p className="panel-info"><Icon name="info" small />
@@ -254,7 +257,7 @@ export function ProactivePage({ view, names, organization, planId, readiness, sh
     {/* On, but this Android phone blocks Ozzie's background data: Android holds the checks while closed until a network
         Ozzie may use is there, usually Wi-Fi; the button opens that setting for Ozzie (slice 6; owner decisions
         2026-12-08 and 2026-12-09). */}
-    {closedWaitsForWifi() && <p className="panel-info"><Icon name="info" small />{CLOSED_WIFI_ONLY}{" "}
+    {closedWaitsForWifi() && <p className="panel-info"><Icon name="info" small />{onThisPhone(CLOSED_WIFI_ONLY)}{" "}
       <button type="button" className="btn btn-quiet btn-sm" onClick={() => { void closedChecks.openDataSettings(); }}>{OPEN_DATA_SETTINGS}</button></p>}
     {/* This iPhone or iPad has Background App Refresh off for Ozzie, so iOS never wakes it for checks while it is closed;
         the button opens Ozzie's page in Settings (owner decision 2026-12-09, item 7). Low Power Mode is How often's. */}

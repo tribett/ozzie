@@ -177,6 +177,13 @@ describe("the Visitor cards page in a phone's words", () => {
       expect(open, phone).toContain(phone);
     }
     expect(text(open)).not.toMatch(MAC_WORDS);
+    // "the phone" here is the card's own field, never the device (review round 50).
+    const readAsPhone = () => page(controller, ticket, { reading: { 1: "read" } }, { 1: [{ line: -1, text: "(555) 014-2290", unclear: false, readAs: "phone" }] });
+    markPhone(ROOT, IPHONE);
+    expect(readAsPhone()).toContain("This iPhone read this as the phone. Ozzie kept what you typed there.");
+    markPhone(ROOT, PIXEL, { width: 1280, height: 800 });
+    expect(readAsPhone()).toContain("This tablet read this as the phone. Ozzie kept what you typed there.");
+    markPhone(ROOT, PIXEL);
     // While choosing, the screen that opened, never a window.
     const choosing = idle();
     choosing.choose(() => {});
@@ -633,6 +640,9 @@ describe("what a phone's keyboard and autofill are offered (slice 4 review L2)",
     const at = { field: box(534, 582), tabs: box(508, 588), page: box(55, 588), photo: 200, pane: ".main", header: 0,
       line: 24, send: 48, short: false, readOnly: false, type: "text", following: 0, editable: "", chosen: true, other: false };
     const seen = { ...on(seenHeard), offsetTop: 0, height: 588 };
+    // The web view can scroll the document independently of the pane.
+    const window = { innerHeight: 588, scrollY: 0, scrollTo: vi.fn(), frameHeight: 0 };
+    const rect = ({ top, bottom }: ReturnType<typeof box>) => box(top - window.scrollY, bottom - window.scrollY);
     const style = new Map<string, string>();
     const item = { dataset: {} as Record<string, string>, querySelector: () => ({ getBoundingClientRect: () => box(0, at.photo) }),
       style: { setProperty: (k: string, v: string) => { style.set(k, v); }, removeProperty: (k: string) => { style.delete(k); } } };
@@ -666,8 +676,8 @@ describe("what a phone's keyboard and autofill are offered (slice 4 review L2)",
       return delta;
     };
     const main = {
-      scrollTop: 600, matches: (s: string) => s === at.pane, children: [part], getBoundingClientRect: () => layout().pane,
-      querySelector: (s: string) => s === ".phone-top" ? { getBoundingClientRect: () => box(0, at.header) } : null,
+      scrollTop: 600, matches: (s: string) => s === at.pane, children: [part], getBoundingClientRect: () => rect(layout().pane),
+      querySelector: (s: string) => s === ".phone-top" ? { getBoundingClientRect: () => rect(box(0, at.header)) } : null,
       style: { setProperty: (k: string, v: string) => { paneStyle.set(k, v); }, removeProperty: (k: string) => { paneStyle.delete(k); } },
       scrollBy: ({ top }: { top: number }) => { moved.push(move(top)); },
     };
@@ -682,7 +692,7 @@ describe("what a phone's keyboard and autofill are offered (slice 4 review L2)",
         if (at.editable === "input") return s.startsWith("input");
         return at.other && s === ".cards-item :is(input, textarea, select, button, summary, .cr-img):focus-visible";
       },
-      closest, getBoundingClientRect: () => layout().field,
+      closest, getBoundingClientRect: () => rect(layout().field),
     };
     const getComputedStyle = () => {
       const ask = at.pane === ".ask-panel";
@@ -690,7 +700,9 @@ describe("what a phone's keyboard and autofill are offered (slice 4 review L2)",
       return { lineHeight: (ask ? at.field.height / 2 : at.line) + "px", paddingTop: padding, paddingBottom: padding,
         borderTopWidth: border, borderBottomWidth: border };
     };
-    const page = { ...on(heard), getComputedStyle, innerHeight: 588, visualViewport: seen, document: { activeElement, querySelector: () => ({ getBoundingClientRect: () => at.tabs }) } };
+    const documentElement = { get clientHeight() { return window.frameHeight || window.innerHeight; } };
+    const page = Object.assign(window, on(heard), { getComputedStyle, visualViewport: seen,
+      document: { activeElement, documentElement, querySelector: () => ({ getBoundingClientRect: () => rect(at.tabs) }) } });
     const tell = (type: string, where = heard) => { where.get(type)!(); vi.advanceTimersByTime(SETTLE_MS); };
     const watched = { of: new Set<unknown>(), changed: () => undefined as void };
     vi.stubGlobal("ResizeObserver", class {
@@ -834,6 +846,8 @@ describe("what a phone's keyboard and autofill are offered (slice 4 review L2)",
   it("a resized Android window at 200% text fits the Request above the tabs until the keyboard closes", typingTest(t => {
     Object.assign(t.at, { editable: "textarea", page: t.box(0, 290), tabs: t.box(162, 290), field: t.box(210, 364) });
     t.page.innerHeight = t.seen.height = 290; t.tell("resize");
+    expect(t.page.scrollTo).not.toHaveBeenCalled();
+    expect(t.paneStyle.has("--keyboard")).toBe(false);
     expect(t.layout().field).toEqual(t.box(12, 150));
     t.at.page = t.box(0, 924); t.at.tabs = t.box(796, 924);
     t.page.innerHeight = t.seen.height = 924; t.tell("resize");
@@ -841,20 +855,38 @@ describe("what a phone's keyboard and autofill are offered (slice 4 review L2)",
     expect(t.paneStyle.size).toBe(0);
   }));
 
-  it("a one-line box at 200% gives up its padding between a page's header and a sideways keyboard", typingTest(t => {
-    Object.assign(t.at, { chosen: false, editable: "input", line: 44, header: 56, tabs: t.box(0, 0), page: t.box(0, 108) });
-    t.page.innerHeight = 108; t.seen.height = 108;
+  it.each([108, 104, 102, 100])("keeps the whole 200% Settings line above a sideways keyboard in a %ipx window", height => typingTest(t => {
+    Object.assign(t.at, { chosen: false, editable: "input", line: 44, header: 56, tabs: t.box(0, 0), page: t.box(0, height) });
+    t.page.innerHeight = t.seen.height = height;
     const input = t.page.document.activeElement, field = () => t.box(t.at.field.top, t.at.field.top + (input.style.paddingBlock ? 48 : 70));
     input.getBoundingClientRect = field;
     t.at.field = t.box(68, 138);
     t.tell("resize");
     expect(input.style.paddingBlock).toBe("0px");
-    expect(field().top).toBeGreaterThanOrEqual(56);
-    expect(field().bottom).toBeLessThanOrEqual(108);
+    // Below 104px only the edges of the 48px touch target can be covered, never its centered 44px line.
+    const inset = height < 104 ? 2 : 0;
+    expect(field().top + inset).toBeGreaterThanOrEqual(56);
+    expect(field().bottom - inset).toBeLessThanOrEqual(height);
     t.page.innerHeight = 588; t.seen.height = 588; t.at.page = t.box(0, 588);
     t.tell("resize");
     expect(input.style.paddingBlock).toBe("");
+  })());
+
+  it("keeps the whole 200% Settings line when a sideways window shrinks by a pixel, from 101px to 100px", typingTest(t => {
+    Object.assign(t.at, { chosen: false, editable: "input", line: 44, header: 56, tabs: t.box(0, 0), page: t.box(0, 101) });
+    t.page.innerHeight = t.seen.height = 101;
+    const input = t.page.document.activeElement, field = () => t.box(t.at.field.top, t.at.field.top + (input.style.paddingBlock ? 48 : 70));
+    input.getBoundingClientRect = field;
+    t.at.field = t.box(68, 138);
+    t.tell("resize");
+    expect(field().bottom - 1.5).toBeLessThanOrEqual(101);
+    t.page.innerHeight = t.seen.height = 100; t.at.page = t.box(0, 100);
+    t.tell("resize");
+    // Half a pixel more of the touch target's edge goes under the keyboard, never the centered 44px line.
+    expect(field().top + 2).toBeGreaterThanOrEqual(56);
+    expect(field().bottom - 2).toBeLessThanOrEqual(100);
   }));
+
   it("a nine-row draft at 200% keeps a whole line, then gets its padding and gaps back", typingTest(t => {
     Object.assign(t.at, { pane: ".phone-sheet", chosen: false, editable: "textarea", line: 48, field: t.box(321, 321 + 9 * 48 + 26) });
     for (const height of [108, 88, 190]) {
@@ -936,11 +968,94 @@ describe("what a phone's keyboard and autofill are offered (slice 4 review L2)",
     expect(t.paneStyle.size).toBe(0);
   })());
 
+  it("Ask measures again when only a document scroll follows the iPhone's delayed return (issue 188)", typingTest(t => {
+    Object.assign(t.at, { pane: ".ask-panel", chosen: false, editable: "textarea", page: t.box(86, 874), field: t.box(0, 49) });
+    t.main.scrollTop = 0;
+    t.page.frameHeight = 874; t.page.innerHeight = t.seen.height = 478;
+    t.page.scrollY = t.seen.offsetTop = 396;
+    t.tell("focusin");
+    expect(t.page.scrollTo.mock.calls).toEqual([[0, 0]]);
+    expect(t.paneStyle.get("--viewport-top")).toBe("396px");
+
+    t.page.scrollY = t.seen.offsetTop = 0; t.page.innerHeight = 874;
+    t.heard.get("scroll")!({ target: t.page.document });
+    vi.advanceTimersByTime(SETTLE_MS);
+    expect(t.paneStyle.get("--keyboard")).toBe("396px");
+    expect(t.paneStyle.get("--viewport-top")).toBe("0px");
+    const { field } = t.layout();
+    expect(field.height).toBe(49);
+    expect(field.top).toBeGreaterThanOrEqual(98);
+    expect(field.bottom).toBeLessThanOrEqual(466);
+    expect(t.page.scrollTo).toHaveBeenCalledTimes(1);
+  }));
+
+  it("an iPhone that still reports a short window after restoration keeps the sheet field whole (issue 188)", typingTest(t => {
+    Object.assign(t.at, { pane: ".phone-sheet", chosen: false, editable: "textarea", page: t.box(86, 874), field: t.box(740, 828) });
+    t.main.scrollTop = 0;
+    t.page.frameHeight = 874; t.page.innerHeight = t.seen.height = 478;
+    t.page.scrollY = t.seen.offsetTop = 396;
+    t.tell("focusin");
+    t.page.scrollY = t.seen.offsetTop = 0;
+    t.tell("scroll", t.seenHeard);
+    expect(t.paneStyle.get("--keyboard")).toBe("396px");
+    expect(t.layout().field).toEqual(t.box(378, 466));
+  }));
+
+  it("a tall sheet textarea fits the room after the iPhone puts the document back (issue 188)", typingTest(t => {
+    Object.assign(t.at, { pane: ".phone-sheet", chosen: false, editable: "textarea", page: t.box(86, 874), field: t.box(350, 850) });
+    t.main.scrollTop = 0;
+    t.page.frameHeight = 874; t.page.innerHeight = t.seen.height = 478;
+    t.page.scrollY = t.seen.offsetTop = 396;
+    t.tell("focusin");
+    expect(t.page.scrollTo.mock.calls).toEqual([[0, 0]]);
+    t.page.scrollY = t.seen.offsetTop = 0; t.page.innerHeight = 874;
+    t.tell("scroll", t.seenHeard);
+    expect(t.paneStyle.get("--typing-room")).toBe("368px");
+    expect(t.layout().field).toEqual(t.box(98, 466));
+  }));
+
+  it("an iPhone still reporting the old scroll position gets only one follow-up measurement (issue 188)", typingTest(t => {
+    t.page.frameHeight = 874; t.page.innerHeight = t.seen.height = 478;
+    t.page.scrollY = t.seen.offsetTop = 396;
+    t.tell("focusin");
+    vi.advanceTimersByTime(SETTLE_MS);
+    expect(t.page.scrollTo.mock.calls).toEqual([[0, 0]]);
+    expect(vi.getTimerCount()).toBe(0);
+  }));
+
+  it.each([
+    { pane: ".phone-sheet", inner: 478, offset: 396, height: 478, keyboard: "396px" },
+    { pane: ".main", inner: 590, offset: 284, height: 505, keyboard: "369px" },
+    { pane: ".ask-panel", inner: 478, offset: 396, height: 478, keyboard: "396px" },
+  ])("an iPhone restores the frame once and keeps the whole field in sight in $pane (issue 188)", ({ pane, inner, offset, height, keyboard }) => typingTest(t => {
+    Object.assign(t.at, { pane, chosen: false, editable: pane === ".main" ? "input" : "textarea",
+      page: t.box(86, 874), field: pane === ".phone-sheet" ? t.box(761, 849) : t.box(800, 849), tabs: t.box(794, 874), header: 110 });
+    t.main.scrollTop = 0;
+    t.page.frameHeight = 874; t.page.innerHeight = inner; t.seen.height = height;
+    t.page.scrollY = t.seen.offsetTop = offset;
+    t.tell("focusin");
+    expect(t.page.scrollTo.mock.calls).toEqual([[0, 0]]);
+    // Before the web view reports the restored frame, the visible bottom on the draft page is 789.
+    if (pane === ".main") expect(t.paneStyle.get("--keyboard")).toBe("85px");
+
+    t.page.scrollY = t.seen.offsetTop = 0; t.page.innerHeight = 874;
+    t.tell("scroll", t.seenHeard);
+    expect(t.page.scrollTo).toHaveBeenCalledTimes(1);
+    expect(t.paneStyle.get("--keyboard")).toBe(keyboard);
+    if (pane === ".ask-panel") expect(t.paneStyle.get("--viewport-top")).toBe("0px");
+    const { field } = t.layout();
+    expect(field.height).toBe(pane === ".phone-sheet" ? 88 : 49);
+    expect(field.top).toBeGreaterThanOrEqual(pane === ".main" ? 122 : 98);
+    expect(field.bottom).toBeLessThanOrEqual(height - 12);
+    if (pane === ".phone-sheet") expect(field).toEqual(t.box(378, 466));
+  })());
+
   it.each([".phone-sheet", ".main"])("an overlay keyboard leaves scroll space in %s on an iPhone", pane => typingTest(t => {
     Object.assign(t.at, { pane, chosen: false, editable: pane === ".main" ? "input" : "textarea", page: t.box(24, 588), field: t.box(500, 548), header: 80 });
     t.seen.height = 190; t.seen.offsetTop = 40; t.tell("resize", t.seenHeard);
     expect(t.at.field).toEqual(t.box(170, 218));
     expect(t.paneStyle.get("--keyboard")).toBe("358px");
+    expect(t.page.scrollTo).not.toHaveBeenCalled();
     t.at.following = 300; t.at.field = t.box(0, 48); t.tell("scroll", t.seenHeard);
     expect(t.at.field.top).toBe(pane === ".main" ? 92 : 52);
     t.at.editable = ""; t.tell("focusout");
@@ -959,6 +1074,21 @@ describe("what a phone's keyboard and autofill are offered (slice 4 review L2)",
     // One a finger pressed isn't moved.
     t.at.other = false; t.at.field = t.box(510, 542); t.tell("focusin");
     expect(t.at.field).toEqual(t.box(510, 542));
+    // Even a focus-visible button is not a field being typed in.
+    t.at.other = true; t.page.scrollY = t.seen.offsetTop = 284; t.tell("focusin");
+    expect(t.page.scrollTo).not.toHaveBeenCalled();
+  }));
+
+  it("zoom keeps the person's document panning while the pane can still make room (issue 188)", typingTest(t => {
+    Object.assign(t.at, { chosen: false, editable: "input" });
+    Object.assign(t.seen, { scale: 2 });
+    t.page.frameHeight = 874; t.page.innerHeight = 590; t.seen.height = 505;
+    t.page.scrollY = t.seen.offsetTop = 284;
+    t.tell("focusin");
+    expect(t.page.scrollTo).not.toHaveBeenCalled();
+    expect(t.paneStyle.get("--keyboard")).toBe("85px");
+    Object.assign(t.seen, { scale: 1 }); t.tell("scroll", t.seenHeard);
+    expect(t.page.scrollTo.mock.calls).toEqual([[0, 0]]);
   }));
 
   it("the room to type in is under the photo only where the whole field fits there, and a field too tall for any room shows its top", () => {

@@ -1019,9 +1019,8 @@ describe("background-check reads that didn't finish, told apart from gaps that s
     ["denied (issue 96)", blake(ended("denied")), "stands", "Background checks for 1 person: Planning Center didn't allow it. Your Planning Center login might not be able to see background checks."],
     ["a page that can't be read as one (issue 96)", blake(ended("invalid-response")), "stands", COULD_NOT],
     ["a page too big (issue 96)", blake(ended("oversized")), "stands", COULD_NOT],
-    // Made up: the native check doesn't record a background check's 404 as not-found today, but as provider-failure, which
-    // may clear next time (issue 98). Should it ever record one, it stands.
-    ["not found (issue 96; not recorded by the native check today, issue 98)", blake(ended("not-found")), "stands", COULD_NOT],
+    // People has no record for this person: the native check records their background checks' 404 so (issue 98).
+    ["not found (issues 96, 98)", blake(ended("not-found")), "stands", COULD_NOT],
     ["an answer with nothing in it", blake(r => { const t = { ...r }; delete t.body; return t; }), "stands", COULD_NOT],
     ["no read for them (a kids team marked after the check)", blake(() => null), "not read", "Background checks for 1 person weren't part of this check."],
     ["a read not made", blake(ended("not-requested")), "stands", COULD_NOT],

@@ -14,6 +14,7 @@
 // (sunday-page.tsx `AskedSlot`); nothing that builds a model request, a notice, the copy for other AI apps or Siri imports
 // it (product/desktop/test/asked.test.ts). Pure apart from the small store it is given.
 import type { Finding, SundayBrief } from "../../../core/src/sunday-brief.js";
+import { keptOf } from "./kept-list.js";
 import type { KeyValueStore } from "./proactive.js";
 
 /** One mark, by ids and times only. */
@@ -86,7 +87,8 @@ export function askedMemory(store: KeyValueStore, today: () => string) {
       return (raw.marks as unknown[]).filter(isMark).filter(m => !m.plan_date || m.plan_date >= today()).slice(-KEPT);
     } catch { return []; }
   };
-  const write = (marks: AskedMark[]) => { store.set(KEY, JSON.stringify({ version: 1, marks: marks.slice(-KEPT) })); return marks; };
+  const textOf = (marks: AskedMark[]) => JSON.stringify({ version: 1, marks: marks.slice(-KEPT) });
+  const write = (marks: AskedMark[]) => { store.set(KEY, textOf(marks)); return marks; };
   const same = (a: Pick<AskedMark, "plan_id" | "key" | "person_id">, b: Pick<AskedMark, "plan_id" | "key" | "person_id">) =>
     a.plan_id === b.plan_id && a.key === b.key && a.person_id === b.person_id;
   return {
@@ -105,9 +107,12 @@ export function askedMemory(store: KeyValueStore, today: () => string) {
     },
     /** A service no longer watched (Stop watching): the marks for its plans go with its decisions; every other plan's stay. */
     forget(plans: readonly string[]): AskedMark[] {
-      const all = read();
-      const next = all.filter(m => !plans.includes(m.plan_id));
-      return next.length === all.length ? all : write(next);
+      const next = read().filter(m => !plans.includes(m.plan_id));
+      // Compared with what is kept, not with what was read: a mark whose Sunday has passed is kept until the next write.
+      const kept = store.get(KEY);
+      return kept === null || kept === textOf(next) ? next : write(next);
     },
+    /** Whether a mark of those plans may still be kept (a write lost, or storage that can't be read just now). */
+    holds: (plans: readonly string[]): boolean => keptOf(store, KEY, "marks", m => plans.includes(m.plan_id as string)),
   };
 }

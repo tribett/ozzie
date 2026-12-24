@@ -18,6 +18,7 @@
 // small store it is given. The Mac has no "Skip it": it keeps no skips and reads none.
 import type { Finding, SundayBrief } from "../../../core/src/sunday-brief.js";
 import { isTimeZone, localDate } from "../../../core/src/church-time.js";
+import { keptOf } from "./kept-list.js";
 import type { KeyValueStore } from "./proactive.js";
 
 /** One skip, by ids, a date and a print: never a name, never a person's words. */
@@ -140,7 +141,8 @@ export function skipMemory(store: KeyValueStore, today: () => string, example = 
       return (raw.skips as unknown[]).filter(isSkip).filter(ours).filter(current).slice(-KEPT);
     } catch { return []; }
   };
-  const write = (skips: Skip[]) => { const kept = skips.slice(-KEPT); store.set(KEY, JSON.stringify({ version: 1, skips: kept })); return kept; };
+  const textOf = (skips: Skip[]) => JSON.stringify({ version: 1, skips: skips.slice(-KEPT) });
+  const write = (skips: Skip[]) => { store.set(KEY, textOf(skips)); return skips.slice(-KEPT); };
   /** Whether this store keeps `skip`: never one whose plan's last day has passed (App offers no "Skip it" then). */
   const takes = (skip: Skip): boolean => isSkip(skip) && ours(skip) && current(skip);
   return {
@@ -174,10 +176,14 @@ export function skipMemory(store: KeyValueStore, today: () => string, example = 
     },
     /** A service no longer watched (Stop watching): its plans' skips go with its decisions; every other plan's stay. */
     forget(church: string, plans: readonly string[]): Skip[] {
-      const all = read();
-      const next = all.filter(s => s.church !== church || !plans.includes(s.plan_id));
-      return next.length === all.length ? all : write(next);
+      const next = read().filter(s => s.church !== church || !plans.includes(s.plan_id));
+      // Compared with what is kept, not with what was read: a skip whose day has passed is kept until the next write.
+      const kept = store.get(KEY);
+      return kept === null || kept === textOf(next) ? next : write(next);
     },
+    /** Whether a skip of that church's plans may still be kept (a write lost, or storage that can't be read just now). */
+    holds: (church: string, plans: readonly string[]): boolean =>
+      keptOf(store, KEY, "skips", s => s.church === church && plans.includes(s.plan_id as string)),
   };
 }
 export type SkipMemory = ReturnType<typeof skipMemory>;

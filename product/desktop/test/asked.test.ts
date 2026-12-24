@@ -90,6 +90,37 @@ describe("a mark is the leader's, by ids, and lasts only while the plan stays as
     expect(marks.forget([])).toEqual([here]);
   });
 
+  it("Stop watching a service forgets its marks once their day has passed too, and says when one may still be kept (issue 231)", () => {
+    const KEY = "ozzie.asked.v1", there = { ...askedMark(brief, greeter, riley, AT)!, plan_id: "94000001" };
+    const values = new Map<string, string>();
+    let lost = false, blocked = false;
+    const store = { get: (k: string) => values.get(k) ?? null, set: (k: string, v: string) => { if (!lost) values.set(k, v); },
+      strictGet: (k: string) => { if (blocked) throw new Error("blocked"); return values.get(k) ?? null; } };
+    askedMemory(store, () => "2026-11-16").add(there);
+    const later = askedMemory(store, () => "2027-01-01");
+    // Read no more, but kept until something is written.
+    expect(later.all()).toEqual([]);
+    expect(later.holds(["94000001"])).toBe(true);
+    expect(later.holds(["92902197"])).toBe(false);
+    lost = true;
+    later.forget(["94000001"]);
+    expect(later.holds(["94000001"])).toBe(true);
+    lost = false;
+    expect(later.forget(["94000001"])).toEqual([]);
+    expect(later.holds(["94000001"])).toBe(false);
+    expect(values.get(KEY)).not.toContain("94000001");
+    blocked = true;
+    expect(later.holds(["94000001"])).toBe(true);
+    // Text that can't be read as marks goes; none kept writes nothing.
+    blocked = false; values.set(KEY, "{94000001");
+    later.forget(["94000001"]);
+    expect(values.get(KEY)).toBe('{"version":1,"marks":[]}');
+    values.clear();
+    later.forget(["94000001"]);
+    expect(values.size).toBe(0);
+    expect(later.holds(["94000001"])).toBe(false);
+  });
+
   it("says it quietly with the first name read on this Mac", () => {
     const mark = askedMark(brief, greeter, riley, AT)!;
     // The day it was said on this Mac's clock ("Mon, Nov 16" here; Tuesday on a Mac in Tokyo).

@@ -599,7 +599,7 @@ export function ChangeCard({ open, control, zone, people = true, now = () => Dat
     {/* The rest, in the app's own fold (polish 2026-11-21): what ends the undo, and how long this confirmation holds. */}
     <details className="listen-more change-more"><summary><Icon name="chev" small />See how this works</summary>
       {p.still_needed > 0 && <p className="small">{confirmPlaceBack(name)}</p>}
-      <p className="small">{onThisPhone(confirmUndoEnds(name, control.phone))}</p>
+      <p className="small">{confirmUndoEnds(name, control.phone)}</p>
       {!expired && !confirming && <p className="small">{confirmUntil(checkedClock(p.expires_at), name)}</p>}
     </details>
     {expired && !confirming

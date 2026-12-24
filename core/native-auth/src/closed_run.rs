@@ -16,6 +16,41 @@ use std::path::Path;
 pub const SETTINGS: &str = "ozzie.settings.v1";
 pub const SCHEDULE: &str = "ozzie.proactive.schedule.v1";
 pub const PREFS: &str = "ozzie.proactive.prefs.v1";
+/// The services watched besides Settings' own (the page's watched-services.ts).
+pub const ALSO_WATCHED: &str = "ozzie.also-watched.v1";
+
+/// Whether watch.json still has `service_type_id` watched for `organization`: Settings' service, or one of the others
+/// (the page's watched-services.ts). Stop watching deletes a service's saved checks only once it is gone from here, so
+/// no check while Ozzie is closed that starts afterwards reads it. A value that can't be read lists nothing, as a run
+/// reads it.
+pub fn lists_service(
+    snapshot: &watch_file::Snapshot,
+    organization: &str,
+    service_type_id: &str,
+) -> bool {
+    let value = |key: &str| {
+        snapshot
+            .entries
+            .get(key)
+            .and_then(|e| serde_json::from_str::<Value>(&e.value).ok())
+            .unwrap_or(Value::Null)
+    };
+    let settings = value(SETTINGS);
+    let also = value(ALSO_WATCHED);
+    let ours = |v: &Value| v["organization"].as_str() == Some(organization);
+    // Settings' own only once it names a plan too, exactly as a run reads it (`configured`: digits): half-typed, it isn't
+    // watched. A plan id the page wouldn't take (a leading 0, too long) still counts here, as a run would read it, so a
+    // delete is refused (safe) until Settings is corrected.
+    let planned = settings["planId"]
+        .as_str()
+        .is_some_and(|p| !p.is_empty() && p.bytes().all(|c| c.is_ascii_digit()));
+    (ours(&settings) && planned && settings["serviceTypeId"].as_str() == Some(service_type_id))
+        || (ours(&also)
+            && also["services"].as_array().is_some_and(|list| {
+                list.iter()
+                    .any(|s| s["serviceTypeId"].as_str() == Some(service_type_id))
+            }))
+}
 /// The time kept back from the reads for the engine and the writes after them.
 pub const MARGIN_MS: u64 = 7_000;
 /// Less time than this left for a read's pages, and it isn't started (READ_START_MS adds its identity check).
@@ -323,6 +358,19 @@ impl ClosedRun<'_> {
         // 3. The one turn, only if nobody is reading now; none to keep once asked to give way to another check.
         let Some(_turn) = self.reads.take_turn() else { return RunEnd::Busy };
         if self.reads.gave_way() {
+            return RunEnd::Busy;
+        }
+        // Which services are watched, as they are now that the run holds the turn: the page may have stopped watching one
+        // since the run read watch.json (Stop watching deletes its saved checks while it holds this turn). Changed: nothing
+        // read this time, as when busy, and the next run starts from the new list, so none keeps a check of a service no
+        // longer watched.
+        let Ok(now) = watch_file::read(self.dir) else {
+            return RunEnd::Unavailable("watch-file");
+        };
+        let same = |key: &str| {
+            now.entries.get(key).map(|e| &e.value) == snapshot.entries.get(key).map(|e| &e.value)
+        };
+        if !same(SETTINGS) || !same(ALSO_WATCHED) {
             return RunEnd::Busy;
         }
 

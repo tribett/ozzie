@@ -13,7 +13,7 @@ import { dayName, keepTitle, pageRef, SERVICES } from "./day-phrases.js";
 import { promise } from "./promises.js";
 import { onPhone } from "./phone.js";
 import { CLOSED_EYE_ABOUT, closedChecksOn } from "./closed-checks.js";
-import { onThisDevice, onThisPhone } from "./phone-words.js";
+import { myDevice, onThisDevice, onThisPhone } from "./phone-words.js";
 import { readProblemText, systemWords, type OtherSystem } from "./church-system.js";
 
 const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -389,14 +389,14 @@ function noticedPlain(item: NoticedItem, now: string | undefined, d: DayWords): 
       const others = item.missed_count && item.missed_count > 1 ? ` and ${count(item.missed_count - 1, "other time", "other times")}` : "";
       // The last times before a dated end: no check followed.
       if (item.before_end) switch (item.missed_reason) {
-        case "asleep": return `Your Mac was asleep at ${at}${others}, and ${title} ended before Ozzie could check again.`;
+        case "asleep": return `Your ${myDevice()} was asleep at ${at}${others}, and ${title} ended before Ozzie could check again.`;
         case "closed": return `Ozzie wasn't running at ${at}${others}, and ${title} ended before it could check again.`;
         case "waiting": return system ? `${system} couldn't be checked yet at ${at}${others}, and ${title} ended before Ozzie could check.`
           : `Planning Center wasn't connected at ${at}${others}, and ${title} ended before Ozzie could check.`;
         default: return `Ozzie couldn't check at ${at}${others}, and ${title} ended before it could check again.`;
       }
       switch (item.missed_reason) {
-        case "asleep": return `Your Mac was asleep at ${at}${others}, so Ozzie checked at ${ran} instead.`;
+        case "asleep": return `Your ${myDevice()} was asleep at ${at}${others}, so Ozzie checked at ${ran} instead.`;
         case "closed": return `Ozzie wasn't running at ${at}${others}, so it checked at ${ran} instead.`;
         case "waiting": return system ? `${system} couldn't be checked yet at ${at}${others}, so Ozzie checked at ${ran} instead.`
           : `Planning Center wasn't connected at ${at}${others}, so Ozzie checked at ${ran} instead.`;

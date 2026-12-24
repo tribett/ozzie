@@ -1026,22 +1026,28 @@ fn who_may_read_the_clipboard_hold_a_key_send_it_or_save_it_is_pinned() {
 // ---- Settings: "No AI for now", "Remove my key from this Mac", Ozzie's own pages (page lane follow-ups) ---------
 
 #[test]
-fn ozzies_account_and_terms_pages_are_fixed_addresses_on_ozzie_church() {
+fn ozzies_account_terms_and_privacy_pages_are_fixed_addresses_on_ozzie_church() {
     assert_eq!(
         help_page("ozzie-account"),
         Some("https://ozzie.church/account")
     );
     assert_eq!(help_page("ozzie-terms"), Some("https://ozzie.church/terms"));
+    assert_eq!(
+        help_page("ozzie-privacy"),
+        Some("https://ozzie.church/privacy")
+    );
     for other in [
         "ozzie-",
         "ozzie-billing",
         "ozzie-account/../admin",
         "ozzie-Account",
         "ozzie-terms?x=1",
+        "ozzie-privacy#phone",
+        "ozzie-Privacy",
     ] {
         assert_eq!(help_page(other), None, "{other}");
     }
-    for page in ["ozzie-account", "ozzie-terms"] {
+    for page in ["ozzie-account", "ozzie-terms", "ozzie-privacy"] {
         assert_eq!(
             model::host_key_of(help_page(page).unwrap()).as_deref(),
             Some(crate::destinations::OZZIE_HOST)

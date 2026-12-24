@@ -426,8 +426,10 @@ function ResponsibilityCard({ r, view, context, runner, level = 3, names = {}, a
  * A job confirmed for another church than the one in use (owner decision 2026-11-22): paused, with one question naming
  * both churches and their systems, and two buttons that name the effect. The app's status line says what happened.
  */
-export function SwitchQuestionCard({ question, runner, level = 3, onAnswered, children }: {
+export function SwitchQuestionCard({ question, runner, level = 3, onAnswered, age = null, children }: {
   question: SwitchQuestion; runner: Pick<Runner, "answerSwitch">; level?: 2 | 3 | 4;
+  /** How long it has been on Today, said as every other card says it ("On Today since…", FLO-3488 F19). */
+  age?: string | null;
   /** After the answer is kept (Today puts focus back on its group's heading). */
   onAnswered?: () => void; children?: ReactNode;
 }) {
@@ -445,7 +447,7 @@ export function SwitchQuestionCard({ question, runner, level = 3, onAnswered, ch
       .finally(() => setWorking(false));
   };
   return <section className="find switch-job" aria-labelledby={id}>
-    <div className="find-top"><span className="badge b-muted"><Icon name="question" small />Paused · needs your answer</span><span className="find-where">Keeping watch</span></div>
+    <div className="find-top"><span className="badge b-muted"><Icon name="question" small />Paused · needs your answer</span><span className="find-where">Keeping watch</span>{age && <span className="find-age">{age}</span>}</div>
     <Title id={id} className="find-title">{said.title}</Title>
     <p className="find-body">{said.body}</p>
     {problem && <p className="problem" role="alert">{problem}</p>}

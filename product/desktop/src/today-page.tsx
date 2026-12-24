@@ -1,15 +1,15 @@
 // Today: what needs the person, in the three settled groups (today-groups.ts says which item goes where),
-// then the spoken briefing and what Ozzie read that needs nothing. Items can be set aside until tomorrow
-// or Monday on this Mac; they come back on their own, with their age.
+// then the spoken briefing and what Ozzie read that needs nothing. Items can be set aside until later today,
+// tomorrow or Monday on this Mac, never past their own deadline; they come back on their own, with their age.
 import { isTimeZone } from "../../../core/src/church-time.js";
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { evaluateAttentionImport, type AttentionFinding, type Message, type CalendarEvent } from "../../../core/src/attention-import/index.js";
 import { exampleAttention } from "../../../core/src/example.js";
-import { exampleNow } from "./example-now.js";
+import { exampleMoment, exampleNow, exampleStore } from "./example-now.js";
 import { roleWithService, rosterNeedsYou, rosterSummary, serviceOfTeam, sundayShownCount, unnumberedRoster, type Roster, type RosterRole, type SundayBrief } from "../../../core/src/sunday-brief.js";
 import { useAlsoOperations, useTeamServices } from "./team-labels.js";
 import { partKey, withOthers } from "./services-merge.js";
-import type { SundayOperations } from "../../../core/src/operations-capture.js";
+import { partsUnread, type AlsoOperations, type SundayOperations } from "../../../core/src/operations-capture.js";
 import { applyDecisions, type SundayDecision } from "../../../core/src/sunday-decisions.js";
 import { Icon } from "./icons.js";
 import { onPhone, phoneKind } from "./phone.js";
@@ -19,15 +19,16 @@ import { NoticedCard, SwitchQuestionCard, watchLine, WriteUpBlock } from "./resp
 import { jobTitle, noticedChanges, noticedTitle, switchQuestionText, whenText } from "./responsibility-words.js";
 import { browserStore, type KeyValueStore } from "./proactive.js";
 import {
-  ageText, backText, CAN_SET_ASIDE, countText, decisionLines, DECISIONS_NAMED, GROUP_OF, groupToday, ledeText, notesReadyText, pageNotes, progressEmptyText, regularLine, regularMissedText, setAsideChoices,
-  sundayCountText, todayItems, todayMemory, type GroupId, type RegularCheck, type TodayItem, type TodaySunday,
+  ageText, backText, deadlineCap, CAN_SET_ASIDE, checkedText, checkIsOld, countText, decisionLines, DECISIONS_NAMED, eventDayText, firstStart, GROUP_OF, groupToday, ledeText, markText, newestCheck, notesReadyText, oldestCheck, pageNotes, serviceChecks,
+  progressEmptyText, regularLine, regularMissedText, setAsideChoices, sundayCountText, todayItems, todayMemory, type GroupId, type LedeDecision, type RegularCheck, type SundayShown,
+  type TodayItem, type TodaySunday,
 } from "./today-groups.js";
 import { correctionFor, type FeedbackEntry, type FeedbackTarget } from "../../../core/src/finding-feedback.js";
 import { FindingFeedback, useFeedback, type FeedbackControls, type FeedbackSource } from "./finding-feedback.js";
 import { BriefingPreview, briefingPreviewTimes, SundayReadyBrief } from "./sunday-ready.js";
 import type { CalendarRead } from "../../../core/src/calendar/events.js";
 import { CalendarGroup } from "./calendar-today.js";
-import { AskedNote, CHECK_CONNECTION, CHECKING_LINE, HeadStatus, STUCK_LINE, type AskedLine } from "./sunday-page.js";
+import { AskedNote, CHECK_CONNECTION, CHECKING_LINE, checkLimit, HeadStatus, partNotChecked, STUCK_LINE, type AskedLine } from "./sunday-page.js";
 import { useDay, type DayWords } from "./day-words.js";
 import { CHOOSE_PLAN, DayName, dayName, eyeLine, OPEN_SERVICES, pageRef, SERVICES } from "./day-phrases.js";
 import { SERVICES_PAGE } from "../../../core/src/service-day.js";
@@ -44,12 +45,14 @@ export interface TodayWatch {
   runner?: Pick<Runner, "answerSwitch">;
 }
 
-/** The fictional import's own clock and zone. */
-const tz = "America/New_York";
 const macZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 const day = (iso: string, zone: string) => new Date(iso).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", timeZone: zone });
 const clock = (iso: string, zone: string) => new Date(iso).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: zone });
-const stamp = (iso: string) => new Date(iso).toLocaleString("en-US", { weekday: "short", hour: "numeric", minute: "2-digit", timeZone: tz });
+/** A zone's short name at a moment ("EST"): said beside the example's clock on a Mac on another one (FLO-3488 F1). */
+const zoneName = (iso: string, zone: string) => new Intl.DateTimeFormat("en-US", { timeZone: zone, timeZoneName: "short" }).formatToParts(new Date(iso)).find(p => p.type === "timeZoneName")?.value ?? "";
+/** The fictional email import's own clock: its emails and calendar are written in Eastern ("7:00 p.m."). */
+const tz = "America/New_York";
+const stamp = (iso: string, zone: string) => new Date(iso).toLocaleString("en-US", { weekday: "short", hour: "numeric", minute: "2-digit", timeZone: zone });
 const isMessage = (s: Message | CalendarEvent): s is Message => "subject" in s;
 const list = (items: string[]) => items.length <= 1 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
 
@@ -66,33 +69,39 @@ const attentionTarget = (f: AttentionFinding): FeedbackTarget => ({
 });
 
 /** An email that disagrees with the calendar, from the fictional import. */
-function EmailCard({ finding, sources, titleId, age, feedback = null, children }: {
+function EmailCard({ finding, sources, titleId, age, now, zone, feedback = null, children }: {
   finding: AttentionFinding; sources: (Message | CalendarEvent)[]; titleId: string; age: string | null; feedback?: FeedbackControls | null; children?: ReactNode;
+  /** The page's zone: the example church's own clock, as the header says it. */
+  zone: string;
+  /** The page's clock: the event's day is said from it ("tonight", "tomorrow"), never assumed (FLO-3488 F1). */
+  now: string;
 }) {
   const [open, setOpen] = useState(false);
   const event = sources.find(s => !isMessage(s) && finding.source_ids.includes(s.id)) as CalendarEvent | undefined;
   return <article className="find" aria-labelledby={titleId}>
     <div className="find-top">
-      <span className="badge b-attn" aria-hidden="true"><Icon name="flag" small />Needs a decision</span>
+      {/* Uncertain (its event has started, or a source is missing) it is Worth a look, as the briefing says (FLO-3488 F4). */}
+      {finding.uncertain ? <span className="badge b-look" aria-hidden="true"><Icon name="eye" small />Worth a look</span>
+        : <span className="badge b-attn" aria-hidden="true"><Icon name="flag" small />Needs a decision</span>}
       {/* One run of words, here and wherever a " · " joins some: TalkBack stops at each piece of a split one, and says
           "middle dot" on its own (issue 132). */}
-      {event && <span className="find-where">{`${event.title} · ${clock(event.start_at, tz)} tonight · ${event.location}`}</span>}
+      {event && <span className="find-where">{`${event.title} · ${clock(event.start_at, zone)} ${eventDayText(event.start_at, now, zone)} · ${event.location}`}</span>}
       {age && <span className="find-age">{age}</span>}
     </div>
-    <h3 id={titleId} className="find-title">{finding.title}<HeadStatus words="Needs a decision" /></h3>
+    <h3 id={titleId} className="find-title">{finding.title}<HeadStatus words={finding.uncertain ? "Worth a look" : "Needs a decision"} /></h3>
     <p className="find-body">{finding.statement} {finding.why_now}</p>
     <p className="find-quote">{finding.communication}</p>
     <div className="find-next"><span className="find-next-l">Next step</span><span>{finding.next_step}</span></div>
     <div className="find-src">
       <button type="button" className="btn btn-quiet btn-sm" aria-expanded={open} onClick={() => setOpen(!open)}><Icon name="info" small /> Why I flagged this</button>
-      <span>{`Fictional import · ${stamp(finding.imported_at)}`}</span>
+      <span>{`Fictional import · ${stamp(finding.imported_at, zone)}`}</span>
       {open && <ul className="list why">
         <li><Icon name="dot" small />Rule: when a message and the calendar disagree about something happening soon, a person decides.</li>
         {finding.evidence.map(e => {
           const m = sources.find(s => s.id === e.message_id) as Message | undefined;
-          return <li key={e.message_id + e.anchor.start}><Icon name="dot" small />Email “{m?.subject}”, received {m ? stamp(m.received_at) : "—"}: “{e.anchor.quote}”</li>;
+          return <li key={e.message_id + e.anchor.start}><Icon name="dot" small />Email “{m?.subject}”, received {m ? stamp(m.received_at, zone) : "—"}: “{e.anchor.quote}”</li>;
         })}
-        {event && <li><Icon name="dot" small />Calendar “{event.title}”, last changed {stamp(event.modified_at)}: still lists {event.location}, {event.status}.</li>}
+        {event && <li><Icon name="dot" small />Calendar “{event.title}”, last changed {stamp(event.modified_at, zone)}: still lists {event.location}, {event.status}.</li>}
         <li><Icon name="dot" small />Ozzie didn't mark anything read, move anything or change the calendar.</li>
       </ul>}
     </div>
@@ -136,7 +145,7 @@ function itemTitle(item: TodayItem, now: string, d: DayWords, w: SystemWords = s
     case "email": return s.finding.title;
     // Any kind of finding that needs a decision counts here, so the words don't assume positions.
     // More than one service watched (owner decision 2026-11-19): the count is across them all, so no one day is named.
-    case "sunday": return many ? `Your services have ${sundayCountText(s.decisions)}.` : `${DayName(d)} has ${sundayCountText(s.decisions)}.`;
+    case "sunday": return many || severalDays(d) ? `${many ? "Your services" : DayName(d)} have ${sundayCountText(s.decisions)}.` : `${DayName(d)} has ${sundayCountText(s.decisions)}.`;
     case "sunday-unchecked": return d.question;
     case "connect": return w.unchosen ? `Choose what your church uses to see ${yourService(d)}` : w.system === "genesis" ? "Connect Genesis to see what it shares" : connectTitle(d, w.name);
     case "choose-plan": return CHOOSE_PLAN;
@@ -149,6 +158,56 @@ function itemTitle(item: TodayItem, now: string, d: DayWords, w: SystemWords = s
   }
 }
 
+export interface AlsoCheck { plan_id: string; completed_at: string; times?: readonly string[] | null | undefined; time_zone?: string | null | undefined;
+  /** A read of this check failed: what it shows isn't compared with what was shown (FLO-3488 F3). */
+  failed?: boolean | undefined;
+  plan: { starts_at?: string | null | undefined; date?: string | null | undefined } }
+const NO_CHECKS: readonly AlsoCheck[] = [];
+/** The ids of items a Sunday check decides (today-groups.ts todayItems). */
+const SUNDAY_ITEM = /^(sunday|roster|answers):/u;
+/**
+ * Which of a check's own items are on Today, by id, as todayItems puts them there: its card when it has decisions, its
+ * roster when a system that doesn't share needs has someone to look at instead, and its answers when Ozzie asked someone.
+ * For App, which notes them leaving and coming back while Today isn't on screen (FLO-3488 F19).
+ */
+export function sundayItemIds(brief: SundayBrief, decided: { items: readonly { state: string; finding: { notification?: string | null; position?: unknown } }[] }, decisions: number): { all: string[]; on: string[] } {
+  const id = brief.plan.id, roster = unnumberedRoster(brief);
+  const on = [
+    ...(decisions > 0 ? [`sunday:${id}`] : roster && rosterNeedsYou(roster).length > 0 ? [`roster:${id}`] : []),
+    ...(decided.items.some(i => i.state !== "resolved" && i.finding.notification === "sent" && i.finding.position) ? [`answers:${id}`] : []),
+  ];
+  return { all: [`sunday:${id}`, `roster:${id}`, `answers:${id}`], on };
+}
+/** The Sunday card's rooms and follow-ups: each service's confirmed room overlaps on a line of its own, with its service. */
+function cardOperations(operations: SundayOperations | null, also: AlsoOperations | undefined) {
+  const found = (o: SundayOperations | null) => o && !o.stale ? o.result?.findings ?? [] : [];
+  const confirmed = (o: SundayOperations | null) => found(o).filter(f => f.kind === "room-overlap" && f.certainty === "confirmed").length;
+  const rooms = also ? [{ key: "rooms", service: also.first, count: confirmed(operations) },
+    ...also.also.map(o => ({ key: partKey(o.plan_id, "rooms"), service: o.service, count: confirmed(o.operations) }))] : undefined;
+  return { ops: { rooms: confirmed(operations), followUps: found(operations).filter(f => f.kind !== "room-overlap").length }, rooms };
+}
+/**
+ * The rooms and follow-ups lines a check couldn't read whole, each part on its own (a read failed, timed out or was cut
+ * short, or the check is out of date): their absence is no change (FLO-3488 F3). A part read whole with nothing found is
+ * read: its line's absence is a real none. A part left out of the check (another service holds the day's rooms) or never
+ * requested says nothing, so it is never unknown.
+ */
+export function unreadLines(operations: SundayOperations | null, also: AlsoOperations | undefined): string[] {
+  return [...partsUnread(operations), ...(also?.also ?? []).filter(o => partsUnread(o.operations).includes("rooms")).map(o => partKey(o.plan_id, "rooms"))];
+}
+/** A check Today can compare with what it showed: every Services read whole, and current (FLO-3488 F3). */
+export const briefReadWhole = (b: Pick<SundayBrief, "sources" | "stale" | "background_checks_unfinished">): boolean =>
+  b.sources.failed.length === 0 && !b.stale && !b.background_checks_unfinished;
+/**
+ * The numbers the Sunday card's decision lines say, by line (FLO-3488 F3), as Today works them out: what Services shows is
+ * kept as seen (App.tsx), so the next check is compared with it.
+ */
+export function sundayValues(items: Parameters<typeof decisionLines>[0], operations: SundayOperations | null, also: AlsoOperations | undefined): Record<string, number> {
+  const { ops, rooms } = cardOperations(operations, also);
+  return decisionLines(items, ops, "UTC", undefined, undefined, rooms, Infinity).values;
+}
+/** A plan whose times are spread over days is named as services ("These services have 2"); a weekend is one ("This weekend has 2"). */
+const severalDays = (d: DayWords) => d.kind === "spread";
 const NO_NAMES: Record<string, string> = {};
 const NO_DECISIONS: readonly SundayDecision[] = [];
 const NO_ENTRIES: readonly FeedbackEntry[] = [];
@@ -158,10 +217,28 @@ export const savedLine = (iso: string) => `Saved copy of the check from ${new Da
 export const START_TITLE = "Ozzie isn't set to start with this Mac";
 export const START_BODY = "Ozzie can only check Planning Center while it is running, so after this Mac restarts nothing is checked until you open it. Start Ozzie with this Mac?";
 
-export function TodayPage({ brief, onSunday, names = NO_NAMES, sundayDecisions = NO_DECISIONS, operations = null, watch = null, now: nowProp, zone: zoneProp, store = browserStore,
+export function TodayPage({ brief, onSunday, names = NO_NAMES, sundayDecisions = NO_DECISIONS, operations = null, watch = null, now: nowProp, zone: zoneProp, store: storeProp,
   feedback = null, example = false, church = null, calendar = null, regular = null, notConnected = null, asked = NO_ASKED, onSundayCard,
   startQuestion = null, finish = null, moment = null, waiting = null, checking = false, stuck = null, services = 1, serviceLess = null, choosePlan = null,
-  churchName = null, onFinding, skips = null, firstRead = null, notYours = null, startCards }: {
+  churchName = null, onFinding, skips = null, firstRead = null, notYours = null, startCards, onCheckNow = null, checkBusy = false, checkProblem = null,
+  alsoChecks = NO_CHECKS, alsoUnread = false }: {
+  /**
+   * Checks the watched service now: offered on the Sunday card when its check is older than the regular check's interval
+   * (FLO-3488 F2). Null where no check can be started from here (the fictional example, not connected).
+   */
+  onCheckNow?: (() => void) | null;
+  /** A check the person started is under way (Check now), and what went wrong with the last one, said beside Check now. */
+  checkBusy?: boolean; checkProblem?: string | null;
+  /**
+   * Each other service watched, its own check's time and its times (services-merge.ts keeps only the first service's): the
+   * Sunday card says the oldest check (F2), compares by the newest (F3), and is never set aside past any service's start (F9).
+   */
+  alsoChecks?: readonly AlsoCheck[];
+  /**
+   * Another service watched whose check isn't on the card (not read yet since Ozzie opened, failed, or still of a plan it
+   * moved on from): the card can't vouch for it, so Today says the picture isn't full and nothing about it leaves Today.
+   */
+  alsoUnread?: boolean;
   /** A phone's title line: the church in use, beside today's date (phone-native design 2). Null when none is known. */
   churchName?: string | null;
   /**
@@ -245,14 +322,22 @@ export function TodayPage({ brief, onSunday, names = NO_NAMES, sundayDecisions =
   // A phone shows the service's answer and its rows in place of the Sunday card (phone-today.tsx); the Mac is unchanged.
   const phone = onPhone();
   const now = nowProp ?? watch?.now ?? new Date().toISOString();
-  const zone = zoneProp ?? macZone();
+  // The example's email import is written in Eastern ("scheduled for 7:00 p.m."), and the Mac's page says all its times
+  // there, the header's too, with the zone named on a Mac on another (FLO-3488 F1). A service's own times stay on its
+  // church's clock, as everywhere. A phone keeps this Mac's (phone-today.tsx).
+  const zone = zoneProp ?? (example && !phone ? tz : macZone());
+  // The import's email and calendar are said on its own clock on a phone too, as before, so "tonight" is its evening.
+  const attentionZone = example && !zoneProp ? tz : zone;
+  const store = storeProp ?? (example ? exampleStore() : browserStore);
   const { controls, notice } = useFeedback(feedback, names);
   const entries = feedback?.entries ?? NO_ENTRIES;
   const shift = exampleNow();
-  const imported = useMemo(() => evaluateAttentionImport(exampleAttention(shift)), [shift]);
+  // The fictional import is read at the visit's own moment, on its day (FLO-3488 F1): never another day's "tonight".
+  const readAt = exampleMoment(nowProp ?? watch?.now);
+  const imported = useMemo(() => evaluateAttentionImport(exampleAttention(shift, readAt)), [shift, readAt]);
   // "This isn't right" sets an email-and-calendar finding aside for that import, before grouping and in the briefing.
   const report = useMemo(() => imported.ok ? { ...imported, findings: imported.findings.filter(f => !correctionFor(entries, attentionTarget(f))) } : imported, [imported, entries]);
-  const input = useMemo(() => exampleAttention(shift), [shift]);
+  const input = useMemo(() => exampleAttention(shift, readAt), [shift, readAt]);
   // Findings set aside by the person's Church rules are already out of the brief, so Sunday's count leaves them out too.
   const decided = useMemo(() => brief ? applyDecisions(brief, sundayDecisions) : null, [brief, sundayDecisions]);
   // With more than one service watched, each other service's own rooms and group meetings (services-merge.ts), counted
@@ -285,49 +370,116 @@ export function TodayPage({ brief, onSunday, names = NO_NAMES, sundayDecisions =
   // The same count as the Sunday page's headline and the sidebar: Services, rooms and follow-ups that need a decision.
   const sunday: TodaySunday | null = useMemo(() => brief && decided ? {
     plan_id: brief.plan.id, checked_at: brief.completed_at, decisions: withOthers(sundayShownCount(decided, operations), also?.also ?? []).decisions,
+    // Its first time still to come: Sunday's items are never set aside past it (FLO-3488 F9).
+    starts_at: firstStart([brief, ...alsoChecks], now),
     answers: [...new Set(decided.items.filter(i => i.state !== "resolved" && i.finding.notification === "sent")
       .flatMap(i => i.finding.position ? [roleWithService(i.finding.position.name, serviceOfTeam(i.finding.position.team_id, teamServices))] : []))],
     ...(roster ? { unknownNeed: { needsYou: rosterNeedsYou(roster).length > 0 } } : {}),
-  } : null, [brief, decided, operations, roster, teamServices, also]);
+  } : null, [brief, decided, operations, roster, teamServices, also, now, alsoChecks]);
   // Each decision named on the Sunday card (audit item 17), in the Sunday page's order, and Worth a look counted apart.
   const named = useMemo(() => {
     if (!decided) return null;
-    const found = (o: SundayOperations | null) => o && !o.stale ? o.result?.findings ?? [] : [];
-    const ops = found(operations);
-    const confirmed = (o: SundayOperations | null) => found(o).filter(f => f.kind === "room-overlap" && f.certainty === "confirmed").length;
-    // Each service's rooms on a line of its own, with its service, opening its own part of the Services page.
-    const rooms = also ? [{ key: "rooms", service: also.first, count: confirmed(operations) },
-      ...also.also.map(o => ({ key: partKey(o.plan_id, "rooms"), service: o.service, count: confirmed(o.operations) }))] : undefined;
+    const { ops, rooms } = cardOperations(operations, also);
     // A phone lists every one as a row (phone-today.tsx); the Mac's Sunday card names the first few.
-    const lines = decisionLines(decided.items, { rooms: confirmed(operations), followUps: ops.filter(f => f.kind !== "room-overlap").length },
-      brief?.time_zone ?? zone, words, teamServices, rooms, phone ? Infinity : DECISIONS_NAMED);
+    const lines = decisionLines(decided.items, ops, brief?.time_zone ?? zone, words, teamServices, rooms, phone ? Infinity : DECISIONS_NAMED);
     return { ...lines, looks: withOthers(sundayShownCount(decided, operations), also?.also ?? []).looks };
   }, [decided, operations, brief?.time_zone, zone, words, teamServices, also, phone]);
   const toCard = onSundayCard ?? (() => onSunday());
+  // What a newer check changed on the Sunday card since Today last showed it (FLO-3488 F3), until Services is opened.
+  const values = named?.values;
+  const checks = brief ? serviceChecks(brief.completed_at, alsoChecks) : null;
+  const unknown = useMemo(() => unreadLines(operations, also), [operations, also]);
+  const shownKey = brief && values ? JSON.stringify([brief.plan.id, checks, values, unknown]) : "";
+  // Kept as the card is drawn, so the marks are there from its first frame: showing the same check again changes nothing
+  // (compareShown), so this is safe to repeat. Worked out when the check or its numbers change, never on a tick of the clock.
+  // A check with a read that failed (timed out, cut short) is no change: what it lacks is unknown, never gone.
+  // A saved copy is a past check, never one that shows an item has left (Antigravity round 11).
+  const readWhole = Boolean(brief) && briefReadWhole(brief!) && brief!.mode !== "recording" && !alsoChecks.some(c => c.failed) && !alsoUnread;
+  const shownSunday: SundayShown | null = useMemo(() => brief && values && !phone && !readWhole ? memory.sundayShown() : brief && values && !phone ? memory.showSunday({ plan_id: brief.plan.id, checked_at: newestCheck(brief.completed_at, alsoChecks.map(c => c.completed_at)), values, checks: checks!, unknown }) : null,
+    [shownKey, memory, readWhole]);
+  const marks = shownSunday && brief && shownSunday.plan_id === brief.plan.id ? shownSunday.marks : {};
   const items = useMemo(() => todayItems({
     now, sunday, watch: watch?.view ?? null, firstSeen, regular, notConnected: Boolean(notConnected) && !example, noService: Boolean(serviceLess) && !notConnected, choosePlan: example ? null : choosePlan?.line ?? null,
-    attention: example && report.ok ? { findings: report.findings, messages: report.sources.filter(isMessage), evaluated_at: report.evaluated_at, zone: tz } : null,
+    attention: example && report.ok ? { findings: report.findings, messages: report.sources.filter(isMessage), evaluated_at: report.evaluated_at, zone: attentionZone } : null,
   }), [now, sunday, watch?.view, firstSeen, report, example, regular, notConnected, Boolean(serviceLess), choosePlan?.line]);
   const grouped = groupToday(items, setAside, now);
-
-  // Ages for items without a time of their own start when they are first on Today on this Mac.
-  const unseen = items.filter(i => (i.id.startsWith("sunday:") || i.id.startsWith("answers:")) && !firstSeen[i.id]).map(i => i.id).join("|");
+  // An item set aside past an hour before its deadline (set aside before the deadline was known, or before it moved
+  // earlier) has its stored time brought to that hour as soon as the deadline is known, and within that hour is back for
+  // good (FLO-3488 F9): a person who closes Ozzie meanwhile still finds it back by then, and it isn't hidden again later.
+  const dueBack = JSON.stringify(items.flatMap(i => { const cap = setAside[i.id] ? deadlineCap(i, setAside[i.id]!, now) : null; return cap ? [[i.id, cap]] : []; }));
   useEffect(() => {
-    const changed = memory.noteSeen(items.filter(i => i.id.startsWith("sunday:") || i.id.startsWith("answers:")).map(i => i.id), now);
+    const due = JSON.parse(dueBack) as [string, string][];
+    if (!due.length) return;
+    let next: Record<string, string> | null = null;
+    for (const [id, cap] of due) next = cap === "back" ? memory.bringBack(id) : memory.setAsideUntil(id, cap, now);
+    if (next) setSetAside(next);
+  }, [dueBack, memory, now]);
+  // Another memory (the example opened or left while Today stays on screen): what is kept is that memory's own.
+  const memoryShown = useRef(memory);
+  useEffect(() => {
+    if (memoryShown.current === memory) return;
+    memoryShown.current = memory;
+    setSetAside(memory.setAside()); setFirstSeen(memory.firstSeen()); setJustAside(null);
+  }, [memory]);
+
+  // Ages for items without a time of their own start when they are first on Today on this Mac, and again when one comes
+  // back after time away (FLO-3488 F19).
+  // The Sunday's own items (its card, its roster, its answers) are missing for an out-of-date, failed or unloaded check, or
+  // one whose rooms or follow-ups couldn't be read, only because it says nothing: they haven't left (Fable, Antigravity
+  // round 8 and 9).
+  // A line unread now that was unread when the item was last on Today too (a part refused on every check) never held it
+  // there, so its going is sure (Fable round 10).
+  const onToday = items.filter(i => i.onToday).map(i => i.id).join("|");
+  const unknownKey = unknown.join("\n");
+  useEffect(() => {
+    const unread = unknownKey ? unknownKey.split("\n") : [];
+    const changed = memory.noteSeen(onToday ? onToday.split("|") : [], now,
+      (id, then) => SUNDAY_ITEM.test(id) && (!readWhole || unread.some(k => !then.includes(k))), unread);
     if (changed) setFirstSeen(changed);
-    // Runs when an item first appears (`unseen` changes), not on every tick of `now`.
-  }, [unseen, memory]);
+    // Runs when what is on Today changes, or what a check read, not on every tick of `now`.
+  }, [onToday, memory, readWhole, unknownKey]);
   // After setting an item aside or bringing it back, focus lands on its group's heading rather than nowhere.
   useEffect(() => { if (focusGroup) { headings.current[focusGroup]?.focus(); setFocusGroup(null); } }, [focusGroup]);
 
   // "Preview this briefing" on the morning briefing's card: which responsibility's preview is open.
   const [previewing, setPreviewing] = useState<string | null>(null);
+  // The item just set aside: one line where its card was, with Undo, until the next action or about 10 seconds (FLO-3488
+  // F10), so a sighted person sees it worked. The set-aside list below has it all along; the announcement stays.
+  const [justAside, setJustAside] = useState<{ item: TodayItem; until: string } | null>(null);
+  useEffect(() => {
+    if (!justAside) return;
+    const done = () => setJustAside(null);
+    // Folded by time while the keyboard is on its Undo: the keyboard goes to the group's heading, without moving the page.
+    const timer = setTimeout(() => {
+      if ((document.activeElement as { closest?: (s: string) => unknown } | null)?.closest?.(".today-just-aside")) headings.current[GROUP_OF[justAside.item.state]]?.focus({ preventScroll: true });
+      done();
+    }, JUST_ASIDE_MS);
+    // The next press or key anywhere else folds it away; its own Undo does its own thing first.
+    // After a click, never on the press: the line going away moves what is under the pointer before the click lands.
+    const away = (e: Event) => { if (!(e.target as { closest?: (s: string) => unknown } | null)?.closest?.(".today-just-aside")) done(); };
+    document.addEventListener("click", away, true);
+    document.addEventListener("keydown", away, true);
+    return () => { clearTimeout(timer); document.removeEventListener("click", away, true); document.removeEventListener("keydown", away, true); };
+  }, [justAside]);
   const putAside = (item: TodayItem, until: string) => {
     setSetAside(memory.setAsideUntil(item.id, until, now));
     setAnnouncement(`Set aside. ${backText(until, now, zone)}.`);
-    setFocusGroup(GROUP_OF[item.state]);
+    // A phone's Today keeps its own (phone-today.tsx): the keyboard goes to the group's heading. On the Mac it goes to the
+    // line's Undo, where the card was, so the page stays where the person was looking.
+    if (phone) setFocusGroup(GROUP_OF[item.state]);
+    else setJustAside({ item, until });
   };
+  // The line stays only while its item is still set aside: decided elsewhere, or back by its deadline, it folds, and a
+  // keyboard left with nowhere goes to the group's heading (FLO-3488 review).
+  const asideGone = justAside !== null && !grouped.setAside.some(e => e.item.id === justAside.item.id);
+  useEffect(() => {
+    if (!asideGone || !justAside) return;
+    const active = document.activeElement as (Element & { closest?: (s: string) => unknown }) | null;
+    if (!active || active === document.body || active.closest?.(".today-just-aside")) headings.current[GROUP_OF[justAside.item.state]]?.focus({ preventScroll: true });
+    setJustAside(null);
+  }, [asideGone, justAside]);
   const bringBack = (item: TodayItem) => {
+    setJustAside(null);
     setSetAside(memory.bringBack(item.id));
     const group = GROUP_OF[item.state];
     setAnnouncement(`Back in ${GROUPS[group].title}.`);
@@ -337,23 +489,60 @@ export function TodayPage({ brief, onSunday, names = NO_NAMES, sundayDecisions =
   const flagged = new Set(report.ok ? report.findings.flatMap(f => f.source_ids) : []);
   const injected = input.assertions.filter(a => a.kind === "untrusted-instruction");
   const quiet = report.ok ? report.sources.filter(s => !flagged.has(s.id) && !injected.some(a => a.message_id === s.id)) : [];
-  const choices = setAsideChoices(now, zone);
   const open = watch?.onOpen ?? ((page: "sunday" | "automatic" | "connection") => { if (page === "sunday") onSunday(); });
   // Thursday's briefing carries the full Sunday Ready brief from the Sunday on screen (NoticedCard shows it only there).
   const sundayReady = <SundayReadyBrief brief={brief} decisions={sundayDecisions} operations={operations} names={names} onSunday={onSunday} />;
 
-  /** Setting an item aside, for one that waits on the person: its choices, each described by the item's title. */
-  const laterFor = (item: TodayItem, titleId: string) => CAN_SET_ASIDE[GROUP_OF[item.state]] && choices.length > 0 && <div className="today-later" role="group" aria-label="Set aside">
-    {choices.map(c => <button key={c.label} type="button" className="btn btn-quiet btn-sm" aria-describedby={titleId} onClick={() => putAside(item, c.until)}>
-      <Icon name="clock" small />{c.label}</button>)}
-  </div>;
+  /**
+   * Setting an item aside, for one that waits on the person: its choices, each described by the item's title, and none
+   * that would bring it back after its deadline (FLO-3488 F9).
+   */
+  const laterFor = (item: TodayItem, titleId: string) => {
+    const choices = CAN_SET_ASIDE[GROUP_OF[item.state]] ? setAsideChoices(now, zone, item.deadline ?? null) : [];
+    return choices.length > 0 && <div className="today-later" role="group" aria-label="Set aside">
+      {choices.map(c => <button key={c.label} type="button" className="btn btn-quiet btn-sm" aria-describedby={titleId} onClick={() => putAside(item, c.until)}>
+        <Icon name="clock" small />{c.label}</button>)}
+    </div>;
+  };
+  /** Where a service was read, and when (FLO-3488 F2): "Planning Center Services · Checked 8:06 AM", in one run of words. */
+  const checkedAt = brief ? oldestCheck(brief.completed_at, alsoChecks.map(c => c.completed_at)) : null;
+  const old = checkedAt ? checkIsOld(checkedAt, now, regular) : false;
+  const where = checkedAt ? `${w.services} · ${checkedText(checkedAt, now, zone)}` : w.services;
+  // After Check now succeeds its button goes: focus moves to the new time, which a screen reader then says (FLO-3488 F2).
+  const whereRef = useRef<HTMLSpanElement | null>(null);
+  const checkFocused = useRef(false);
+  // Check now is offered for an old check or one that failed, and stays while the check it started runs (starting it clears
+  // the last problem): pressed for a failed check, it says "Checking now…" and keeps focus (Fable, Antigravity round 11).
+  const busyNow = Boolean(regular?.running || checkBusy);
+  const offered = useRef(false);
+  const offering = old || Boolean(checkProblem) || (busyNow && offered.current);
+  offered.current = offering;
+  useEffect(() => {
+    if (offering || !checkFocused.current) return;
+    checkFocused.current = false;
+    const active = typeof document === "undefined" ? null : document.activeElement;
+    // On the calm line the time goes with the button: the keyboard goes to the group's heading then.
+    if (!active || active === document.body) (whereRef.current ?? headings.current.attention)?.focus({ preventScroll: true });
+  }, [offering]);
+  const whereSpan = <span ref={whereRef} tabIndex={onCheckNow ? -1 : undefined} className={`find-where${old ? " is-old" : ""}`}>{where}</span>;
+  // An old check says so in the attention colour, with a way to check now; while a check runs, the button says so and
+  // keeps focus, and one that went wrong says why here, where it was started, as a status a screen reader hears.
+  // A check that failed offers it too, though the check shown is recent: another service's may be the one that failed.
+  const checkNow = offering && (onCheckNow ? <><button type="button" className="btn btn-quiet btn-sm" aria-disabled={busyNow || undefined}
+      onBlur={e => { if (e.relatedTarget !== null) checkFocused.current = false; }}
+      onClick={busyNow ? undefined : () => { checkFocused.current = true; onCheckNow(); }}>{busyNow ? CHECKING_NOW : "Check now"}</button>
+      <span role="status" className="small today-check-problem">{busyNow ? "" : checkProblem}</span></>
+    : busyNow && <span className="small find-checking">{CHECKING_NOW}</span>);
+  // Lines past the named ones that a newer check changed or added are counted, so no change goes unsaid (FLO-3488 F3).
+  // Counted in decisions, as "more" is: a rooms or follow-ups line stands for its number of them.
+  const hiddenMarks = named ? Object.keys(marks).reduce((n, k) => n + (named.hidden[k] ?? 0), 0) : 0;
   const card = (item: TodayItem) => {
     const titleId = `today-${item.id.replace(/[^\w-]/gu, "-")}`;
     const age = item.clock ? ageText(item, item.clock.now, item.clock.zone) : ageText(item, now, zone);
     const later = laterFor(item, titleId);
     const s = item.subject;
     switch (s.type) {
-      case "email": return <EmailCard key={item.id} finding={s.finding} sources={report.ok ? report.sources : []} titleId={titleId} age={age} feedback={controls}>
+      case "email": return <EmailCard key={item.id} finding={s.finding} sources={report.ok ? report.sources : []} titleId={titleId} age={age} now={now} zone={attentionZone} feedback={controls}>
         <p className="small fictional-note"><Icon name="info" small />Fictional import: invented email and calendar records for “{input.workspace_id === "harbor" ? "Harbor Example Church" : input.workspace_id}”. Not a connected mailbox.</p>
         {later}</EmailCard>;
       case "sunday": {
@@ -363,15 +552,17 @@ export function TodayPage({ brief, onSunday, names = NO_NAMES, sundayDecisions =
         return <article key={item.id} className="find" aria-labelledby={titleId}>
           <div className="find-top"><span className="badge b-attn" aria-hidden="true"><Icon name="flag" small />Needs a decision</span>
             {s.noticed?.overnight && <span className="badge b-muted"><Icon name="clock" small />Overnight</span>}
-            <span className="find-where">{w.services}</span>{age && <span className="find-age">{age}</span>}</div>
+            {whereSpan}{checkNow}{age && <span className="find-age">{age}</span>}</div>
           <h3 id={titleId} className="find-title">{itemTitle(item, now, words, w, null, services > 1)}<HeadStatus words="Needs a decision" /></h3>
           {/* Keep Sunday covered's write-up of its run leads the card, or says quietly why there is none (audit item 6). */}
           {s.noticed && <WriteUpBlock item={s.noticed} writeup={s.writeup} names={names} now={now} />}
-          {named && named.named.length > 0 && <ul className="list today-decisions">{named.named.map((l, i) => <li key={l.key}>
-            <span id={`${titleId}-d${i}`}>{l.text}</span>
+          {named && named.named.length > 0 && <ul className="list today-decisions">{named.named.map((l, i) => <li key={l.slot ?? l.key}>
+            {/* A line a newer check changed or added says so, until Services is opened (FLO-3488 F3). */}
+            <span id={`${titleId}-d${i}`}>{l.text}{marks[l.slot ?? l.key] && <>{" "}<span className="badge b-attn today-mark">{markText(marks[l.slot ?? l.key]!, now, zone)}</span></>}</span>
             <button type="button" className="btn btn-quiet btn-sm" aria-describedby={`${titleId}-d${i}`} onClick={() => toCard(l.key)}>{l.people ? "See who could help" : `Open in ${SERVICES_PAGE}`}</button>
           </li>)}</ul>}
-          {named && named.more > 0 && <p className="small">And {named.more} more on {services > 1 ? pageRef() : dayName(words)}.</p>}
+          {named && named.more > 0 && <p className="small">And {named.more} more on {services > 1 ? pageRef() : dayName(words)}{hiddenMarks > 0
+            ? `, ${hiddenMarks} of them new or changed since an earlier check` : ""}.</p>}
           {named && named.looks > 0 && <p className="small today-looks">Also {named.looks === 1 ? "1 thing" : `${named.looks} things`} worth a look on {services > 1 ? pageRef() : dayName(words)}.</p>}
           {s.noticed && <p className="find-body">Ozzie noticed this at {whenText(s.noticed.at, now)} while keeping an eye on {SERVICES}.</p>}
           {changes.length > 0 && <ul className="list">{changes.map(c => <li key={c}><Icon name="dot" small />{c}</li>)}</ul>}
@@ -384,7 +575,7 @@ export function TodayPage({ brief, onSunday, names = NO_NAMES, sundayDecisions =
       // A church system that doesn't share how many people each role needs: what is known, and what needs a look.
       case "roster": return roster && <article key={item.id} className="find" aria-labelledby={titleId}>
         <div className="find-top"><span className="badge b-look" aria-hidden="true"><Icon name="eye" small />Worth a look</span>
-          <span className="find-where">{w.services}</span>{age && <span className="find-age">{age}</span>}</div>
+          {phone ? <span className="find-where">{w.services}</span> : <>{whereSpan}{checkNow}</>}{age && <span className="find-age">{age}</span>}</div>
         <h3 id={titleId} className="find-title">{itemTitle(item, now, words, w, roster, services > 1)}<HeadStatus words="Worth a look" /></h3>
         <ul className="list today-decisions">{rosterNeedsYou(roster).map(r => <li key={r.position_id}><span>{needsYouLine(r, names)}</span></li>)}</ul>
         <p className="find-body">{brief?.source ?? w.name} doesn't share how many people each role needs, so Ozzie can't say whether {words.thisOne} is covered.</p>
@@ -448,7 +639,7 @@ export function TodayPage({ brief, onSunday, names = NO_NAMES, sundayDecisions =
         </article>;
       }
       // A job paused by a switch of church: its one question, answered here or on Keeping watch.
-      case "job-question": return <SwitchQuestionCard key={item.id} question={s.question} runner={watch?.runner ?? {}}
+      case "job-question": return <SwitchQuestionCard key={item.id} question={s.question} runner={watch?.runner ?? {}} age={age}
         onAnswered={() => setFocusGroup(GROUP_OF[item.state])}>{later}</SwitchQuestionCard>;
       case "answers": return <article key={item.id} className="find" aria-labelledby={titleId}>
         <div className="find-top"><span className="badge b-muted"><Icon name="clock" small />Waiting for an answer</span>
@@ -465,20 +656,37 @@ export function TodayPage({ brief, onSunday, names = NO_NAMES, sundayDecisions =
     // the first read fills the answer in, neither is the card saying the service hasn't been checked yet.
     const shown = grouped[id].filter(i => !(phoneAnswer && i.subject.type === "sunday") && !(phone && firstRead && i.subject.type === "sunday-unchecked"));
     if (phone && shown.length === 0 && !extra) return null;
+    // The item just set aside keeps its place for a moment, as one line with Undo (FLO-3488 F10).
+    const here = justAside && !asideGone && GROUP_OF[justAside.item.state] === id ? justAside : null;
+    const place = here ? items.filter(i => i.id === here.item.id || shown.includes(i)) : shown;
     return <section key={id} className={`today-group today-${id}`} aria-labelledby={`today-group-${id}`}>
+      {/* Needs your attention has no count beside it: the lede counts its decisions (FLO-3488 F4). Elsewhere the count is
+          said after a pause, never run into the title (F17). */}
       <h2 id={`today-group-${id}`} className="h3 today-group-h" tabIndex={-1} ref={el => { headings.current[id] = el; }}>
-        {GROUPS[id].title}<span className="today-count">{countText(shown.length)}</span></h2>
-      {shown.length === 0 && <p className="today-empty">{id === "progress" ? progressEmptyText(regular, example, w) : GROUPS[id].empty}</p>}
-      {shown.map(card)}
+        {GROUPS[id].title}{(id !== "attention" || phone) && <span className="today-count"><span className="sr-only">, </span>{countText(shown.length)}</span>}</h2>
+      {shown.length === 0 && !here && <p className="today-empty">{id === "progress" ? progressEmptyText(regular, example, w)
+        : id === "attention" && (limited || sunday?.unknownNeed) ? "Nothing Ozzie can check needs your attention right now." : GROUPS[id].empty}</p>}
+      {place.map(i => here && i.id === here.item.id ? <JustAside key={`aside-${i.id}`} until={here.until} now={now} zone={zone} onUndo={() => bringBack(i)} /> : card(i))}
       {extra}
     </section>;
   };
 
   // Never "nothing needs a decision" for a church system that doesn't share how many people each role needs (round 5):
   // what is known, and that Ozzie can't say whether it is covered. The card above says it when someone needs a look.
+  // A check out of date or read in part (its Services, its rooms or follow-ups, or another service's check) can't vouch for
+  // "nothing": the lede and the empty attention line say what Ozzie can check, as the calm line says why (Fable round 9,
+  // Antigravity round 10).
+  const partUnread = unknown.length > 0 || alsoUnread;
+  // A saved copy that is old is out of date as a live check is (Antigravity round 11).
+  const limitBrief = brief && brief.mode === "recording" && old ? { ...brief, stale: true } : brief;
+  const limited = Boolean(limitBrief && (checkLimit(limitBrief, words) || partUnread));
   const sundayCalm = brief && sunday && sunday.decisions === 0 && !sunday.unknownNeed?.needsYou && <><p className="today-calm"><Icon name="sun" small />
-    <span>{roster ? `On ${dayName(words)}, ${lowerFirst(rosterSummary(roster))} ${brief.source ?? w.name} doesn't share how many people each role needs, so Ozzie can't say whether ${words.thisOne} is covered.`
-      : services > 1 ? "Nothing in your services needs a decision." : `Nothing on ${dayName(words)} needs a decision.`}</span><button type="button" className="btn btn-quiet btn-sm" onClick={onSunday}>{OPEN_SERVICES}</button></p>
+    <span>{checkLimit(limitBrief, words) ?? (partUnread ? partNotChecked(words) : roster ? `On ${dayName(words)}, ${lowerFirst(rosterSummary(roster))} ${brief.source ?? w.name} doesn't share how many people each role needs, so Ozzie can't say whether ${words.thisOne} is covered.`
+      : services > 1 ? "Nothing in your services needs a decision." : `Nothing on ${dayName(words)} needs a decision.`)}</span>
+    {/* As of an old check, or one out of date, that says when it was, as the card would (FLO-3488 F2). A check out of date
+        or read in part says so, as Services' lede does (checkLimit), never "nothing needs a decision" (Fable, Antigravity
+        rounds 8 and 9). */}
+    {!phone && (old || onCheckNow || brief.stale) && <>{whereSpan}{checkNow}</>}<button type="button" className="btn btn-quiet btn-sm" onClick={onSunday}>{OPEN_SERVICES}</button></p>
     {/* With no Sunday card, what the leader said they'd send is said here instead. */}
     {asked.length > 0 && <div className="stack-tight">{asked.map(l => <AskedNote key={l.key + l.person_id} line={l} onUndone={() => setFocusGroup("attention")} />)}</div>}</>;
   // On a phone the Sunday card isn't drawn (its answer and rows lead the page), so the Keep Sunday covered report folded
@@ -504,6 +712,23 @@ export function TodayPage({ brief, onSunday, names = NO_NAMES, sundayDecisions =
     source={brief.mode === "recording" ? savedLine(brief.completed_at)
       : `${brief.source ?? w.name} · Checked ${new Date(brief.completed_at).toLocaleString("en-US", { weekday: "short", hour: "numeric", minute: "2-digit" })}`}
     onRow={onFinding ?? toCard} onServices={onSunday} asked={asked} report={phoneReport} skips={skips} title={phoneTitle} afterAnswer={startCards?.(phoneTitle)} /> : null;
+  /**
+   * The decisions the lede names, as the cards count them (FLO-3488 F4): the email's event by its day ("Tonight's volunteer
+   * orientation needs a decision"), and Sunday's count, the same number as its card and the Services count in the sidebar.
+   */
+  const ledeDecision = (item: TodayItem): LedeDecision | null => {
+    const s = item.subject;
+    if (s.type === "sunday") return services > 1 ? { subject: "Your services", n: s.decisions, plural: true } : { subject: DayName(words), n: s.decisions, plural: severalDays(words) };
+    if (s.type !== "email" || s.finding.uncertain) return null;
+    const event = report.ok ? report.sources.find(x => !isMessage(x) && s.finding.source_ids.includes(x.id)) as CalendarEvent | undefined : undefined;
+    if (!event) return { subject: "An email" };
+    const what = `${event.title.charAt(0).toLowerCase()}${event.title.slice(1)}`;
+    // Named by its day only while it is still to come and within the week ("Tonight's", "Saturday's"); once it has started,
+    // or further off, by what it is, so the lede never says "tonight's" of one that has passed.
+    const day = eventDayText(event.start_at, now, attentionZone);
+    if (Date.parse(event.start_at) <= Date.parse(now) || day.includes(",")) return { subject: `The ${what}` };
+    return { subject: `${day.charAt(0).toUpperCase()}${day.slice(1)}'s ${what}` };
+  };
   const progressMore = watch && <div className="today-more">
     <button type="button" className="btn btn-quiet btn-sm" onClick={watch.onAutomatic}>
       {grouped.progress.some(i => i.subject.type === "watching") ? "Change what Ozzie keeps an eye on" : "See what Ozzie can keep an eye on"}</button></div>;
@@ -511,9 +736,9 @@ export function TodayPage({ brief, onSunday, names = NO_NAMES, sundayDecisions =
   return <div className={`col today${phone ? " phone-today" : ""}`}>
     {phone ? <div className="phone-title"><h1 className="h1" ref={phoneTitle} tabIndex={-1}>Today</h1><p className="phone-sub">{[churchName, day(now, zone)].filter(Boolean).join(" · ")}</p>
       {notYours && <button type="button" className="btn btn-quiet btn-sm phone-not-yours" onClick={notYours}>{NOT_YOUR_CHURCH}</button>}</div>
-      : <><p className="eyebrow">{`${day(now, zone)} · ${clock(now, zone)}`}</p>
+      : <><p className="eyebrow">{`${day(now, zone)} · ${clock(now, zone)}${example && !zoneProp && macZone() !== zone ? ` ${zoneName(now, zone)}` : ""}`}</p>
         <h1 className="h1">What needs you today</h1>
-        <p className="lede">{ledeText(grouped, Boolean(sunday?.unknownNeed))}</p></>}
+        <p className="lede">{ledeText(grouped, Boolean(sunday?.unknownNeed) || limited, ledeDecision)}</p></>}
     {/* A phone's answer comes first, under the title (owner decision 2026-12-09, design 2); the Mac never draws it. */}
     {phone && firstRead ? firstRead : phoneAnswer}
     {serviceLess}
@@ -551,7 +776,7 @@ export function TodayPage({ brief, onSunday, names = NO_NAMES, sundayDecisions =
     {/* The service's times on the church's own clock, as the cards above say them (round 3: they differed when the
         church's zone isn't this Mac's). */}
     {/* On a phone the written briefing only (issue 76): the voice is the Mac's own (local_tools.rs `/usr/bin/say`). */}
-    {spoken && !serviceLess && !(notConnected && !example && !brief) && <BriefingPanel input={spoken} names={names} attentionTimeZone={tz} phone={onPhone()}
+    {spoken && !serviceLess && !(notConnected && !example && !brief) && <BriefingPanel input={spoken} names={names} attentionTimeZone={attentionZone} checkedTimeZone={zone} phone={onPhone()}
       {...(brief?.time_zone && isTimeZone(brief.time_zone) ? { timeZone: brief.time_zone } : {})} />}
 
     {example && injected.length > 0 && <section className="find guarded" aria-labelledby="today-ignored">
@@ -564,10 +789,23 @@ export function TodayPage({ brief, onSunday, names = NO_NAMES, sundayDecisions =
       <h2 id="today-quiet" className="h3">Read, nothing needed from you</h2>
       <ul className="list">{quiet.map(s => <li key={s.id}><Icon name="check" small />{isMessage(s)
         ? <>Email “{s.subject}”: {input.assertions.find(a => a.message_id === s.id)?.anchor.quote ?? "no action found."}</>
-        : <>{s.title}, {day(s.start_at, tz)} at {clock(s.start_at, tz)}: no change.</>}</li>)}</ul>
+        : <>{s.title}, {day(s.start_at, attentionZone)} at {clock(s.start_at, attentionZone)}: no change.</>}</li>)}</ul>
       <p className="small">Fictional import. Nothing was marked read, moved, archived or answered.</p>
     </section>}
   </div>;
+}
+
+const CHECKING_NOW = "Checking now…";
+/** How long the line left where a set-aside card was stays, unless the person does something else first. */
+export const JUST_ASIDE_MS = 10_000;
+/** The line left where a card was set aside (FLO-3488 F10): when it comes back, and Undo. */
+function JustAside({ until, now, zone, onUndo }: { until: string; now: string; zone: string; onUndo: () => void }) {
+  const undo = useRef<HTMLButtonElement | null>(null);
+  const said = useId();
+  useEffect(() => { undo.current?.focus(); }, []);
+  // Undo says what it undoes: "Undo, Set aside. Back tomorrow." (FLO-3488 review).
+  return <p className="today-just-aside small"><Icon name="clock" small /><span id={said}>{`Set aside. ${backText(until, now, zone)}.`}</span>
+    <button ref={undo} type="button" className="btn btn-quiet btn-sm" aria-describedby={said} onClick={onUndo}>Undo</button></p>;
 }
 
 /** What's set aside, folded away, each with when it comes back and a way to bring it back now. */
@@ -576,7 +814,7 @@ function SetAsideList({ entries, now, zone, title, onBack }: {
 }) {
   const id = useId();
   return <details className="today-aside">
-    <summary><Icon name="chev" small />Set aside for now<span className="today-count">{countText(entries.length)}</span></summary>
+    <summary><Icon name="chev" small />Set aside for now<span className="today-count"><span className="sr-only">, </span>{countText(entries.length)}</span></summary>
     <ul className="list">{entries.map(({ item, until }) => <li key={item.id}>
       <Icon name="clock" small /><span className="today-aside-t" id={`${id}-${item.id.replace(/[^\w-]/gu, "-")}`}>{title(item)}</span>
       <span className="small">{backText(until, now, zone)}</span>

@@ -160,7 +160,9 @@ export interface PhoneSkips {
   undo: (key: string) => void;
   /** Counts each "Skip it": the keyboard goes to the Skipped line's heading once the sheet closes over it. */
   landed: number;
-  /** After Undo and close, return the keyboard to the replacement row, even if it is still skipped. */
+  /** Counts each close of a finding's sheet by ×, Back, the dimmed page or a save that hides it. When what had the keyboard
+   * before the sheet opened is gone, it goes to the row as Today draws it now (even a replacement row, or one still
+   * skipped), else the Skipped heading, else the page's title. */
   back?: { key: string; n: number } | null;
 }
 type Tone = "decision" | "look";
@@ -233,11 +235,20 @@ export function PhoneAnswer({ brief, items, lines, decisions, looks, names, word
     if (n === `s${SKIPPED_SHOWN}`) firstMore.current = b;
   };
   const back = useRef(skips?.back?.n ?? 0);
+  // The row button a sheet was last opened from, to tell after it closes whether that row is still the one Today shows.
+  const tapped = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
     const b = skips?.back;
     if (!b || b.n === back.current) return;
     back.current = b.n;
-    (opens.current.get(b.key) ?? (skipped(b.key) ? heads.current.skipped : null) ?? title?.current)?.focus();
+    // The sheet has already given the keyboard back to what had it when it opened, and nothing more is done while that
+    // is still on the page, or while the row it was opened from is still the one shown: a second move would scroll the
+    // page. On an iPhone a tap takes the keyboard from everything without giving it to the row, so the page itself has
+    // it. Only when the row was hidden or drawn again is it found here by its key.
+    const had = document.activeElement, row = opens.current.get(b.key);
+    if (had && had !== document.body && document.body.contains(had)) return;
+    if (row && row === tapped.current) return;
+    (row ?? (skipped(b.key) ? heads.current.skipped : null) ?? title?.current)?.focus();
   }, [skips?.back?.n]);
   // A row's words are beside its button, never in it: a finding's title can name someone, and no name may be in a
   // button's words while a field is on the page (Today's "Include names"), which Android's Autofill reads (privacy review
@@ -247,7 +258,7 @@ export function PhoneAnswer({ brief, items, lines, decisions, looks, names, word
     <span className="phone-row-text"><span id={`${id}-${n}`} className="phone-row-title">{title}</span>
       {meta && <span id={`${id}-${n}-m`} className="phone-row-meta">{meta}</span>}</span>
     {before}
-    <button type="button" className="phone-row-open" ref={opener(key, n)} aria-describedby={meta ? `${id}-${n} ${id}-${n}-m` : `${id}-${n}`} onClick={open}>
+    <button type="button" className="phone-row-open" ref={opener(key, n)} aria-describedby={meta ? `${id}-${n} ${id}-${n}-m` : `${id}-${n}`} onClick={() => { tapped.current = opens.current.get(key) ?? null; open(); }}>
       <span className="sr-only">{OPEN_ROW}</span><Icon name="chev" /></button>
   </li>;
   return <>
