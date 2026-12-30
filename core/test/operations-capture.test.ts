@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { capturePlanDate, captureRooms, operationsFromCapture, operationsNotChecked, partsReadWhole, partsUnread, roomsReadComplete, sundayOperations, type OperationsOptions } from "../src/operations-capture.js";
+import { capturePlanDate, captureRooms, groupsReadWhole, operationsFromCapture, operationsNotChecked, partsReadWhole, partsUnread, roomsReadComplete, sundayOperations, type OperationsOptions } from "../src/operations-capture.js";
 import {
   FICTIONAL_CARDS, FICTIONAL_GROUP, FICTIONAL_ROOM, FICTIONAL_STEP, FICTIONAL_TIME_ZONE, FICTIONAL_WINDOW, FICTIONAL_WORKFLOW,
   fictionalOperations, withFictionalOperations, withFictionalOperationsOff,
@@ -250,6 +250,20 @@ describe("rooms, follow-ups and group meetings from the capture", () => {
     const unread = capture();
     unread.reads = unread.reads.filter(r => !(r.collection === "groups_person_memberships" && r.groups_person_id === PEOPLE.greeterConfirmed));
     expect(ops(unread).not_checked).toContain("Group meetings for 1 person: not read.");
+  });
+
+  it("group meetings: someone serving on the plan's other day too isn't known to be free of a clash (Codex review 6, M8)", () => {
+    const twoDays = (type: string) => {
+      const c = capture();
+      const add = (o: { data: unknown[] }) => o.data.push({ type: "PlanTime", id: "9002", attributes: { starts_at: "2026-11-23T23:00:00Z", ends_at: "2026-11-24T00:30:00Z", time_type: type } });
+      edit(c, "plan_times", r => add(r.body as never));
+      return edit(c, "team_members", r => { for (const m of r.body!.data as { relationships: { times: { data: unknown[] } } }[]) m.relationships.times.data.push({ type: "PlanTime", id: "9002" }); });
+    };
+    expect(groupsReadWhole(ops())).toBe(true);
+    expect(groupsReadWhole(ops(twoDays("service")))).toBe(false);
+    expect(groupsReadWhole(ops(twoDays("rehearsal")))).toBe(true);
+    // What was found on the day read is still said.
+    expect(ops(twoDays("service")).group_meetings.map(m => m.person_id)).toEqual(ops().group_meetings.map(m => m.person_id));
   });
 
   it("keeps ids and intervals only: no person or room names in the evaluated result or group meetings", () => {

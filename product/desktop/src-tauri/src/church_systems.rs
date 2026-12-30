@@ -540,6 +540,7 @@ pub(crate) fn check_with(
         (System::Genesis, _) => genesis::check(http, clock, zones, &key, &church, zone.as_ref()),
         _ => return failed("bad-id"),
     };
+    let _handing = read.is_ok().then(|| names.handing_over());
     if let Ok(capture) = &read {
         let read_names: Vec<String> = capture
             .names()
@@ -852,6 +853,8 @@ pub async fn church_system_check(
                 &SystemZones,
                 &names,
             );
+            // Still on its way to the page while it is saved, however long that takes (Codex review 52).
+            let _handing = checked.capture.is_some().then(|| names.handing_over());
             // Kept on this Mac for when the system can't be reached (best effort: the check itself is done), unless the
             // church was let go of while this check ran.
             if let (Some(json), Ok(dir)) = (&checked.capture, saved_dir(&app))
@@ -1110,6 +1113,7 @@ pub(crate) fn load_check(
     {
         return failed("invalid-response");
     }
+    let _handing = names.handing_over();
     let read_names: Vec<String> = capture
         .names()
         .values()

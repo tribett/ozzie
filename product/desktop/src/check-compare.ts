@@ -5,7 +5,7 @@
 // 2.1, slice 3) runs the very same code, bundled (engine/closed-run.ts), so the two can never decide differently. No page,
 // storage, network or clock: the time comes in as `now`.
 import type { SundayCapture, SundayRules } from "../../../core/src/sunday-capture.js";
-import type { Finding } from "../../../core/src/sunday-brief.js";
+import { plainKey, type Finding } from "../../../core/src/sunday-brief.js";
 import { changeStillHolds, compareSundayCheck, DEFAULT_URGENT_WITHIN_HOURS, type SundayChange, type SundayCheckMemory, type SundayCheckRecord } from "../../../core/src/sunday-changes.js";
 import {
   DEFAULT_QUIET_HOURS, DEFAULT_SCHEDULE, holdNotice, noticeDecision, parseClock, settledQuietHours, type QuietHours, type RunTrigger, type ScheduleState,
@@ -65,7 +65,14 @@ export interface HistoryEntry {
   notice?: "sent" | "held" | "sent-later" | "in-app" | "unavailable" | "briefing" | "handed" | "responsibility" | "none";
   scheduled_for?: string;
   problem?: string;
+  /** With a held notice: the last local date of the plan it is about, past which it is no longer told (proactive.ts, issue 229). */
+  last_day?: { date: string; zone: string };
+  /** The church it is about (CheckDigest `owner`): shown, counted and told only while Ozzie uses that one (Codex review 18, C1). */
+  church?: string;
+  /** Not seen when the list was opened for another church (proactive.ts markSeen): new again once its own is back. */
+  unseen?: true;
 }
+/** How many entries are kept of each church. */
 export const HISTORY_LIMIT = 20;
 
 export function readJson<T>(store: KeyValueStore, key: string): T | null {
@@ -102,7 +109,39 @@ export const validSchedule = (s: ScheduleState | null): s is ScheduleState =>
   s !== null && typeof s === "object" && s.version === 1 && typeof s.paused === "boolean" && typeof s.failures === "number";
 export const scheduleText = (schedule: ScheduleState) => JSON.stringify(schedule);
 export const historyText = (entries: readonly HistoryEntry[]) => JSON.stringify({ version: 1, entries });
-export const readHistory = (store: KeyValueStore, key: string): HistoryEntry[] => readJson<{ version: 1; entries: HistoryEntry[] }>(store, key)?.entries ?? [];
+/** The churches the Sundays kept are of. */
+const churchesIn = (sundays: Record<string, SundayCheckMemory>, planId?: string) =>
+  [...new Set(Object.values(sundays).filter(m => planId === undefined || m.latest.plan_id === planId).map(m => m.latest.organization))];
+/**
+ * What changed as kept. An entry version 0.18.1 kept says no church: it is of the one whose Sunday it names, or, naming none,
+ * of the only one whose Sundays are kept (`sundays`). One that can't be told is dropped, never shown for a church it may not be of. (With no `sundays`: as kept.)
+ */
+export const readHistory = (store: KeyValueStore, key: string, sundays?: Record<string, SundayCheckMemory>): HistoryEntry[] =>
+  (readJson<{ version: 1; entries: HistoryEntry[] }>(store, key)?.entries ?? []).flatMap(e => {
+    if (e.church || !sundays) return [e];
+    const of = churchesIn(sundays, e.plan_id);
+    return of.length === 1 ? [{ ...e, church: of[0]! }] : [];
+  });
+/** `entry` first in What changed, with the newest of every church. */
+export function withEntry(entry: HistoryEntry, history: readonly HistoryEntry[]): HistoryEntry[] {
+  const n = new Map<string | undefined, number>();
+  return [entry, ...history].filter(e => { const had = n.get(e.church) ?? 0; n.set(e.church, had + 1); return had < HISTORY_LIMIT; });
+}
+const NOTHING_RUN = { held: null, failures: 0, last_run: null } as const;
+/** The schedule as kept: one version 0.18.1 kept says no church, and what it says of a check is kept only when one church's Sundays are. */
+export function keptSchedule(schedule: ScheduleState, sundays: Record<string, SundayCheckMemory>): ScheduleState {
+  const all = schedule.church === undefined ? churchesIn(sundays) : [];
+  return all.length === 1 ? { ...schedule, church: all[0]! } : all.length ? { ...schedule, ...NOTHING_RUN } : schedule;
+}
+/**
+ * The schedule and What changed once Ozzie uses `church`: how another one's last check went, its failures and the notice held
+ * about it are none of this one's, and nothing about it is told any more. Its entries stay, for when it is back.
+ */
+export function forChurch(schedule: ScheduleState, history: HistoryEntry[], church: string | undefined): { schedule: ScheduleState; history: HistoryEntry[] } {
+  if (!church || schedule.church === church) return { schedule, history };
+  return { schedule: { ...schedule, ...(schedule.church === undefined ? {} : NOTHING_RUN), church },
+    history: history.map(e => e.church !== church && (e.notice === "held" || e.notice === "handed") ? { ...e, notice: "none" } : e) };
+}
 
 export const keyOf = (organization: string, planId: string) => `${organization}:${planId}`;
 /** Days whose room clashes are kept (KeptChecks `roomsOfDay`): a few weeks of every watched service's days. */
@@ -228,7 +267,8 @@ export function compareCheck(kept: KeptChecks, digest: CheckDigest, ctx: Compare
   // Every finding this check shows, kids teams, rooms and follow-ups included, with what the last check of this Sunday showed.
   const entries = feedbackOf(rules);
   const day = noticeDayOf(brief.day);
-  const shown = foundOf(brief, ops), print = shownPrint(brief, ops);
+  // (A card by its role or team alone, as its lines are: whichever service or role of that name it is, Services and Today say.)
+  const shown = foundOf(brief, ops).map(f => ({ ...f, key: plainKey(f.key) })), print = shownPrint(brief, ops);
   let was = prior ? foundBefore[key] ?? null : null;
   let printWas = prior ? printsBefore[key] ?? null : null;
   // Another service's first check since its own rooms and group meetings were compared (0.7.0): what was kept of it was
@@ -321,16 +361,22 @@ export const holdFor = (schedule: ScheduleState, now: string, found: NoticeFound
  * Planning Center read: a change reversed meanwhile (a decline restored, the extra request gone) no longer
  * counts, and neither does one the person's Church rules now keep out of notices. With no kept check of
  * that Sunday to recheck against, its changes stand as they were found. Returns the changes that still bring it
- * (none: no notice needed). `owner`: the church watched, when known.
+ * (none: no notice needed). `owner`: the church watched, when known. `over`: the last day of the plan it is about has gone
+ * by, so only the church's own follow-ups, which are no service's, are still told (issue 229).
  */
-export function stillNotifying(entry: HistoryEntry, kept: Pick<KeptChecks, "sundays" | "foundBy">, rules: SundayRules | undefined, owner: string | undefined): SundayChange[] {
+export function stillNotifying(entry: HistoryEntry, kept: Pick<KeptChecks, "sundays" | "foundBy">, rules: SundayRules | undefined, owner: string | undefined, over = false): SundayChange[] {
+  // (Another church's than the one watched: never told now, whatever it says.)
+  if (owner && entry.church && entry.church !== owner) return [];
   const { sundays, foundBy } = kept;
   const own = owner && entry.plan_id ? keyOf(owner, entry.plan_id) : undefined;
   const key = own && sundays[own] ? own : Object.keys(sundays).find(k => sundays[k]!.latest.plan_id === entry.plan_id);
   const memory = key ? sundays[key] : undefined;
   const holding = (entry.changes ?? []).filter(c => !memory || changeStillHolds(c, memory, foundBy[key!] ?? null));
-  return routeChanges(holding, feedbackOf(rules ?? {})).notify;
+  const still = routeChanges(holding, feedbackOf(rules ?? {})).notify;
+  return over ? still.filter(ofChurch) : still;
 }
+/** A change of the church's own follow-ups, which are no service's. */
+export const ofChurch = (c: SundayChange) => c.finding?.kind === "unowned-overdue";
 
 /** What a check while Ozzie is closed left for Keep services covered (WAITING_KEY): handed over once, by the page. */
 export interface WaitingChanges {
@@ -339,7 +385,14 @@ export interface WaitingChanges {
   changes: SundayChange[];
   /** The closed run decided a notice for them (sent it, or held it for quiet hours): the job sends none of its own. */
   told: boolean;
+  /** The church they are of: handed over only while Ozzie uses it. None from an earlier version, which goes by its plan. */
+  church?: string;
 }
+/** The church some waiting changes are of: as they say, else the one whose Sunday they are about; null when that can't be told. */
+export const waitingChurch = (w: WaitingChanges, sundays: Record<string, SundayCheckMemory>): string | null => {
+  const of = churchesIn(sundays, w.plan_id);
+  return w.church ?? (of.length === 1 ? of[0]! : null);
+};
 /** The waiting hand-offs as kept, oldest first; anything of another shape is dropped. */
 export function waitingOf(store: KeyValueStore): WaitingChanges[] {
   const raw = readJson<{ version?: unknown; entries?: unknown }>(store, WAITING_KEY);

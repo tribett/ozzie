@@ -148,7 +148,10 @@ const PINS: Readonly<Record<string, string>> = {
   // cards are unchanged. Before that, 25c8e49c4c8844c5ff42b0ecacfd0b8f07efb4842b675250f0570a07034338d4.
   today: "fb01bceccd162699dafe870ca58c4be32159fa267d639778a225f8068d44a1a2",
   preview: "d00741522ef7d8b64083389803077b38b536ce2880dc7d6d072926ff8c6416d0",
-  words: "2058482cf4ae8aa86c9040e8624f40276c6af6ec23005c2c21c54b33a37824d0",
+  // Changed deliberately with Codex review 7, #12: a run with nothing found and its report gone says "nothing new to tell
+  // you", never "nothing new needs a decision" (what it couldn't read went with the report). Before that,
+  // 2058482cf4ae8aa86c9040e8624f40276c6af6ec23005c2c21c54b33a37824d0.
+  words: "dd140b2fdc1a6fe410d8ad5356a9e46b938c0e03cc766d03fed903feb75472e9",
   // Changed deliberately with the owner's decision of 2026-11-22 (jobs keep the church they were confirmed for): the
   // same native calls and notices as 0.7.0; what is kept adds ozzie.responsibilities.churches.v1 (each job's church),
   // ozzie.responsibilities.switch.v1 (no questions: {}) and "church" on each noticed item. 0.7.0's was

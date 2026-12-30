@@ -3,6 +3,7 @@
 // date and a print, never a name; and nothing that sends anything can reach it. Fictional data only.
 import { describe, expect, it, vi } from "vitest";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(() => { throw new Error("NATIVE_CALL_FORBIDDEN"); }) }));
+import { shownPrint } from "../src/check-digest.js";
 import { checkedWhole, memoryOnly, skipChurch, skipMemory, skipOf, skippedKeys, skipPrint, type Skip } from "../src/phone-skips.js";
 import { buildSundayBrief, type Finding, type SundayBrief } from "../../../core/src/sunday-brief.js";
 import { nov22Capture, nov22LaterCapture, PEOPLE, TEAMS, withFictionalBackgroundChecks } from "../../../core/src/fictional-sunday.js";
@@ -44,6 +45,10 @@ describe("a finding's print: its facts, never when they were read", () => {
     // Keys in another order are the same facts too.
     const reordered = Object.fromEntries(Object.entries(greeter).reverse()) as unknown as Finding;
     expect(skipPrint(reordered, brief.plan.id)).toBe(skipPrint(greeter, brief.plan.id));
+    // What couldn't be counted, listed again by role, isn't a new fact: a card skipped before an update stays skipped, and a check still finds nothing new.
+    const listed = { ...greeter, role_gaps: [{ line: "Ozzie couldn't count one role." }] };
+    expect(skipPrint(listed, brief.plan.id)).toBe(skipPrint(greeter, brief.plan.id));
+    expect(shownPrint({ ...brief, findings: brief.findings.map(f => ({ ...f, role_gaps: listed.role_gaps })) }, null)).toBe(shownPrint(brief, null));
   });
 
   it("changes when someone declines, the counts change, the plan or role changes, or the kind does", () => {

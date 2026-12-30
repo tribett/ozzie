@@ -135,9 +135,9 @@ function completenessAt(envelope: ToolEnvelope, all: readonly ToolEnvelope[], no
 
 function section(envelope: ToolEnvelope, all: readonly ToolEnvelope[] = [envelope], now = Date.now(), system: SharedSystem | null = null): string {
   const head = `${HEADINGS[envelope.tool as SharedTool] ?? "From the check"} (from ${sourcesOf(envelope, all)})`;
-  // An overview cut to fit is said as that, never as reads that didn't complete unless some didn't (review item 6).
+  // A list cut to fit is said as that; for the overview, never as reads that didn't complete unless some didn't (review item 6).
   const p = envelope.payload as { left_out_for_length?: unknown; reads_not_completed?: unknown };
-  const left = envelope.tool === "sunday.overview" && typeof p.left_out_for_length === "number" ? p.left_out_for_length : 0;
+  const left = typeof p.left_out_for_length === "number" ? p.left_out_for_length : 0;
   const cut = left > 0 ? `Worth a look: the list was too long to say in full, so ${left === 1 ? "1 finding was" : `${left} findings were`} left out of this copy.` : "";
   const completeness = completenessAt(envelope, all, now);
   const unread = completeness === "partial" && left > 0 && p.reads_not_completed === 0 ? "" : COMPLETENESS[completeness] ?? "";

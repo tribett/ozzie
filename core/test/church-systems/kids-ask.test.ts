@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import type { AgentStepReply, AgentStepRequest, ModelStep } from "../../src/harness/contract.js";
 import { bundledSkills } from "../../src/harness/bundled-skills.js";
-import { composeAnswer, kidsAnswer, kidsQuestion, noChecksFrom, noKidsMarked, rosterAnswer, rosterQuestion } from "../../src/harness/compose.js";
+import { CANT_TELL, composeAnswer, kidsAnswer, kidsQuestion, noChecksFrom, noKidsMarked, rosterAnswer, rosterNote, rosterQuestion } from "../../src/harness/compose.js";
 import { envelopeProblems } from "../../src/harness/fixed.js";
 import { Harness } from "../../src/harness/index.js";
 import { HarnessSession, restoreLabels } from "../../src/harness/session.js";
@@ -69,6 +69,22 @@ describe("Ask's tools with kids teams or roles marked on another system", () => 
 });
 
 describe("a kids question on another system, answered on this Mac", () => {
+  it("is held back only by a read it needed, one at a time (Codex review 24, #6)", async () => {
+    for (const [make, base, team] of [[b1Kids, "b1:CHU0000cedar", "GRP-kids"], [breezeKids, "breeze:juniperstreet", "nursery"]] as const) {
+      // Everyone said yes, as many as the kids team or role needs, and no one is away.
+      const quiet = () => { const c = structuredClone(make()) as { -readonly [K in keyof SystemCapture]: SystemCapture[K] }; c.assignments = c.assignments.map(a => ({ ...a, status: "accepted" as const })); c.positions = c.positions.map(p => ({ ...p, needed: 1 })); c.blockouts = []; return c; };
+      const rules = withSystemKids(NONE, base, team, 1, "Kids"), said = async (c: SystemCapture) => (await here("Are the kids teams covered?", dataFor(c, rules)))!.restored.join(" ");
+      expect(await said(quiet())).toContain("found nothing for");
+      const lost: string[] = [];
+      for (const [i, r] of quiet().reads.entries()) {
+        const c = quiet(), needed = /\.(?:church|account|plans|events|times|positions|roles|assignments|volunteers|blockouts)$/u.test(r.read) && r.read !== "b1.events";
+        c.reads = c.reads.map((x, k) => k === i ? { ...x, outcome: "timeout" as const } : x);
+        if ((await said(c)).includes("found nothing for") === needed) lost.push(r.read);
+      }
+      expect(lost, team).toEqual([]);
+    }
+  });
+
   it("B1 Church: is about the church's own kids team, with its finding in the page's words", async () => {
     const a = (await here("Are the kids teams covered?", dataFor(b1Kids(), B1_RULES)))!;
     expect(a.q).toMatchObject({ teams: ["GRP-kids"], marked: true });
@@ -85,6 +101,28 @@ describe("a kids question on another system, answered on this Mac", () => {
     const a = (await here("Do our nursery volunteers have background checks?", dataFor(b1Kids(), B1_RULES)))!;
     expect(a.restored).toEqual([noChecksFrom("B1 Church", "team")]);
     expect(noChecksFrom("B1 Church", "team")).toBe("Ozzie can't read background checks from B1 Church, so it doesn't check them for your kids teams.");
+  });
+
+  it("never finds a marked team or role that isn't on the plan clear, and names only those it looked at (Codex review 11, #H6)", async () => {
+    // Everyone on the marked team or role has accepted, and there are enough of them.
+    const accepted = (base: SystemCapture, at: readonly (readonly [string, string])[]) => [...base.assignments.filter(a => !at.some(([, p]) => p === a.position_id) && !["POS-nursery", "POS-pre", "9630"].includes(a.position_id)),
+      ...at.map(([person_id, position_id], i) => ({ id: `ASN-clear${i}`, position_id, person_id, status: "accepted" as const, asked: true }))];
+    const b1 = b1KidsCapture({ assignments: accepted(b1Kids(), [["PER-ivy", "POS-nursery"], ["PER-moss", "POS-nursery"], ["PER-fern", "POS-pre"]]) });
+    const breeze = breezeKidsCapture({ assignments: accepted(breezeKids(), [["157803", "9630"], ["157804", "9630"]]) });
+    for (const [capture, rules, off, team] of [[b1, B1_RULES, withSystemKids(B1_RULES, "b1:CHU0000cedar", "GRP-gone", 1, "Youth Kids"), "Kids Ministry"],
+      [breeze, BREEZE_RULES, withSystemKids(BREEZE_RULES, "breeze:juniperstreet", "toddlers", 1, "Toddlers"), "Nursery"]] as const) {
+      const name = SYSTEMS[capture.system].name;
+      const clear = (await here("Are the kids covered?", dataFor(capture, rules)))!;
+      expect(clear.restored, name).toEqual([`This check found nothing for ${team} that needs a decision or is worth a look.`]);
+      const some = (await here("Are the kids covered?", dataFor(capture, off)))!;
+      expect(some.restored, name).toEqual([`This check found nothing for ${team} that needs a decision or is worth a look.`]);
+      expect(some.gaps.join(" "), name).toMatch(/1 kids \w+ isn't on .* so it wasn't counted\./u);
+      // Only the one that isn't on the plan marked.
+      const [church, marked] = Object.entries(rules.systemKids!)[0]!;
+      const gone = withSystemKids(off, church, marked[0]!.id, null);
+      const alone = await here("Are the kids covered?", dataFor(capture, gone));
+      expect(alone!.restored, name).toEqual([CANT_TELL]);
+    }
   });
 
   it("with nothing marked, says so in the system's own terms, never offering background checks", async () => {
@@ -111,6 +149,23 @@ describe("a kids question on another system, answered on this Mac", () => {
     expect(a.restored[0]).toMatch(/^Needs a decision: Nursery at 10:30 AM on November 22 still needs 1 more person, by Breeze's count\. Already confirmed: Wren Fictional\. Breeze doesn't tie a team to each role, so Ozzie can't suggest who could help with Nursery\.$/u);
     expect(a.restored.join(" ")).not.toMatch(/on the team/u);
     expect(a.restored.filter(p => p.includes("doesn't tie a team"))).toHaveLength(1);
+  });
+
+  it("never says everyone has answered, or nobody said no, beside an answer Ozzie couldn't read (Codex review 11, #H5)", async () => {
+    // Greeter's one person has an answer that couldn't be read; no one else is waiting or said no.
+    const capture = breezeKidsCapture({ assignments: [{ id: "71001", position_id: "9627", person_id: "157801", status: "unknown", asked: null }] });
+    const data = dataFor(capture, NONE), role = capture.labels["position:9627"]!;
+    const said = async (typed: string) => {
+      const tools = new HarnessTools(data, new HarnessSession(), { now: () => NOW });
+      const q = rosterQuestion(typed, data)!;
+      const out = q.kind === "note" ? (await rosterNote(tools, q, typed, signal)).local : await rosterAnswer(tools, { kind: q.kind, roles: q.roles }, signal);
+      return out.paragraphs.map(p => restoreLabels(p, tools.session, { names: capture.names, organization: data.capture!.organization, timeZone: data.brief!.time_zone })).join("\n");
+    };
+    const unread = `${role}: Ozzie couldn't read ${capture.names["157801"]}'s answer.`;
+    for (const typed of ["Who hasn't answered?", "Who said no?", `Who hasn't answered for ${role}?`, `Who said no for ${role}?`, "Draft a reminder to whoever hasn't answered"]) {
+      expect(await said(typed), typed).toContain(unread);
+      expect(await said(typed), typed).not.toMatch(/Everyone listed|Nobody listed/u);
+    }
   });
 
   it("Breeze, with no number for any role: what needs a decision leads with the kids role falling short", async () => {
@@ -155,5 +210,26 @@ describe("a question about a B1 Church church with a kids team, start to finish 
     const text = composeAnswer(res.outcome.answer!, res.outcome.evidence).paragraphs.map(p => h.restore(p)).join("\n");
     expect(text).toContain("Kids Ministry at this service has 1 confirmed person, and your Church rules ask for at least 2.");
     expect(text).not.toContain("Planning Center");
+  });
+});
+
+describe("a kids question over a role the system's check couldn't count (Codex review 10, #H6)", () => {
+  /** Everyone on the kids roles said yes and each role has its number, so nothing is open; `unread`: one answer the system gave that can't be read. */
+  const filled = (capture: SystemCapture, roles: readonly string[], unread?: string): SystemCapture => {
+    const kept = capture.assignments.filter(a => !roles.includes(a.position_id) || a.status === "accepted");
+    const assignments = unread === undefined ? kept : [...kept, { id: `${kept[0]!.id}9`, position_id: unread, person_id: kept.find(a => roles.includes(a.position_id))!.person_id, status: "unknown" as const, asked: null }];
+    return { ...capture, assignments, positions: capture.positions.map(p => roles.includes(p.id) ? { ...p, needed: kept.filter(a => a.position_id === p.id).length } : p) };
+  };
+  it("never says it found nothing, and says why; a role of another team leaves the answer as it was", async () => {
+    const [b1, breeze] = [withSystemKids(NONE, "b1:CHU0000cedar", "GRP-kids", 1, "Kids Ministry"), withSystemKids(NONE, "breeze:juniperstreet", "nursery", 1, "Nursery")];
+    for (const [capture, rules, roles, kidsRole, other] of [[b1Kids(), b1, ["POS-nursery", "POS-pre"], "POS-pre", "POS-vocals"], [breezeKids(), breeze, ["9630"], "9630", "9627"]] as const) {
+      const name = SYSTEMS[capture.system].name, team = capture.system === "b1" ? "Kids Ministry" : "Nursery";
+      const found = `This check found nothing for ${team} that needs a decision or is worth a look.`, why = `couldn't tell from ${name} who said yes`;
+      expect((await here("Are the kids ready?", dataFor(filled(capture, roles), rules)))!.restored, name).toEqual([found]);
+      const unread = (await here("Are the kids ready?", dataFor(filled(capture, roles, kidsRole), rules)))!;
+      expect(unread.restored, name).not.toContain(found);
+      expect(unread.gaps.join(" "), name).toContain(why);
+      expect((await here("Are the kids ready?", dataFor(filled(capture, roles, other), rules)))!.restored, name).toEqual([found]);
+    }
   });
 });

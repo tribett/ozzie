@@ -101,6 +101,12 @@ pub enum ModelError {
     ModelNotAllowed,
     /// A name this session has shown appears in the request; nothing was sent.
     NamePresent,
+    /// A check has just ended, and the page may not have looked for the roles, rooms, groups and the like it named; nothing
+    /// was sent. The page looks again by its own rules, then hands the request over once more (`just_read`).
+    NamesChanged,
+    /// The same before a second try on this Mac (without the thinking setting): the first had gone out, and the app there
+    /// refused it.
+    NamesChangedSince,
     /// Today's agent steps on this route (model.json `agent_steps_per_day`) are spent, or, through ozzie.church, the
     /// account's own daily ceiling (429 `rate-limited`, reason `daily-limit`; re-check NM1), which rewording can meet
     /// too. AI starts again after midnight UTC.
@@ -672,11 +678,15 @@ pub fn check_draft(request: &DraftRequest, names: &NameGuard) -> Result<(), Mode
             .iter()
             .fold(text.to_owned(), |text, label| text.replace(label, with))
     };
+    // A wording sent on is checked across line breaks too (Codex review 9, H2).
+    let one_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     if [
         without(note, ""),
         without(note, " "),
+        one_line(&without(note, " ")),
         without(&compat_note, ""),
         without(&compat_note, " "),
+        one_line(&without(&compat_note, " ")),
     ]
     .iter()
     .any(|text| names.present(text))
@@ -1400,20 +1410,39 @@ pub(crate) fn check_model(config: &RouteConfig, names: &NameGuard) -> Result<(),
     }
 }
 
+/// The names known on this Mac as they are now. What is sent is checked against them right before it goes, never only
+/// against a copy taken before a wait (macOS's Keychain, the app that runs a model on this Mac): a check that finishes
+/// meanwhile can have learned one (Codex review 48).
+pub trait KnownNames {
+    fn now(&self) -> NameGuard;
+    /// Whether a check has just ended (`just_read`), so the page may not have looked for the roles, rooms, groups and the
+    /// like it named in what is being sent. Never for a copy.
+    fn changed(&self) -> bool {
+        false
+    }
+}
+/// A copy already taken: these and no more.
+impl KnownNames for NameGuard {
+    fn now(&self) -> NameGuard {
+        self.clone()
+    }
+}
+
 /// Rewords one placeholder-only draft through the configured route.
 pub fn reword(
     config: &RouteConfig,
     ledger: &Path,
     request: &DraftRequest,
     keys: &dyn ModelKeys,
-    names: &NameGuard,
+    names: &dyn KnownNames,
 ) -> Result<Reply, ModelError> {
     // Everything that can refuse without a client does so first.
     let hosted = HostedConfig::current();
     config.endpoint()?;
     request_body(config, request)?;
-    check_draft(request, names)?;
-    check_model(config, names)?;
+    let known = names.now();
+    check_draft(request, &known)?;
+    check_model(config, &known)?;
     let http = NativeModelHttp::for_route(config, &hosted)?;
     reword_with(config, ledger, request, keys, names, &http, &hosted)
 }
@@ -1442,7 +1471,7 @@ pub(crate) fn reword_using(
     ledger: &Path,
     request: &DraftRequest,
     keys: &dyn ModelKeys,
-    names: &NameGuard,
+    names: &dyn KnownNames,
     http: &dyn ModelHttp,
 ) -> Result<Reply, ModelError> {
     reword_with(
@@ -1460,7 +1489,7 @@ pub(crate) fn reword_with(
     ledger: &Path,
     request: &DraftRequest,
     keys: &dyn ModelKeys,
-    names: &NameGuard,
+    names: &dyn KnownNames,
     http: &dyn ModelHttp,
     hosted: &HostedConfig,
 ) -> Result<Reply, ModelError> {
@@ -1468,8 +1497,16 @@ pub(crate) fn reword_with(
     let direct = serde_json::to_vec(&request_body(config, request)?)
         .map_err(|_| ModelError::InvalidRequest)?;
     // Before any key, budget or network: the exact shape, and no remembered name.
-    check_draft(request, names)?;
-    check_model(config, names)?;
+    let clear = || {
+        let known = names.now();
+        check_draft(request, &known)?;
+        check_model(config, &known)?;
+        match names.changed() {
+            true => Err(ModelError::NamesChanged),
+            false => Ok(()),
+        }
+    };
+    clear()?;
     let (url, body, through) = match target(config, keys, hosted)? {
         Target::Direct(url) => (url, direct, false),
         Target::Hosted(base) => (
@@ -1487,6 +1524,7 @@ pub(crate) fn reword_with(
         keys,
         http,
         through,
+        &clear,
     )
 }
 
@@ -1502,6 +1540,7 @@ fn complete_using(
     keys: &dyn ModelKeys,
     http: &dyn ModelHttp,
     hosted: bool,
+    clear: &dyn Fn() -> Result<(), ModelError>,
 ) -> Result<Reply, ModelError> {
     let exchange = Exchange {
         config,
@@ -1512,6 +1551,7 @@ fn complete_using(
         keys,
         http,
         hosted,
+        clear,
     };
     let day = utc_day(crate::sunday_check::unix_ms());
     let value = exchange.send(Spend::Call { day }, || Ok::<(), ModelError>(()))?;
@@ -1546,6 +1586,9 @@ pub(crate) struct Exchange<'a> {
     /// `Target::Hosted`: the device token instead of the route's key, no gateway reporting tags
     /// (ozzie.church sets its own), and ozzie.church's refusals (`hosted::refusal`).
     pub hosted: bool,
+    /// Refuses a request that holds a name known on this Mac by now, or that the page must look at again (`KnownNames`):
+    /// asked once everything that waits is done and before anything is spent, then right before every POST.
+    pub clear: &'a dyn Fn() -> Result<(), ModelError>,
 }
 impl Exchange<'_> {
     /// The key, then the caps (looked at, not spent), then `before_send`, then the usage
@@ -1565,6 +1608,7 @@ impl Exchange<'_> {
             key_for(self.config, self.keys)?
         };
         affordable(self.config, self.usage, spend, self.hosted)?;
+        (self.clear)()?;
         before_send()?;
         reserve(self.config, self.usage, spend, self.hosted)?;
         let tagged = [self.tags];
@@ -1581,6 +1625,8 @@ impl Exchange<'_> {
             crate::own_key::key_header(self.config)
         };
         let key_text = key.as_ref().map(|k| (k.as_str(), header));
+        // Nothing waits between this and the POST.
+        (self.clear)()?;
         let (mut status, mut bytes) = self.http.post(self.url, key_text, headers, self.body)?;
         // A model on this Mac whose app refuses the thinking setting is asked once more without it, within the same
         // call (local_ai.rs); that model is asked without it from then on.
@@ -1592,7 +1638,15 @@ impl Exchange<'_> {
                 self.body,
             )
         {
-            (status, bytes) = self.http.post(self.url, key_text, headers, &body)?;
+            match (self.clear)() {
+                Ok(()) => (status, bytes) = self.http.post(self.url, key_text, headers, &body)?,
+                // A check has just ended: the page looks again and asks once more, without the setting from the start.
+                Err(ModelError::NamesChanged) => {
+                    return Err(ModelError::NamesChangedSince.into());
+                }
+                // Not with a name learned since: the first answer, a refusal, then stands (never "nothing was sent").
+                Err(_) => {}
+            }
         }
         drop(key);
         // Only these fixed markers are looked for; no provider text is ever returned.

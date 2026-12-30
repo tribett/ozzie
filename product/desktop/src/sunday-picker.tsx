@@ -32,8 +32,8 @@ const typeName = (t: ServiceTypeChoice) => t.name ?? "A service with no name";
 /** The picker's states, drawn without reading anything: what the person sees at each step. */
 export function SundayChoicesView({ connected, settings, onSettings, onService, types, typeId, onType, plans, onRetry, now, handOpen, onHand }: {
   connected: boolean; settings: Settings; onSettings: (s: Settings) => void;
-  /** The picked plan's service by its Planning Center name (null when it has none), kept on this Mac to name it on screen. */
-  onService?: ((planId: string, name: string | null) => void) | undefined;
+  /** The picked plan's service by its Planning Center name (null when it has none), and the plan's date as listed, kept on this Mac to name them on screen. */
+  onService?: ((planId: string, name: string | null, serviceTypeId: string, sortDate: string) => void) | undefined;
   types: Loaded<ServiceTypeChoice>; typeId: string; onType: (id: string) => void; plans: Loaded<PlanChoice>;
   onRetry: () => void; now: string; handOpen: boolean; onHand: (open: boolean) => void;
 }) {
@@ -43,7 +43,7 @@ export function SundayChoicesView({ connected, settings, onSettings, onService, 
   const chosen = /^\d+$/u.test(settings.serviceTypeId) && /^\d+$/u.test(settings.planId);
   const chosenListed = shown.some(p => p.id === settings.planId) && typeId === settings.serviceTypeId;
   const problem = types.state === "problem" ? types.text : plans.state === "problem" ? plans.text : null;
-  const pick = (plan: PlanChoice) => { onSettings(withPlan(settings, typeId, plan.id)); onService?.(plan.id, list.find(t => t.id === typeId)?.name ?? null); };
+  const pick = (plan: PlanChoice) => { onSettings(withPlan(settings, typeId, plan.id)); onService?.(plan.id, list.find(t => t.id === typeId)?.name ?? null, typeId, plan.sort_date); };
   return <div className="picker">
     {!connected && <p className="panel-info"><Icon name="info" small /><span>Connect Planning Center first. Then your upcoming plans are listed here to choose from.</span></p>}
     {types.state === "loading" && <p className="picker-status" role="status"><Icon name="spinner" small spin />Reading your services from Planning Center…</p>}
@@ -174,7 +174,7 @@ export function sundayChoices(source: PickerSource, typeId: string, connected: b
  */
 export function SundayPicker({ connected, waiting = false, settings, onSettings, onService, source = sundaySource }: {
   connected: boolean; waiting?: boolean; settings: Settings; onSettings: (s: Settings) => void; source?: PickerSource;
-  onService?: ((planId: string, name: string | null) => void) | undefined;
+  onService?: ((planId: string, name: string | null, serviceTypeId: string, sortDate: string) => void) | undefined;
 }) {
   const [choices] = useState(() => sundayChoices(source, settings.serviceTypeId, connected));
   const view = useSyncExternalStore(choices.subscribe, choices.view, choices.view);

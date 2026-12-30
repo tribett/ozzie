@@ -72,7 +72,11 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) })
 
 const dom = installFakeDom();
 const kept = new Map<string, string>();
-const storage = { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => { kept.set(k, String(v)); },
+/** Every write of the watched plan's day by the app that doesn't say which service it is of: none, however it is chosen. */
+const unsaid: string[] = [];
+/** What version 0.18.1 kept, given the church it is of and nothing else. */
+const onlyPlaced = (had: string | null, now: string) => { const { organization, ...rest } = JSON.parse(now) as Record<string, unknown>; return Boolean(organization) && JSON.stringify(rest) === had; };
+const storage = { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => { const had = kept.get(k) ?? null; kept.set(k, String(v)); if (k === "ozzie.watched-day.v1" && !(JSON.parse(v) as { serviceTypeId?: string }).serviceTypeId && !onlyPlaced(had, v)) unsaid.push(v); },
   removeItem: (k: string) => { kept.delete(k); }, clear: () => kept.clear(), key: (i: number) => [...kept.keys()][i] ?? null, get length() { return kept.size; } };
 Object.assign(globalThis, { localStorage: storage });
 Object.assign(globalThis.window as object, { localStorage: storage });
@@ -100,9 +104,10 @@ const NOT_CONNECTED = ["Not connected yet", "Connect Planning Center", "Planning
 const neverNotConnected = (screens: string[]) => { for (const screen of screens) for (const t of NOT_CONNECTED) { const i = screen.indexOf(t); expect(i >= 0 ? screen.slice(Math.max(0, i - 300), i + 200) : "", t).not.toContain(t); } };
 
 let unmount: (() => Promise<void>) | null = null;
-beforeEach(() => { vi.useFakeTimers({ shouldAdvanceTime: true }); native.status = null; native.recordings = []; native.keychain = null; native.checkFails = false; native.later = false; native.saved.clear();
+// Just after the fictional church's check, before its Sunday: one whose day has passed counts nowhere (issue 229).
+beforeEach(() => { vi.useFakeTimers({ shouldAdvanceTime: true }); vi.setSystemTime(new Date("2026-11-20T15:05:00Z")); native.status = null; native.recordings = []; native.keychain = null; native.checkFails = false; native.later = false; native.saved.clear();
   native.hangStatus = false; native.hangCheck = false; native.hangDefaults = false; native.calls = []; kept.clear(); });
-afterEach(async () => { await unmount?.(); unmount = null; vi.useRealTimers(); });
+afterEach(async () => { await unmount?.(); unmount = null; vi.useRealTimers(); expect(unsaid.splice(0)).toEqual([]); });
 
 type Mounted = { settle: (n?: number) => Promise<void>; act: (f: () => Promise<void>) => Promise<void> };
 /** Mounts the app; `seen`, when given, keeps every screen from the first render on, as the app settles. */
@@ -258,6 +263,11 @@ describe("a relaunch after first run (0.3.0 live click-through: setup reopened a
     neverNotConnected(seen);
     expect(seen[0]).toContain(CHECKING);
     expect(dom.seen()).toContain("Planning Center has no upcoming Christmas Eve plans yet");
+    // Planned since: Ozzie's own look picks it, and keeps its name with the service it is of.
+    await quit();
+    native.pick = pickReply(SUNDAY_MORNING);
+    await reopen();
+    expect(JSON.parse(kept.get("ozzie.watched-day.v1")!)).toMatchObject({ planId: "92902197", service: "Sunday Morning", serviceTypeId: "1500", names: { "1500": "Sunday Morning" } });
   }, 60_000);
 
   it("an install from before the new first run (a plan chosen, saved checks) lands on Today with no setup at all", async () => {

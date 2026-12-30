@@ -9,9 +9,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { createContext, useContext, useEffect, useState } from "react";
 import { cannotSee, howToConnect, noOneToList } from "../../../core/src/church-systems/facts.js";
-import { isKnownZone, SYSTEM_IDS, SYSTEMS, untimed, type SystemId } from "../../../core/src/church-systems/types.js";
+import { isKnownZone, parseSystemCaptureText, SYSTEM_IDS, SYSTEMS, untimed, type SystemId } from "../../../core/src/church-systems/types.js";
 import { isDateOnly } from "../../../core/src/read-result.js";
 import { buildVariant, keychainName, type BuildVariant } from "./build-variant.js";
+import { checkRead } from "./checks-read.js";
 import { deviceStorage } from "./device-storage.js";
 
 /** The church's main system: the one its services, roles and volunteers live in. */
@@ -236,6 +237,12 @@ export function validSavedChecks(raw: unknown): SavedCheck[] {
       ? [{ path_id: c.path_id, service_id: c.service_id as string, completed_at: c.completed_at }] : [];
   });
 }
+/** A check native answered with, its names told at once (checks-read.ts); one the page would refuse is nobody's. */
+const told = (r: Checked): Checked => {
+  const parsed = r?.outcome === "ok" && r.capture ? parseSystemCaptureText(r.capture) : null;
+  if (parsed?.ok) checkRead({ system: parsed.capture });
+  return r;
+};
 /** The church system reads. Every one is a GET native allows for that system; nothing here can change anything there. */
 export const churchSystems = {
   /**
@@ -253,7 +260,7 @@ export const churchSystems = {
   choices: (system: OtherSystem, churchId: string, from?: string, watched?: string) =>
     call<unknown>("church_system_choices", { system, churchId, ...(from ? { from } : {}), ...(watched && system === "b1" ? { watched } : {}) }, outcome => ({ outcome, choices: [] })).then(validChoices),
   check: (system: SystemId, churchId: string, serviceId: string | null, zone: string | null) =>
-    call<Checked>("church_system_check", { system, churchId, serviceId, zone }, outcome => ({ outcome, capture: null })),
+    call<Checked>("church_system_check", { system, churchId, serviceId, zone }, outcome => ({ outcome, capture: null })).then(told),
   forget: (system: SystemId, churchId: string) =>
     call<string | null>("church_system_forget", { system, churchId }, word => word).then(r => r ?? "forgotten"),
   saved: () => call<SavedKey[]>("church_system_saved", {}, () => []),
@@ -264,7 +271,7 @@ export const churchSystems = {
     call<unknown>("church_system_saved_checks", { system, churchId }, () => []).then(validSavedChecks),
   /** One saved check, as a check gives it (its names join native's guard on model requests first). */
   loadCheck: (system: OtherSystem, churchId: string, pathId: string) =>
-    call<Checked>("church_system_load_check", { system, churchId, pathId }, outcome => ({ outcome, capture: null })),
+    call<Checked>("church_system_load_check", { system, churchId, pathId }, outcome => ({ outcome, capture: null })).then(told),
   /** Removes the church's saved checks from this Mac: "deleted", or one closed word. */
   deleteChecks: (system: OtherSystem, churchId: string) =>
     call<unknown>("church_system_delete_checks", { system, churchId }, word => word).then(r => typeof r === "number" ? "deleted" : word(r)),

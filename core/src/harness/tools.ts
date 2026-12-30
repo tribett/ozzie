@@ -29,15 +29,15 @@
 // meetings (HarnessData `alsoOperations`, 0.7.0) go with a task for that service, and every service's once without a
 // scope. Without a scope, and with one service, every result is exactly as before.
 import { hasContactDetail } from "../ask.js";
-import { serviceKey } from "../service-names.js";
+import { serviceKey, type Thing } from "../service-names.js";
 import { ToolFailure } from "../broker.js";
 import type { AttentionReport } from "../attention-import/index.js";
-import { roomRules, type SundayOperations } from "../operations-capture.js";
+import { groupsReadWhole, groupsUnread, partsUnread, roomRules, type SundayOperations } from "../operations-capture.js";
 import type { OperationsResult } from "../operations-findings/index.js";
-import { shownUncertainties, type BriefPerson, type Finding, type SundayBrief } from "../sunday-brief.js";
+import { buildSundayBrief, leadWaiting, leftUnknown, plainKey, readShort, roleOfFinding, shownUncertainties, sundayShownCount, type NoneOf, type BriefPerson, type FailedRead, type Finding, type SundayBrief } from "../sunday-brief.js";
 import { isOperationsRead, LIVE_CHECK_VALID_MS, type SundayCapture, type SundayRules } from "../sunday-capture.js";
-import { backgroundChecksOn, forModels, kidsCountsUnknown } from "../kids-rules.js";
-import { SYSTEMS } from "../church-systems/types.js";
+import { BACKGROUND_LINE, backgroundChecksOn, forModels, joinLines, kidsCountsUnknown, type CountedLine } from "../kids-rules.js";
+import { READS, SYSTEMS, type CapturePart, type SystemId } from "../church-systems/types.js";
 import { applyDecisions, type DecidedItem, type DecisionChoice, type SundayDecision } from "../sunday-decisions.js";
 import { HARNESS_LIMITS, NATIVE_TOOL_ALLOWLIST, type Completeness, type ToolEnvelope, type ToolName, type ToolSpec } from "./contract.js";
 import { envelopeProblems, isIsoTime, sentenceFits, TOOL_SPEC_LIST } from "./fixed.js";
@@ -47,6 +47,11 @@ import { HarnessSession, kindOf, YOUR_NAME, type LabelKind } from "./session.js"
 export interface HarnessData {
   /** The last Sunday check. Only ids, counts and times are read from it; `names` and `labels` stay on this Mac. */
   capture: SundayCapture | null;
+  /**
+   * With more than one service counted: each one's own check, the first service's included, so what is said of everyone
+   * scheduled is of every service's (compose.ts scheduledOn). Local only. Absent: `capture` is the only one.
+   */
+  captures?: readonly { readonly service: string | null; readonly capture: SundayCapture }[];
   /** buildSundayBrief(capture, rules, …) for the same check. */
   brief: SundayBrief | null;
   /** sundayOperations(capture, rules, …) for the same check; null when it had no Calendar, People or Groups reads. */
@@ -84,24 +89,49 @@ export interface HarnessData {
    */
   serviceOfTeam?: Readonly<Record<string, string>>;
   /**
+   * The Planning Center service types of the checks held for the church in use, a service's that no longer counts included:
+   * the only ones these tools may read (host.ts). Absent: the first check's own. Ids only; never sent.
+   */
+  serviceTypes?: readonly string[];
+  /**
    * With more than one service watched (owner request 2026-11-21): every watched service by its own Planning Center name,
    * and whether this check holds it (`read`), so a question naming one sends its [Service N] label instead (ask.ts
    * PrepareOptions `services`). `first` marks the first service, whose check holds the church's follow-ups and its own
    * rooms and group meetings (reviews A round 2 N3, B round 2 N4: never by its place in the list; each other service's own
    * are `alsoOperations`). A read one may carry when it was read,
    * its own reads, failed reads, staleness and what it didn't check, which a task about it says instead of the whole
-   * check's (review B, F3, F7 and round 2 N2). Local only: a service's name never reaches a model. Absent with one service.
+   * check's (review B, F3, F7 and round 2 N2). One not `read` here because its day has passed may carry `waiting`, the line
+   * the pages say of it, for a question naming it (issue 229), and `nothingNewer` once Planning Center has said no next
+   * plan is made: it has nothing to read, so it is never an unread one (coveredBy). Local only: a service's name never
+   * reaches a model. Absent with one service.
    */
   services?: readonly {
     readonly name: string; readonly read: boolean; readonly first?: boolean; readonly checked_at?: string | null;
-    readonly reads?: number; readonly failed?: number; readonly stale?: boolean; readonly not_checked?: readonly string[];
+    readonly reads?: number; readonly failed?: number; readonly stale?: boolean; readonly not_checked?: readonly string[]; readonly counted?: readonly CountedLine[];
+    readonly waiting?: string; readonly nothingNewer?: true;
+    /** Read short by more than a repeating blockout (sunday-brief.ts readShort). */
+    readonly short?: true;
+    /** The reads of it that didn't complete (FailedPart). Absent with `failed` set: not known (coveredBy). */
+    readonly failed_parts?: readonly FailedPart[];
+    /** An answer of it, or of its people's other schedules, couldn't be read (sunday-brief.ts). */
+    readonly answers_unread?: true; readonly weeks_unread?: true;
   }[];
+  /**
+   * A service watched isn't read yet, and isn't one waiting for a next plan nobody has made: nothing found across the
+   * services is then never said as nothing there (issue 229). A task about services it names is about those alone.
+   */
+  unread?: boolean;
   /**
    * With more than one service watched: each finding's service by its own name, by the finding's id (the merged brief's,
    * desktop services-merge.ts), so a task about one service reads that service's findings only, a check-in or a part of
    * the check that couldn't be verified included. Local only. Absent with one service; then a finding's team says it.
    */
   serviceOfFinding?: Readonly<Record<string, string>>;
+  /**
+   * The first service's day has passed: `operations` holds the church's follow-ups alone, so its rooms and group meetings
+   * are no part of what the others' come to (issue 229).
+   */
+  followUpsOnly?: boolean;
   /**
    * With more than one service watched (0.7.0): each other watched service's own rooms and group meetings, from its own
    * check (desktop services-merge.ts otherOperations: never the church's follow-ups, which stay in `operations`), by its
@@ -110,9 +140,42 @@ export interface HarnessData {
    * are. A task for a service reads that one's own; one with no scope reads every service's once. Local only: a service's
    * name never reaches a model. Absent with one service, which reads exactly as before.
    */
-  alsoOperations?: readonly { readonly name: string; readonly operations: SundayOperations | null; readonly rooms: boolean }[];
+  alsoOperations?: readonly { readonly plan_id?: string; readonly name: string; readonly operations: SundayOperations | null; readonly rooms: boolean }[];
+  /**
+   * Every name held here for the church in use, a service's that no longer counts included (index.ts `localNames`): what is
+   * counted, or is on screen, decides what is answered, never what is masked. Local only.
+   */
+  masked?: LocalNames;
 }
-export interface HarnessToolsOptions { now?: () => string }
+/**
+ * Role names; room, follow-up and event names; forms', signups', Check-Ins events' and groups' (`things`); people's names, by id; and the watched services' own, as native is told
+ * them: what a question typed here is masked of and checked for before anything is sent (index.ts), whatever the check
+ * counts. Local only: it holds names, so it writes itself out as nothing in JSON, and no copy of it carries them.
+ */
+export class LocalNames {
+  readonly #roles: readonly string[];
+  readonly #places: readonly LocalPlace[];
+  readonly #people: Readonly<Record<string, string>>;
+  readonly #services: readonly string[];
+  readonly #things: readonly Thing[];
+  readonly #asTyped: readonly string[];
+  constructor(roles: readonly string[], places: readonly LocalPlace[], people: Readonly<Record<string, string>> = {}, services: readonly string[] = [],
+    things: readonly Thing[] = [], asTyped: readonly string[] = []) {
+    this.#roles = roles; this.#places = places; this.#people = people; this.#services = services; this.#things = things; this.#asTyped = asTyped;
+  }
+  get roles(): readonly string[] { return this.#roles; }
+  get places(): readonly LocalPlace[] { return this.#places; }
+  get people(): Readonly<Record<string, string>> { return this.#people; }
+  get services(): readonly string[] { return this.#services; }
+  /** The names of forms, signups, Check-Ins events and groups, of every check held. */
+  get things(): readonly Thing[] { return this.#things; }
+  /** The one service's name, sent as typed where only one is watched: a Check-Ins event called the same is asked about as it is. */
+  get asTyped(): readonly string[] { return this.#asTyped; }
+  toJSON(): undefined { return undefined; }
+}
+export interface LocalPlace { readonly kind: "room" | "workflow" | "step" | "event"; readonly id: string; readonly name: string }
+/** `day`: for a copy, the day or days its overview says it is of, in the place of the plan's own date (desktop share-check.ts CopyDay). */
+export interface HarnessToolsOptions { now?: () => string; day?: string | readonly string[] | null }
 /**
  * What only this Mac knows about one of the overview's rows for a part of the check that couldn't be verified
  * (HarnessTools.unverifiedPart), for the answer written here (compose.ts): never in any tool result or request, and never
@@ -129,6 +192,11 @@ export interface UnverifiedPart {
   /** Its service by its own name, for an overview of more than one watched service that isn't for that service alone; null otherwise. */
   service: string | null;
 }
+/**
+ * A read that didn't complete: its fixed name alone, or with whose it was where a sentence rests on that alone
+ * (sunday-brief.ts FailedRead). Never a name; on this Mac only.
+ */
+export type FailedPart = string | Pick<FailedRead, "collection" | "team_id" | "confirmed">;
 /** The services a task's question names, by their own names (header): its reads are for them only. Empty: every service. */
 export type Scope = readonly string[];
 
@@ -160,6 +228,8 @@ interface Numbering { fact: number; draft: number }
 const KEEP_NUMBERING = 64;
 /** Overviews whose rows' own findings are kept (HarnessTools.unverifiedPart); the oldest is forgotten first. */
 const KEEP_PARTS = 64;
+/** Results whose rows' findings are kept (HarnessTools.findingsOf): a task reads many; the oldest is forgotten first. */
+const KEEP_IDS = 256;
 /** A tool result by its content, whatever order its keys come back in: the key its rows' findings are kept under. */
 const contentKey = (e: Pick<ToolEnvelope, "source" | "check_time" | "payload">): string =>
   JSON.stringify({ source: e.source, check_time: e.check_time, payload: e.payload }, (_k, v: unknown) => v && typeof v === "object" && !Array.isArray(v)
@@ -237,6 +307,8 @@ const KIND: Record<Exclude<Finding["kind"], "background-check">, string> = {
   "too-few-confirmed": "fewer confirmed than the church rules ask", blockout: "scheduled with a blockout at this time",
 };
 /** A finding's kind in fixed words. A background check never gets here (forModels); if one did, the tool fails closed. */
+/** A finding's own: a lead who is scheduled and hasn't accepted isn't "no scheduled lead" (Codex review 14, #9). */
+const findingWord = (f: Finding): string => kindWord(leadWaiting(f) ? "lead-unverified" : f.kind);
 const kindWord = (kind: Finding["kind"]): string => {
   if (kind === "background-check") throw new ToolFailure("denied");
   return KIND[kind];
@@ -294,14 +366,101 @@ const AGES = "confirmed people counted; ages not checked";
 const byLabel = (a: string, b: string) => a.localeCompare(b, "en", { numeric: true });
 const byId = (a: string, b: string) => a.localeCompare(b, "en", { numeric: true });
 
+/** What was read of the services a question covers (coveredBy). */
+export interface Covered {
+  /** One of them is watched and not read, and isn't waiting for a next plan nobody has made. */
+  unread: boolean;
+  reads: number; failed: number; stale: boolean;
+  /** Read short by more than a repeating blockout (sunday-brief.ts readShort). */
+  short: boolean;
+  answers_unread?: true; weeks_unread?: true;
+  /** What wasn't checked of them, and when the oldest of them was read. */
+  not_checked: readonly string[]; checked_at: string | null;
+  /** The reads of them that didn't complete, by part (partsOf); null where a check didn't say, so any one counts against all. */
+  parts: ReadonlySet<string> | null;
+  /** Those lines of `not_checked` that count people, with whom (kids-rules.ts CountedLine). */
+  counted: readonly CountedLine[];
+}
+/** A part of a check that a "none" can rest on, by Planning Center's read names; another system's read words come to these. */
+export type ReadPart = "plan" | "plan_times" | "needed_positions" | "team_members" | "team_position_assignments" | "team_leaders" | "person_blockouts" | "person_schedules";
+const PC_READS: ReadonlySet<string> = new Set<ReadPart>(["plan", "plan_times", "needed_positions", "team_members", "team_position_assignments", "team_leaders", "person_blockouts", "person_schedules"]);
+/** Without its service or its roles, another system's check holds no role, answer or opening to say anything from. */
+const WHOLE: readonly ReadPart[] = ["plan", "plan_times", "needed_positions", "team_members"];
+const SYSTEM_PARTS: Readonly<Record<CapturePart, readonly ReadPart[]>> = {
+  church: WHOLE, service: WHOLE, positions: ["needed_positions", "team_members"], assignments: ["team_members"], team_members: ["team_position_assignments"],
+  blockouts: ["person_blockouts"], busy: ["person_schedules"], groups: [], events: [], forms: [], people: [],
+};
+/** The parts behind reads that didn't complete; null for a word this Mac doesn't know, which may be behind anything. */
+function partsOf(words: readonly string[]): ReadonlySet<string> | null {
+  const out = new Set<string>();
+  for (const word of words) {
+    if (PC_READS.has(word)) { out.add(word); continue; }
+    const system = (Object.keys(READS) as SystemId[]).find(s => Object.hasOwn(READS[s], word));
+    if (!system) return null;
+    for (const part of READS[system][word]!) for (const p of SYSTEM_PARTS[part]) out.add(p);
+  }
+  return out;
+}
+/**
+ * What each "none" rests on (Codex review 11, #H5): a role's open need, and that no role still needs people or a lead; that
+ * no request is waiting; that no one reached the weeks in a row; that no one else is on a role's team. A read of anything
+ * else not completed (blockouts, team leaders) takes none of them away.
+ */
+export const RESTS_ON = {
+  needs: ["plan", "plan_times", "needed_positions", "team_members"],
+  answers: ["plan", "team_members"],
+  weeks: ["plan", "team_members", "person_schedules"],
+  team: ["plan", "team_members", "team_position_assignments"],
+} as const satisfies Record<string, readonly ReadPart[]>;
+/** Whether something a sentence rests on wasn't read of the services covered: one of them not read, or a read of `rests`. */
+export const notRead = (covered: Covered, rests: readonly ReadPart[]): boolean =>
+  covered.unread || (covered.parts === null ? covered.failed > 0 : rests.some(p => covered.parts!.has(p)));
+/**
+ * The watched services a question covers (every one, unscoped; else every one with a name asked about, by its key) and what
+ * was read of them: the one answer to it for every tool and sentence (Codex review 11, #H5, #M3, #M5). Counts, lines and
+ * times are the covered services' own, never the merged check's; the whole check's unscoped, or where the app didn't give
+ * theirs. One not read is one read more that didn't complete and leaves them read short, so nothing is said to be nothing
+ * there; one waiting for a next plan nobody has made has nothing to read, so it counts for neither. `teams`: a sentence
+ * about these teams alone rests on no other team's list (its `parts`; the counts of reads stay the services' own).
+ */
+export function coveredBy(data: HarnessData, scope: readonly string[], teams?: ReadonlySet<string>): Covered {
+  const keys = new Set(scope.map(serviceKey)), brief = data.brief;
+  const mine = (data.services ?? []).filter(s => keys.has(serviceKey(s.name))), read = mine.filter(s => s.read);
+  const unread = scope.length ? mine.some(s => !s.read && !s.nothingNewer) : data.unread === true;
+  const own = read.length && read.every(s => typeof s.reads === "number" && typeof s.failed === "number") ? read : null;
+  const missing = unread ? 1 : 0;
+  // (A line that counts people is counted from them all: kids-rules.ts joinLines, Codex review 10, #M2.)
+  const lines = read.length && read.every(s => s.not_checked) ? joinLines(read.map(s => ({ not_checked: s.not_checked!, counted: s.counted }))) : brief;
+  const entries: readonly FailedPart[] | null = !own ? brief?.sources.failed ?? [] : own.every(s => !s.failed || s.failed_parts) ? own.flatMap(s => s.failed_parts ?? []) : null;
+  // Another team's list, or the other schedules of someone who isn't confirmed, is behind nothing said (Codex review 12, #M6, #M7).
+  const words = entries && entries.flatMap(e => typeof e === "string" ? [e]
+    : e.confirmed === false || (teams && e.team_id !== undefined && !teams.has(e.team_id)) ? [] : [e.collection]);
+  return {
+    unread, parts: words && partsOf(words),
+    reads: (own ? own.reduce((n, s) => n + s.reads!, 0) : brief?.sources.reads ?? 0) + missing,
+    failed: (own ? own.reduce((n, s) => n + s.failed!, 0) : brief?.sources.failed.length ?? 0) + missing,
+    stale: own ? own.some(s => s.stale === true) : !!brief?.stale,
+    short: unread || (scope.length && data.services ? read.some(s => s.short === true) : Boolean(brief && readShort(brief))),
+    ...((own ? own.some(s => s.answers_unread) : brief?.answers_unread) ? { answers_unread: true as const } : {}),
+    ...((own ? own.some(s => s.weeks_unread) : brief?.weeks_unread) ? { weeks_unread: true as const } : {}),
+    not_checked: lines?.not_checked ?? [], counted: lines?.counted ?? [],
+    checked_at: read.length && read.every(s => typeof s.checked_at === "string") ? earliestOf(read.map(s => s.checked_at!)) : brief?.checked_at ?? null,
+  };
+}
+/** The plan of the first service's own check, by whose it is: the one no other service's part carries, never whichever is held first (its own may be gone; Codex review 26, #2). */
+export const firstPlanOf = ({ captures, capture, alsoOperations }: HarnessData): string | undefined =>
+  (captures ? captures.find(c => !alsoOperations?.some(o => o.plan_id === c.capture.plan_id))?.capture : capture)?.plan_id;
+/** Which group meetings of one service's part an answer keeps (compose.ts kidsAnswer). */
+type KeepMeeting = (meeting: SundayOperations["group_meetings"][number], part: { first: boolean; plan_id?: string }) => boolean;
 /** One service's rooms and group meetings as a task reads them (HarnessTools #opsParts). */
 interface OpsPart { ops: SundayOperations | null; first: boolean; rooms: boolean }
 const earliestOf = (times: readonly (string | null)[]) => times.filter((t): t is string => typeof t === "string").sort((a, b) => Date.parse(a) - Date.parse(b))[0] ?? null;
 /**
  * Several services' rooms and group meetings as one check, for the tools that read them as one (rooms.conflicts,
  * groups.clashes): every finding, open question and meeting of each, every line once, the earliest read time, out of date
- * when any is, and "nothing found" for rooms only when every service holding its day's rooms found none in a full read.
- * One part alone: its own check, as it is. None held: null.
+ * when any is, and "nothing found" for rooms only when every service holding its day's rooms found none in a full read. A
+ * part whose check read none of them, or whose service isn't read, is said as not checked, so nothing found is never said
+ * for it too. One part alone: its own check, as it is. None held: null.
  */
 function joinOps(parts: readonly OpsPart[]): SundayOperations | null {
   const held = parts.filter((p): p is OpsPart & { ops: SundayOperations } => p.ops !== null);
@@ -318,7 +477,7 @@ function joinOps(parts: readonly OpsPart[]): SundayOperations | null {
       unchecked_scope_ids: results.flatMap(r => r.unchecked_scope_ids), checked_scopes: results.flatMap(r => r.checked_scopes) } : null,
     labels: Object.assign({}, ...held.map(p => p.ops.labels)) as Record<string, string>,
     group_meetings: held.flatMap(p => p.ops.group_meetings),
-    not_checked: [...new Set(held.flatMap(p => p.ops.not_checked))],
+    ...joinLines([...held.map(p => p.ops), { not_checked: held.length < parts.length ? [OTHER_UNREAD] : [] }]),
     stale: held.some(p => p.ops.stale),
     clear: [...(roomsClear ? ["rooms" as const] : []), ...(first?.clear.includes("follow-ups") ? ["follow-ups" as const] : [])],
     checked_at: earliestOf(held.map(p => p.ops.checked_at)),
@@ -334,6 +493,8 @@ interface Result {
   parts?: readonly (UnverifiedPart | null)[];
   /** Who could help's: the role has no volunteer group (noGroup). Never sealed into the result. */
   noGroup?: boolean;
+  /** The findings each row of one of its lists is about, by place (findingsOf). Never sealed into the result. */
+  ids?: { list: string; rows: readonly (readonly string[])[] };
 }
 interface Listed { id: string; person: string; status: Status; reasons?: string[] }
 const SERVICES = "Planning Center Services";
@@ -342,15 +503,19 @@ export class HarnessTools {
   #data: HarnessData;
   readonly session: HarnessSession;
   readonly #now: () => string;
+  readonly #day: string | readonly string[] | null;
   readonly #numbering = new Map<string, Numbering>();
   /** Each overview given out (by contentKey): what this Mac knows about its rows, by place. On this Mac only. */
   readonly #parts = new Map<string, readonly (UnverifiedPart | null)[]>();
   /** Each who-could-help result given out (by contentKey) for a role with no volunteer group (noGroup). On this Mac only. */
   readonly #noGroup = new Set<string>();
+  /** Each result given out (by contentKey): the findings behind its rows, by each row's fact (findingsOf). On this Mac only. */
+  readonly #ids = new Map<string, ReadonlyMap<unknown, readonly string[]>>();
   constructor(data: HarnessData, session: HarnessSession = new HarnessSession(), options: HarnessToolsOptions = {}) {
     this.#data = data;
     this.session = session;
     this.#now = options.now ?? (() => new Date().toISOString());
+    this.#day = options.day ?? null;
   }
   get data(): HarnessData { return this.#data; }
   /** The app's newest check (after its own refresh, or a person opening another Sunday). */
@@ -361,9 +526,10 @@ export class HarnessTools {
 
   /**
    * Runs one tool for a task (`task`: its id, so fact ids are unique within it). Throws ToolFailure: "denied" for an
-   * unknown tool or arguments that don't fit, "unverified" when there's nothing to read.
+   * unknown tool or arguments that don't fit, "unverified" when there's nothing to read. `all`: nothing left out for length,
+   * for an answer written on this Mac (compose.ts reader), which would leave an open role unsaid; never for a model.
    */
-  async run(name: string, args: Record<string, unknown>, signal: AbortSignal, task = "", scope: Scope = []): Promise<ToolEnvelope> {
+  async run(name: string, args: Record<string, unknown>, signal: AbortSignal, task = "", scope: Scope = [], all = false): Promise<ToolEnvelope> {
     if (!isToolName(name)) throw new ToolFailure("denied");
     const checked = checkArguments(TOOL_SPECS[name], args, this.session);
     if (!checked) throw new ToolFailure("denied");
@@ -371,12 +537,22 @@ export class HarnessTools {
     let result: Result;
     if (name === "planning_center.refresh") result = await this.#refresh(signal);
     else result = this.#read(name, checked, scope);
-    const out = fit(name, numbered(name, result, this.#numberingFor(task)));
+    // (In the form it is given in before it is measured, a copy's days too: fit.)
+    if (name === "sunday.overview" && this.#day) result = { ...result, payload: { ...result.payload, sunday: this.#day } };
+    const whole = numbered(name, result, this.#numberingFor(task));
+    const out = all ? whole : fit(name, whole);
     const envelope = this.#seal(name, out);
     if (out.parts) {
       this.#parts.delete(contentKey(envelope));
       this.#parts.set(contentKey(envelope), out.parts);
       for (const old of this.#parts.keys()) { if (this.#parts.size <= KEEP_PARTS) break; this.#parts.delete(old); }
+    }
+    // (Matched to their facts before anything was left out for length: the overview drops rows from the middle.)
+    if (whole.ids) {
+      const key = contentKey(envelope), ids = whole.ids, rows = whole.payload[ids.list] as Record<string, unknown>[] | undefined ?? [];
+      this.#ids.delete(key);
+      this.#ids.set(key, new Map(rows.flatMap((r, i) => ids.rows[i] ? [[r["fact"], ids.rows[i]!] as const] : [])));
+      for (const old of this.#ids.keys()) { if (this.#ids.size <= KEEP_IDS) break; this.#ids.delete(old); }
     }
     if (out.noGroup) {
       this.#noGroup.delete(contentKey(envelope));
@@ -395,7 +571,17 @@ export class HarnessTools {
     return n;
   }
 
+  /**
+   * Whether every service a task names is still among those read. One whose day passed while its question ran isn't: its
+   * findings are gone, and the reads left are another service's, so nothing found of it would be no answer (Codex review
+   * 6, H4). Only while the app says which services it holds (`services`, or none of several now).
+   */
+  holds(scope: Scope): boolean {
+    const held = new Set((this.#data.services ?? []).flatMap(s => s.read ? [serviceKey(s.name)] : []));
+    return scope.every(s => held.has(serviceKey(s)));
+  }
   #read(name: Exclude<ToolName, "planning_center.refresh">, args: Record<string, string | number | boolean>, scope: Scope): Result {
+    if (!this.holds(scope)) throw new ToolFailure("unverified");
     switch (name) {
       case "sunday.overview": return this.#overview(scope);
       case "sunday.open_needs": return this.#openNeeds(scope);
@@ -429,7 +615,7 @@ export class HarnessTools {
     // Every tool reads the brief as models may see it: background checks stay on this Mac (review M2/M3).
     return { brief: forModels(brief), capture, org: capture.organization, zone: brief.time_zone };
   }
-  /** `own`: the brief's own staleness, or a scope's services' (#reads). */
+  /** `own`: the brief's own staleness, or a scope's services' (coveredBy). */
   #stale(checkedAt: string | null, own: boolean = !!this.#data.brief?.stale): boolean {
     const { mode } = this.#data;
     if (mode === "recording") return true;
@@ -437,36 +623,13 @@ export class HarnessTools {
     return own || (checkedAt !== null && Date.parse(this.#now()) > Date.parse(checkedAt) + LIVE_CHECK_VALID_MS);
   }
   #servicesResult(payload: Record<string, unknown>, list?: string, scope: Scope = [], parts?: readonly (UnverifiedPart | null)[], noGroup = false): Result {
-    const own = this.#reads(scope), at = this.#checkedAt(scope);
-    const completeness: Completeness = this.#stale(at, own.stale) ? "stale" : own.failed ? "partial" : "complete";
+    this.#services();
+    // For a scope, its services' own reads and read time, never another service's (coveredBy).
+    const own = coveredBy(this.#data, scope), at = own.checked_at;
+    // (An overview or list of needs that leaves out a role whose need isn't known isn't all of them; Codex review 6, M5.)
+    const unknown = (list === "findings" || list === "needs") && !this.#other && this.needsUnknown(scope).length > 0;
+    const completeness: Completeness = this.#stale(at, own.stale) ? "stale" : own.failed || unknown ? "partial" : "complete";
     return { source: this.#data.source ?? SERVICES, check_time: checkTime(at), completeness, payload, ...(list ? { list } : {}), ...(parts ? { parts } : {}), ...(noGroup ? { noGroup } : {}) };
-  }
-  /**
-   * When the check read: for a scope, the earliest of its services' own read times when the app gave them all (review B,
-   * round 2, N2), never another service's older one; otherwise the whole check's, as before.
-   */
-  #checkedAt(scope: Scope): string | null {
-    const { brief } = this.#services();
-    const own = scope.length ? this.#scopedServices(scope) : [];
-    if (!own.length || !own.every(s => typeof s.checked_at === "string")) return brief.checked_at;
-    return own.map(s => s.checked_at!).reduce((a, b) => Date.parse(b) < Date.parse(a) ? b : a);
-  }
-  /** The watched services a scope names, as HarnessData `services` holds them. */
-  #scopedServices(scope: Scope): NonNullable<HarnessData["services"]>[number][] {
-    const keys = new Set(scope.map(serviceKey));
-    return (this.#data.services ?? []).filter(s => keys.has(serviceKey(s.name)));
-  }
-  /**
-   * Reads, failed reads and whether out of date: for a scope, its services' own when the app gave them all (review B,
-   * F3), never another service's failures; otherwise the whole check's, as before.
-   */
-  #reads(scope: Scope): { reads: number; failed: number; stale: boolean } {
-    const { brief } = this.#services();
-    const own = scope.length ? this.#scopedServices(scope) : [];
-    if (own.length && own.every(s => typeof s.reads === "number" && typeof s.failed === "number")) {
-      return { reads: own.reduce((n, s) => n + s.reads!, 0), failed: own.reduce((n, s) => n + s.failed!, 0), stale: own.some(s => s.stale === true) };
-    }
-    return { reads: brief.sources.reads, failed: brief.sources.failed.length, stale: !!brief.stale };
   }
   /**
    * Whether the first service's rooms, group meetings and the church's follow-ups go with a scope: always unscoped, and for
@@ -480,6 +643,87 @@ export class HarnessTools {
   roomsInScope(scope: Scope): boolean {
     return this.opsInScope(scope) || this.#opsParts(scope).some(p => !p.first);
   }
+  /** Whether a check a scope reads set out to read rooms or follow-ups and couldn't read them whole (operations-capture partsUnread). */
+  opsUnread(scope: Scope): boolean {
+    const mine = [...(this.opsInScope(scope) ? [this.#data.operations] : []), ...this.#opsParts(scope).filter(p => !p.first).map(p => p.ops)];
+    return !this.#other && mine.some(o => partsUnread(o).length > 0);
+  }
+  /**
+   * The rooms, follow-ups and group meetings a check a scope reads set out to read and couldn't read whole, by their
+   * source: what "found nothing that needs a decision or is worth a look" couldn't have found it in (Codex review 8, #4).
+   * `teams`: the group meetings of whoever serves on these, while they do, alone count (Codex reviews 24, #6, and 27, #1).
+   */
+  unreadSources(scope: Scope = [], teams?: ReadonlySet<string>): { source: string; completeness: Completeness }[] {
+    if (this.#other) return [];
+    const { operations, followUpsOnly } = this.#data;
+    const parts = [...(this.opsInScope(scope) ? [{ ops: operations, first: true }] : []), ...this.#opsParts(scope).filter(p => !p.first)];
+    const out = new Map<string, Completeness>();
+    for (const { ops, first } of parts) {
+      // A first service whose day has passed counts for the church's follow-ups alone (followUpsOnly).
+      const own = !(first && followUpsOnly), unread = partsUnread(ops);
+      for (const [source, gone] of [[CALENDAR, own && unread.includes("rooms")], [PEOPLE, unread.includes("follow-ups")], [GROUPS, own && groupsUnread(ops, teams)]] as const) {
+        if (gone) out.set(source, ops?.stale ? "stale" : "partial");
+      }
+    }
+    return [...out].map(([source, completeness]) => ({ source, completeness }));
+  }
+  /**
+   * These tools over the check of each service asked about, as if only that one were watched, so what is said of a team at
+   * one rests on nothing of another (compose.ts kidsAnswer; Codex review 25, #2, #3). With one service, these tools.
+   */
+  alone(scope: Scope = []): readonly HarnessTools[] {
+    const { captures, services: _s, serviceOfTeam: _t, serviceOfFinding: _f, alsoOperations, unread: _u, followUpsOnly, operations, ...rest } = this.#data;
+    void _s; void _t; void _f; void _u;
+    const keys = new Set(scope.map(serviceKey)), now = this.#now, first = firstPlanOf(this.#data);
+    return !captures ? [this] : captures.flatMap(({ service, capture }) => scope.length && !(service && keys.has(serviceKey(service))) ? [] : [new HarnessTools({
+      ...rest, capture, brief: buildSundayBrief(capture, rest.rules, rest.mode === "fictional" ? capture.completed_at : now(), rest.mode === "fictional"),
+      operations: capture.plan_id === first ? followUpsOnly ? null : operations : alsoOperations?.find(o => o.plan_id === capture.plan_id)?.operations ?? null }, this.session, { now })]);
+  }
+  /** Whether the list of a finding's team was read, by its own service's check (by its plan, where held: another service may share its name). */
+  teamRead(f: Finding, scope: Scope = []): boolean {
+    const each = this.alone(), at = this.serviceOf(f), first = firstPlanOf(this.#data);
+    const own = each.find(p => f.id.startsWith(`${p.data.capture?.plan_id}:`)) ?? each.find(p => p.data.capture?.plan_id === first);
+    return !!own && !notRead(coveredBy(own.data, own !== this ? [] : at ? [at] : scope, new Set([f.position!.team_id])), RESTS_ON.team);
+  }
+  /** The group meetings at a serving time, of the services asked about, for an answer written on this Mac (compose.ts kidsAnswer). */
+  groupMeetings(scope: Scope = [], keep: KeepMeeting = () => true): SundayOperations["group_meetings"] {
+    return this.#other ? [] : this.#toolParts(scope).flatMap(p => (p.ops?.group_meetings ?? []).filter(m => keep(m, p)));
+  }
+  /** The rows groups.clashes gives of these meetings, every one, whatever that copy left out for length: for this Mac only. */
+  clashRows(meetings: SundayOperations["group_meetings"], scope: Scope = []): Record<string, unknown>[] {
+    return this.#clashRows(meetings, this.#operations("Planning Center Groups", this.#toolOps(scope), scope).zone);
+  }
+  #clashRows(meetings: SundayOperations["group_meetings"], zone: string | null) {
+    return [...meetings].sort((a, b) => byId(a.person_id, b.person_id))
+      .map(m => ({ person: this.#person(m.person_id), ...this.#meeting(m, zone), label: "Worth a look" }))
+      .sort((a, b) => byLabel(a.person, b.person));
+  }
+  /**
+   * What the rooms, follow-ups and group meetings checks of the services asked about found and Church rules set aside: the
+   * Services page counts these with its findings, so a set-aside notice does too (Codex review 9, #M4).
+   */
+  operationsAside(scope: Scope = []): NonNullable<SundayOperations["hidden"]> {
+    return this.#asideParts(scope).flatMap(p => p.ops?.hidden ?? []);
+  }
+  /** What needs a decision as the Services page counts it, `items` with every such overlap and follow-up, an out-of-date check's too. */
+  toDecide(items: DecidedItem[], scope: Scope): number {
+    return this.#shown(items, scope, "decisions");
+  }
+  /** What is worth a look, counted the same way. */
+  toLook(items: DecidedItem[], scope: Scope): number {
+    return this.#shown(items, scope, "looks");
+  }
+  #shown(items: DecidedItem[], scope: Scope, of: "decisions" | "looks"): number {
+    return this.#opsParts(scope).reduce((n, { ops }) => n + sundayShownCount({ items: [], history: [] }, ops && { ...ops, stale: false })[of], sundayShownCount({ items, history: [] }, null)[of]);
+  }
+  /** The group meetings among those, for an answer written on this Mac (compose.ts kidsAnswer). */
+  meetingsAside(scope: Scope = [], keep: KeepMeeting = () => true): SundayOperations["group_meetings"] {
+    return this.#asideParts(scope).flatMap(p => (p.ops?.meetings_aside ?? []).filter(m => keep(m, p)));
+  }
+  #asideParts(scope: Scope): OpsPart[] {
+    if (this.#other) return [];
+    return [...(this.opsInScope(scope) ? [{ ops: this.#data.operations, first: true, rooms: true }] : []), ...this.#opsParts(scope).filter(p => !p.first)];
+  }
   /**
    * Each service's rooms and group meetings a task reads, in order: the first service's (with the church's follow-ups) when
    * the scope names it or there is none, then each other service the scope names (every one with no scope), with its own.
@@ -487,14 +731,23 @@ export class HarnessTools {
   #opsParts(scope: Scope): OpsPart[] {
     const keys = new Set(scope.map(serviceKey));
     const also = (this.#data.alsoOperations ?? []).filter(s => !scope.length || keys.has(serviceKey(s.name)));
-    return [...(this.opsInScope(scope) ? [{ ops: this.#data.operations, first: true, rooms: true }] : []), ...also.map(s => ({ ops: s.operations, first: false, rooms: s.rooms }))];
+    return [...(this.opsInScope(scope) ? [{ ops: this.#data.operations, first: true, rooms: true }] : []), ...also.map(s => ({ ops: s.operations, first: false, rooms: s.rooms, ...(s.plan_id ? { plan_id: s.plan_id } : {}) }))];
   }
   /**
    * What rooms.conflicts and groups.clashes read: the first service's check whatever the scope, as always, while no other
    * service's own are given; with them (alsoOperations), the services the scope names, every one with no scope, as one.
    */
   #toolOps(scope: Scope): SundayOperations | null {
-    return this.#data.alsoOperations?.length ? joinOps(this.#opsParts(scope)) : this.#data.operations;
+    const { alsoOperations, followUpsOnly, operations } = this.#data;
+    if (!alsoOperations?.length && !followUpsOnly && !coveredBy(this.#data, scope).unread) return operations;
+    return joinOps(this.#toolParts(scope));
+  }
+  #toolParts(scope: Scope): OpsPart[] {
+    const { alsoOperations, followUpsOnly, operations } = this.#data;
+    const missing = coveredBy(this.#data, scope).unread;
+    if (!alsoOperations?.length && !followUpsOnly && !missing) return [{ ops: operations, first: true, rooms: true }];
+    // The church's follow-ups are no service's rooms or group meetings; a service not read yet may hold some of its own.
+    return [...this.#opsParts(scope).filter(p => !(p.first && followUpsOnly)), ...(missing ? [{ ops: null, first: false, rooms: true }] : [])];
   }
   /** A church on B1 Church or Breeze: no team leaders, no Planning Center counts, no lead, room or kids rules of Planning Center's. */
   get #other(): boolean { return this.#data.source !== undefined; }
@@ -514,21 +767,47 @@ export class HarnessTools {
     const n = name?.trim();
     if (!n) return NOT_KNOWN;
     if (team === undefined) return this.session.role(n);
-    const teams = new Set((this.#data.brief?.positions ?? []).filter(p => p.name.trim() === n).map(p => p.team_id));
+    // (A lead's position is its team's as much as any other, though the check lists it only by its lead: Codex review 14, #6.)
+    // (So is a kids team named by its roles: two of them are two teams to whoever counts labels; Codex review 17, #6.)
+    const teams = new Set([...(this.#data.brief?.positions ?? []).filter(p => p.name.trim() === n), ...(this.#data.brief?.leads ?? []).filter(l => l.role.trim() === n),
+      ...(this.#data.brief?.findings ?? []).flatMap(f => f.kind === "too-few-confirmed" && f.position?.name.trim() === n ? [f.position] : [])].map(p => p.team_id));
     return teams.size > 1 ? this.session.role(n, team) : this.session.role(n);
   }
+  /** For a team with no lead at more than one time: its lead's own role, one label however many rows, so it is counted once (Codex review 17, #6). */
+  #leadRole(f: Finding, among: readonly Finding[]): Record<string, unknown> {
+    const lead = (x: Finding) => x.kind === "lead-missing" || x.kind === "lead-unverified", team = f.position?.team_id;
+    const role = this.#data.brief?.leads?.find(l => l.team_id === team)?.role;
+    return role && among.filter(x => lead(x) && x.position?.team_id === team).length > 1 ? { lead_role: this.#roleOf(role, team) } : {};
+  }
+  #waiting(f: Finding) { return { scheduled_to_lead_not_accepted: [...new Set(f.pending_leads ?? [])].sort(byId).map(id => this.#person(id)) }; }
   #role(f: Pick<Finding, "position">): string { return this.#roleOf(f.position?.name, f.position?.team_id); }
   /** A finding's service by its own name (HarnessData `serviceOfFinding`, else its team's), or null when that isn't known. */
-  #serviceOf(f: Finding): string | null {
+  serviceOf(f: Finding): string | null {
     const { serviceOfFinding: byId, serviceOfTeam: teams } = this.#data;
     if (byId && Object.hasOwn(byId, f.id)) return byId[f.id]?.trim() || null;
     const team = f.position?.team_id ?? f.serving?.[0]?.team_id;
     return team !== undefined && teams && Object.hasOwn(teams, team) ? teams[team]?.trim() || null : null;
   }
+  /**
+   * What a finding is about, the same from one check to the next, so an answer knows what it already said (findingsOf).
+   * Never its id, which numbers a Planning Center position by its place in a list (Codex review 13, #M7).
+   */
+  openingOf(f: Finding): string {
+    // A lead is the team's, whatever position of it its finding sits on; anything else is its role at its time. A position's
+    // id is the system's own on B1 Church and Breeze, and only its place in a list on Planning Center.
+    return JSON.stringify([f.kind, f.key, ...(f.kind === "lead-missing" || f.kind === "lead-unverified" ? []
+      : [f.position?.name ?? null, f.position?.interval?.starts_at ?? null, this.#other ? f.position?.id ?? null : null])]);
+  }
+  /** The positions, of the services a scope names, whose need the check couldn't tell: never said to need no one. */
+  needsUnknown(scope: Scope): SundayBrief["positions"] {
+    const teams = this.#data.serviceOfTeam;
+    return this.#services().brief.positions.filter(p => p.remaining === null && (!scope.length || !teams || !Object.hasOwn(teams, p.team_id)
+      || scope.some(s => serviceKey(s) === serviceKey(teams[p.team_id]!))));
+  }
   /** Whether a finding is one of the services a scoped task reads (header); every finding when unscoped. */
   inScope(f: Finding, scope: Scope): boolean {
     if (!scope.length) return true;
-    const own = this.#serviceOf(f);
+    const own = this.serviceOf(f);
     return own !== null && scope.some(s => serviceKey(s) === serviceKey(own));
   }
   /**
@@ -556,13 +835,26 @@ export class HarnessTools {
     return envelope.tool === "sunday.who_could_help" && this.#noGroup.has(contentKey(envelope));
   }
   /**
+   * On this Mac only: the findings a row of a result this Mac gave out here is about, by their own ids, so the same
+   * finding is known again whatever label or words a tool gives it (Codex review 12, #M9). Null for any other row.
+   */
+  findingsOf(envelope: ToolEnvelope, row: Record<string, unknown>): readonly string[] | null {
+    return this.#ids.get(contentKey(envelope))?.get(row["fact"]) ?? null;
+  }
+  /** Whether a service a result was for isn't read (coveredBy): every watched one, for a result for no named service. */
+  unreadFor(envelope: ToolEnvelope): boolean {
+    const { service } = (envelope.payload ?? {}) as Record<string, unknown>;
+    const names = [service].flat().flatMap(l => { const t = typeof l === "string" ? this.session.target(l) : undefined; return t?.kind === "service" ? [t.name] : []; });
+    return coveredBy(this.#data, names).unread;
+  }
+  /**
    * What this Mac knows about a part of the check that couldn't be verified (UnverifiedPart), for an overview for `scope`:
    * its service, where the overview doesn't name that one service alone; its role facts; or its own plain reasons when
    * every read of its own service completed and it is current (with several services, another service's failed reads
    * are no reason of this one's).
    */
   #partOf(f: Finding, scope: Scope): UnverifiedPart {
-    const service = this.#data.serviceOfTeam && scope.length !== 1 ? this.#serviceOf(f) : null;
+    const service = this.#data.serviceOfTeam && scope.length !== 1 ? this.serviceOf(f) : null;
     if (f.role_facts) return { roles: f.role_facts.roles, reasons: [...f.role_facts.reasons], service };
     const own = Boolean(f.stale) || Boolean(f.unread?.length) || f.why.some(w => /didn't complete/u.test(w));
     return { roles: null, reasons: own ? [] : [...f.why], service };
@@ -641,14 +933,14 @@ export class HarnessTools {
   #overview(scope: Scope = []): Result {
     const { brief, zone } = this.#services();
     const decided = this.#decided();
-    const own = this.#reads(scope);
+    const own = coveredBy(this.#data, scope);
     const mine = brief.findings.filter(f => this.inScope(f, scope));
     const open = mine.filter(f => decided.get(f.id)?.state !== "resolved");
     const findings = mine.map(f => {
-      const base: Record<string, unknown> = { kind: kindWord(f.kind), tone: f.tone === "decision" ? "needs a decision" : "worth a look" };
+      const base: Record<string, unknown> = { kind: findingWord(f), tone: f.tone === "decision" ? "needs a decision" : "worth a look" };
       switch (f.kind) {
         case "needs-people": Object.assign(base, { role: this.#role(f), time: span(f.position?.interval, zone), remaining: f.remaining ?? NOT_KNOWN }); break;
-        case "lead-missing": case "lead-unverified": Object.assign(base, { role: this.#role(f), time: span(f.position?.interval, zone) }); break;
+        case "lead-missing": case "lead-unverified": Object.assign(base, { role: this.#role(f), time: span(f.position?.interval, zone), ...this.#leadRole(f, mine), ...(leadWaiting(f) ? this.#waiting(f) : {}) }); break;
         case "pending": Object.assign(base, { role: this.#role(f), time: span(f.position?.interval, zone), person: this.#person(f.person_id),
           request: this.#request(f) }); break;
         case "streak": Object.assign(base, { person: this.#person(f.person_id), sundays_in_a_row: f.sundays ?? NOT_KNOWN }); break;
@@ -681,12 +973,16 @@ export class HarnessTools {
     }, { rows: [] as Record<string, unknown>[], decisions: 0, looks: 0 });
     // Several services watched: the brief's plan is the first service's, so a scoped overview doesn't say its date.
     const sunday = scope.length && this.#data.serviceOfTeam ? NOT_KNOWN : brief.plan.date ?? NOT_KNOWN;
-    return this.#servicesResult({
+    const out = this.#servicesResult({
       ...this.#scoped(scope), mode: this.#data.mode, sunday, reads: own.reads, reads_not_completed: own.failed,
       needs_a_decision: open.filter(f => f.tone === "decision").length + ops.decisions, worth_a_look: open.filter(f => f.tone === "look").length + ops.looks,
       ...(!this.#other && backgroundChecksOn(this.#data.rules) ? { kept_on_this_mac: KEPT_ON_THIS_MAC } : {}),
       findings: [...findings, ...ops.rows],
+      // No open role listed isn't "none" where that isn't known: a reader of this list alone (Siri) is told so, unless a row
+      // here already says a part couldn't be verified (Codex review 13, #M1).
+      ...this.#noneUnsaid(!open.some(f => f.kind === "needs-people" || f.kind === "worth-a-look"), scope, ["needs"]),
     }, "findings", scope, mine.map(f => f.kind === "worth-a-look" ? this.#partOf(f, scope) : null));
+    return { ...out, ids: { list: "findings", rows: mine.map(f => [this.openingOf(f)]) } };
   }
 
   /**
@@ -723,10 +1019,17 @@ export class HarnessTools {
     };
   }
 
+  /** The open roles and missing leads set aside on this Mac. */
+  #needsAside(scope: Scope): Finding[] {
+    return (this.#services().brief.hidden ?? []).map(h => h.finding).filter(f => (f.kind === "needs-people" || f.kind === "lead-missing") && this.inScope(f, scope));
+  }
+
   #openNeeds(scope: Scope = []): Result {
     const { brief, zone } = this.#services();
     const decided = this.#decided();
-    const needs = brief.findings.filter(f => this.inScope(f, scope)).flatMap((f): Record<string, unknown>[] => {
+    const ids: string[][] = [];
+    const needs = brief.findings.filter(f => this.inScope(f, scope)).flatMap((f, _i, mine): Record<string, unknown>[] => {
+      if (f.kind === "needs-people" || f.kind === "lead-missing" || f.kind === "lead-unverified") ids.push([this.openingOf(f)]);
       if (f.kind === "needs-people") {
         const p = f.people;
         return [{
@@ -740,18 +1043,23 @@ export class HarnessTools {
       }
       if (f.kind === "lead-missing" || f.kind === "lead-unverified") {
         return [{
-          kind: kindWord(f.kind), role: this.#role(f), time: span(f.position?.interval, zone),
-          ...(f.kind === "lead-missing" ? { scheduled_to_lead_not_accepted: [...new Set(f.pending_leads ?? [])].sort(byId).map(id => this.#person(id)) } : {}),
+          kind: findingWord(f), role: this.#role(f), time: span(f.position?.interval, zone), ...this.#leadRole(f, mine),
+          ...(f.kind === "lead-missing" ? this.#waiting(f) : {}),
           ...(this.#other ? {} : { team_leaders: this.#leaders(f) }), ...this.#decision(decided.get(f.id)),
         }];
       }
       return [];
     });
+    // "No role still needs people, and none without a scheduled lead" only when every role's need was told, nothing was left
+    // unread, and none is set aside (a missing lead by a Church rule, an open role by "This isn't right"), as with rooms' "no overlap" (Codex review 7, the sweep).
+    // (A read not completed counts only where a need rests on it; a question the check holds open about a role always does.)
+    const unsaid = this.#noneUnsaid(!needs.some(n => n["kind"] !== kindWord("lead-unverified")), scope, ["needs", "leads"]);
     // Planning Center's own counts and its team leaders are Planning Center's words: another system's check says neither.
-    return this.#servicesResult(this.#other ? { ...this.#scoped(scope), needs } : {
-      ...this.#scoped(scope), needs, remaining_means: "Planning Center's own count of open requests; people who accepted or are pending are already counted",
+    const out = this.#servicesResult(this.#other ? { ...this.#scoped(scope), ...unsaid, needs } : {
+      ...this.#scoped(scope), ...unsaid, needs, remaining_means: "Planning Center's own count of open requests; people who accepted or are pending are already counted",
       team_leaders_means: "oversight of the team, not a Sunday assignment",
     }, "needs", scope);
+    return { ...out, ids: { list: "needs", rows: ids } };
   }
 
   /**
@@ -769,7 +1077,8 @@ export class HarnessTools {
     const groups = new Map<string, Finding[]>();
     for (const f of findings) { const label = this.#role(f); groups.set(label, [...(groups.get(label) ?? []), f]); }
     const named = [...groups.values()].map(own => { const team = own[0]!.position?.team_id; return team !== undefined && Object.hasOwn(services, team) ? services[team] : undefined; });
-    return groups.size > 1 && named.every(Boolean) && new Set(named).size === named.length ? [...groups] : null;
+    // (Two services of one name are one, as a scope has them, #ownTeams: Codex review 10, #H5.)
+    return groups.size > 1 && named.every(Boolean) && new Set(named.map(n => serviceKey(n!))).size === named.length ? [...groups] : null;
   }
 
   /**
@@ -780,7 +1089,7 @@ export class HarnessTools {
   #ownTeams(findings: readonly Finding[]): [string, Finding[]][] {
     const groups = new Map<string, [string, Finding[]]>();
     for (const f of findings) {
-      const key = `${f.position?.name.trim() ?? ""}\u0000${serviceKey(this.#serviceOf(f) ?? "")}`;
+      const key = `${f.position?.name.trim() ?? ""}\u0000${serviceKey(this.serviceOf(f) ?? "")}`;
       const group = groups.get(key);
       if (group) group[1].push(f); else groups.set(key, [this.#role(f), [f]]);
     }
@@ -793,25 +1102,34 @@ export class HarnessTools {
     const findings = this.#needsFor(role).filter(f => this.inScope(f, scope));
     const scoped = this.#scoped(scope);
     if (!findings.length) {
-      // A church system's role whose need isn't known (no number shared, or its answers not read whole; review of round 4,
-      // M1): "no open need" would be a guess. With no team tied to it (Breeze) that is said as for an open need; with a
+      // A role whose need isn't known (no number shared, its answers not read whole, or, on Planning Center, asked for at
+      // more than one time; reviews of round 4, M1 and Codex 6, M5): "no open need" would be a guess. With no team tied to it (Breeze) that is said as for an open need; with a
       // team (B1 Church), that the need isn't known. Existing words only: the hosted site checks them.
       const target = this.session.target(role);
-      const unknown = this.#other && target?.kind === "role"
-        ? brief.positions.filter(p => p.name.trim() === target.name && p.remaining === null) : [];
+      const unknown = target?.kind === "role" ? (this.#other ? brief.positions.filter(p => p.remaining === null) : this.needsUnknown(scope)).filter(p => p.name.trim() === target.name) : [];
       // By what the system is, never by a role's stand-in team ("?"), which a B1 Church role with no volunteer group has
       // too (issue 54, review M2): B1 does tie teams to roles, so its role of unknown need is said as one.
       if (unknown.length && this.#teamless) return this.#servicesResult({ ...scoped, asked_for: { role }, people_listed: NO_TEAM, people: [] }, "people", scope);
       if (unknown.length) return this.#servicesResult({ ...scoped, asked_for: { role }, open_need: NOT_KNOWN, people: [] }, undefined, scope);
-      // For a service with no such need, the role by a label that restores without another service's name (review A,
-      // round 2, L4): its name, on no team.
-      const plain = scope.length && this.#data.serviceOfTeam && target?.kind === "role" ? { role: this.session.role(target.name, "") } : {};
+      // A role this check doesn't hold as one of its own (named only on a team's list, on another plan, or by a check that
+      // doesn't count: it has a label so its name isn't sent): nothing was read of its need, so never "no open need". Nor
+      // where a service asked about isn't read, or was read in part, or the check couldn't count the role (Codex review 11, #H5).
+      const gap = target?.kind === "role" && brief.findings.some(f => f.kind === "worth-a-look" && this.inScope(f, scope) && f.role_gaps?.some(g => g.name?.trim() === target.name));
+      // One set aside on this Mac ("This isn't right") still stands in the church's system: never "no open need" either.
+      const aside = target?.kind === "role" && this.#needsAside(scope).some(f => roleOfFinding(brief, f)?.trim() === target.name.trim());
+      const unread = aside || notRead(coveredBy(this.#data, scope), RESTS_ON.needs);
+      // For a service with no such need, or one not read whole, the role by a label that restores without another service's
+      // name (review A, round 2, L4): its name, on no team.
+      const plain = (scope.length || unread) && this.#data.serviceOfTeam && target?.kind === "role" ? { role: this.session.role(target.name, "") } : {};
+      if (gap || unread || target?.kind === "role" && ![...brief.positions.map(p => p.name), ...this.#data.rules.sundayLeads.map(l => l.lead_position)].some(n => n.trim() === target.name.trim()))
+        return this.#servicesResult({ ...scoped, asked_for: { role }, ...plain, open_need: NOT_KNOWN, people: [] }, undefined, scope);
       return this.#servicesResult({ ...scoped, asked_for: { role }, ...plain, open_need: "none in the last check", people: [] }, undefined, scope);
     }
     // A system that ties no team to its roles (Breeze): the role's times, and that no one can be listed, never an empty team.
     if (this.#teamless && findings.every(f => !f.people)) {
-      return this.#servicesResult({ ...scoped, asked_for: { role }, times: findings.map(f => ({ role, time: span(f.position?.interval, zone), remaining: f.remaining ?? NOT_KNOWN })),
+      const out = this.#servicesResult({ ...scoped, asked_for: { role }, times: findings.map(f => ({ role, time: span(f.position?.interval, zone), remaining: f.remaining ?? NOT_KNOWN })),
         people_listed: NO_TEAM, people: [] }, "people", scope);
+      return { ...out, ids: { list: "times", rows: findings.map(f => [this.openingOf(f)]) } };
     }
     // Several services, each with this role: each team's times and people under its own label, one team after another, so
     // a list cut for length (fit) leaves out the last team's people first. Scoped to a service, always by each team's own
@@ -820,56 +1138,120 @@ export class HarnessTools {
     // A role with no volunteer group on a system that ties teams to roles (B1 Church, issue 54): the result is the empty
     // list it always was, and only this Mac keeps that there is no team behind it (noGroup).
     const noGroup = this.#other && findings.every(f => !f.people);
-    return this.#servicesResult({
-      ...scoped, asked_for: { role },
-      times: teams ? teams.flatMap(([label, own]) => own.map(f => ({ role: label, time: span(f.position?.interval, zone), remaining: f.remaining ?? NOT_KNOWN })))
+    // No one listed is never "no one" where that team's own list wasn't read (#noneUnsaid), each team judged by itself
+    // (Codex review 12, #M6), by the reads of the services it is in, never another service's (review 13, #M8): its times
+    // say so, and the answer on this Mac says no count of it.
+    const none = (own: readonly Finding[]) => !own.some(f => f.people && Object.values(f.people).some(list => list.length));
+    const blind = new Set(noGroup ? [] : (teams ?? [[role, findings] as [string, Finding[]]]).filter(([, own]) => none(own) && !own.every(f => this.teamRead(f, scope))).map(([label]) => label));
+    const out = this.#servicesResult({
+      ...scoped, ...(none(findings) && blind.size ? { status: "not fully checked" } : {}), asked_for: { role },
+      times: teams ? teams.flatMap(([label, own]) => own.map(f => ({ role: label, time: span(f.position?.interval, zone), remaining: f.remaining ?? NOT_KNOWN,
+        ...(blind.has(label) ? { status: "not fully checked" } : {}) })))
         : findings.map(f => ({ role, time: span(f.position?.interval, zone), remaining: f.remaining ?? NOT_KNOWN })),
       people: teams ? teams.flatMap(([label, own]) => this.#people(own).map(p => ({ role: label, ...p }))) : this.#people(findings).map(p => ({ role, ...p })),
       order: "in no particular order, not ranked", willingness: "not recorded; no overlap found doesn't mean free or willing, only the person can say",
     }, "people", scope, undefined, noGroup);
+    return { ...out, ids: { list: "times", rows: (teams ? teams.flatMap(([, own]) => own) : findings).map(f => [this.openingOf(f)]) } };
+  }
+
+  /**
+   * Whether "none" may not be said of any of `kinds` for the services asked about (Codex review 13, #M1 to #M3): a read it
+   * rests on didn't complete or a service isn't read, or the check itself leaves it unknown (sunday-brief.ts leftUnknown).
+   */
+  noneUnknown(kinds: readonly NoneOf[], scope: Scope = []): boolean {
+    const { brief } = this.#services(), covered = coveredBy(this.#data, scope);
+    const theirs = { ...brief, positions: this.needsUnknown(scope), answers_unread: covered.answers_unread, weeks_unread: covered.weeks_unread };
+    return kinds.some(k => notRead(covered, RESTS_ON[k === "leads" ? "needs" : k === "requests" || k === "lead-answers" ? "answers" : k]) || leftUnknown(theirs, k, f => this.inScope(f, scope)))
+      // (Where a check didn't say which reads didn't complete, anything it holds open counts against a need.)
+      || kinds.includes("needs") && covered.parts === null && brief.findings.some(f => f.kind === "worth-a-look" && !f.stale && this.inScope(f, scope));
+  }
+  /** A list with nothing in it isn't "none" where that isn't known (Codex review 11, #H5; review 13, #M1 to #M3). */
+  #noneUnsaid(none: boolean, scope: Scope, kinds: readonly NoneOf[]): { status?: string } {
+    return none && this.noneUnknown(kinds, scope) ? { status: "not fully checked" } : {};
+  }
+
+  /**
+   * The rows behind each count said (Codex review 12, #M3, #M4, #M5): the check's own, whatever is shown, so one place
+   * answers for every number: a request on no card (sunday-brief.ts Uncarded), a lead who hasn't answered though another
+   * accepted, and what a Church rule sets aside, which is counted and never listed (`aside`).
+   */
+  #rows(scope: Scope) {
+    const { brief } = this.#services();
+    const mine = (list: readonly Finding[]) => list.filter(f => this.inScope(f, scope));
+    const listed = mine([...brief.findings, ...brief.uncarded?.listed ?? []]);
+    const aside = mine([...(brief.hidden ?? []).map(h => h.finding), ...brief.uncarded?.aside ?? []]);
+    // One person is one lead of their team on one service, however many of its service times wait for them.
+    const leads = (list: readonly Finding[]) => [...new Map(list.filter(f => f.kind === "lead-missing").flatMap(f => [...new Set(f.pending_leads ?? [])].sort(byId)
+      .map(person => ({ f, person }))).reverse().map(l => [leadIs(l), l])).values()].reverse();
+    const leadIs = (l: { f: Finding; person: string }) => JSON.stringify([plainKey(l.f.key), l.person]);
+    // A person is one person, however many services their weeks were counted for.
+    const weeks = (list: readonly Finding[]) => {
+      const people = new Map<string, Finding[]>();
+      for (const f of list) if (f.kind === "streak") people.set(f.person_id ?? f.id, [...people.get(f.person_id ?? f.id) ?? [], f]);
+      return people;
+    };
+    const checkIns = weeks(listed), told = leads(listed), known = new Set(told.map(leadIs));
+    return {
+      pending: listed.filter(f => f.kind === "pending"), leads: told, checkIns: [...checkIns.values()],
+      aside: { pending: aside.filter(f => f.kind === "pending").length, leads_not_accepted: leads(aside).filter(l => !known.has(leadIs(l))).length, check_ins: [...weeks(aside).keys()].filter(p => !checkIns.has(p)).length },
+    };
   }
 
   #pending(scope: Scope = []): Result {
-    const { brief, zone } = this.#services();
-    const mine = brief.findings.filter(f => this.inScope(f, scope));
-    const pending = mine.filter(f => f.kind === "pending").map(f => ({
+    const { zone } = this.#services();
+    const rows = this.#rows(scope);
+    const pending = rows.pending.map(f => ({
       role: this.#role(f), time: span(f.position?.interval, zone), person: this.#person(f.person_id), request: this.#request(f),
     }));
-    const leads = mine.filter(f => f.kind === "lead-missing").flatMap(f => [...new Set(f.pending_leads ?? [])].sort(byId)
-      .map(id => ({ role: this.#role(f), person: this.#person(id), status: "scheduled to lead, hasn't accepted" })));
-    return this.#servicesResult({ ...this.#scoped(scope), pending, leads_not_accepted: leads, pending_means: "not accepted yet; pending is not the same as asked" }, "pending", scope);
+    // Their own role is the lead position the Church rules name for the team, not the team's first position, where its finding sits (Codex review 13, #M4).
+    const lead = (f: Finding) => this.#data.rules.sundayLeads.find(l => l.team_id === f.position?.team_id)?.lead_position ?? f.position?.name;
+    const leads = rows.leads.map(({ f, person }) => ({ role: this.#roleOf(lead(f), f.position?.team_id), person: this.#person(person), status: "scheduled to lead, hasn't accepted" }));
+    const { pending: asidePending, leads_not_accepted: asideLeads } = rows.aside;
+    // Each number is judged by itself: none of one kind isn't "0" where a read it rests on didn't complete (#M2), or what is
+    // set aside is of that kind; where only one of them can't be said, which (Codex review 14, #10).
+    const unknown = [["pending", pending.length + asidePending, "requests"], ["leads_not_accepted", leads.length + asideLeads, "lead-answers"]] as const;
+    const cant = unknown.filter(([, n, kind]) => !n && this.noneUnknown([kind], scope)).map(([list]) => list);
+    const none = unknown.filter(([, n]) => !n), unsaid = cant.length ? { status: "not fully checked", ...(cant.length < none.length ? { not_fully_checked: cant } : {}) } : {};
+    const out = this.#servicesResult({ ...this.#scoped(scope), ...unsaid, pending, leads_not_accepted: leads,
+      ...setAsideCounts({ pending: asidePending, leads_not_accepted: asideLeads }), pending_means: "not accepted yet; pending is not the same as asked" }, "pending", scope);
+    return { ...out, ids: { list: "pending", rows: rows.pending.map(f => [this.openingOf(f)]) } };
   }
 
   #checkins(scope: Scope = []): Result {
-    const { brief } = this.#services();
+    const rows = this.#rows(scope);
     const threshold = this.#data.rules.checkInAfterSundaysInARow;
-    const check_ins = brief.findings.filter(f => f.kind === "streak" && this.inScope(f, scope)).map(f => ({ person: this.#person(f.person_id), sundays_in_a_row: f.sundays ?? NOT_KNOWN }));
-    return this.#servicesResult({
-      ...this.#scoped(scope), check_in_after_sundays_in_a_row: threshold > 0 ? threshold : "off", check_ins,
+    const check_ins = rows.checkIns.map(own => {
+      const sundays = own.flatMap(f => f.sundays ?? []);
+      return { person: this.#person(own[0]!.person_id), sundays_in_a_row: sundays.length ? Math.max(...sundays) : NOT_KNOWN };
+    });
+    const out = this.#servicesResult({
+      ...this.#scoped(scope), ...this.#noneUnsaid(threshold > 0 && !(check_ins.length + rows.aside.check_ins), scope, ["weeks"]),
+      check_in_after_sundays_in_a_row: threshold > 0 ? threshold : "off", check_ins, ...setAsideCounts({ check_ins: rows.aside.check_ins }),
       check_in_means: "a schedule fact for a person to look at; about care, not performance",
     }, "check_ins", scope);
+    return { ...out, ids: { list: "check_ins", rows: rows.checkIns.map(own => own.map(f => this.openingOf(f))) } };
   }
 
   #notChecked(scope: Scope = []): Result {
-    const { brief } = this.#services();
+    this.#services();
     const ops = this.#data.operations;
     // Ozzie's own sentences (fixed templates with counts); one that isn't made only of fixed words is never passed along.
     const fixed = (lines: readonly string[]) => [...new Set(lines.map(l => sentenceFits(l) ? l : UNDESCRIBED))];
-    // For a scope, its services' own lines when the app gave them (review B, F7); rooms and the rest with the first service.
-    const own = this.#reads(scope), mine = scope.length ? this.#scopedServices(scope) : [];
-    const lines = mine.length && mine.every(s => s.not_checked) ? mine.flatMap(s => s.not_checked!) : brief.not_checked;
+    // For a scope, its services' own lines and counts (review B, F7; coveredBy); rooms and the rest with the first service.
+    // (Lines about background checks stay on this Mac, a service's own as much as the whole check's: forModels.)
+    const own = coveredBy(this.#data, scope), lines = own.not_checked.filter(l => !l.startsWith(BACKGROUND_LINE));
     return this.#servicesResult({
-      ...this.#scoped(scope), reads: own.reads, reads_not_completed: own.failed, too_old_to_treat_as_current: this.#stale(this.#checkedAt(scope), own.stale),
+      ...this.#scoped(scope), reads: own.reads, reads_not_completed: own.failed, too_old_to_treat_as_current: this.#stale(own.checked_at, own.stale),
       services: fixed(lines),
       // As the Sunday page's "What I didn't check" for this check, once it read them or the connection holds them: the first
       // service's, then each other service's own (a scope's only), each line once.
       ...(this.roomsInScope(scope) ? {
         rooms_follow_ups_groups: !this.#operationsSaid() ? ["Rooms, follow-ups and group meetings are not part of this connection."] : (() => {
-          const own = this.opsInScope(scope) ? ops ? fixed(ops.not_checked) : ["Rooms, follow-ups and group meetings weren't part of this check."] : [];
+          const own = this.opsInScope(scope) ? [ops ?? { not_checked: ["Rooms, follow-ups and group meetings weren't part of this check."] }] : [];
           // Another service's own: its lines, that its day's rooms are shown with another service on that day, or that its
           // check read none of Calendar, People or Groups (both of Ozzie's own fixed sentences).
-          const others = this.#opsParts(scope).filter(p => !p.first).flatMap(p => [...(p.ops ? p.ops.not_checked : [OTHER_UNREAD]), ...(p.rooms ? [] : [ROOMS_ELSEWHERE])]);
-          return others.length ? [...new Set([...own, ...fixed(others)])] : own;
+          const others = this.#opsParts(scope).filter(p => !p.first).flatMap(p => [p.ops ?? { not_checked: [OTHER_UNREAD] }, { not_checked: p.rooms ? [] : [ROOMS_ELSEWHERE] }]);
+          return fixed(joinLines([...own, ...others]).not_checked);
         })(),
       } : {}),
     }, undefined, scope);
@@ -881,13 +1263,13 @@ export class HarnessTools {
    * Neither held by the connection nor read by this check (#operationsSaid): "denied" and nothing else. Anything unread,
    * uncertain or out of date is never "complete".
    */
-  #operations(source: string, ops: SundayOperations | null = this.#data.operations): { ops: SundayOperations | null; completeness: Completeness; zone: string | null; result: (payload: Record<string, unknown>, list?: string) => Result } {
+  #operations(source: string, ops: SundayOperations | null = this.#data.operations, scope: Scope = []): { ops: SundayOperations | null; completeness: Completeness; zone: string | null; result: (payload: Record<string, unknown>, list?: string) => Result } {
     // A church on B1 Church or Breeze has no Planning Center Calendar, People or Groups: nothing is said of them, not even
     // that they weren't granted (the host never offers these tools there either).
     if (this.#other) throw new ToolFailure("denied");
     const { brief } = this.#services();
     const zone = ops?.result?.churchTimeZone ?? brief.time_zone;
-    const { check_time, completeness: read } = this.#operationsRead(ops);
+    const { check_time, completeness: read } = this.#operationsRead(ops, scope);
     const granted = this.#operationsSaid();
     const completeness: Completeness = granted ? read : "denied";
     return {
@@ -895,11 +1277,14 @@ export class HarnessTools {
       result: (payload, list) => ({ source, check_time, completeness, payload: granted ? payload : { status: "not granted" }, ...(list ? { list } : {}) }),
     };
   }
-  /** When this check read Calendar, People and Groups, and how much of them: out of date, part unread or uncertain, or all of it. */
-  #operationsRead(ops: SundayOperations | null = this.#data.operations): { check_time: string; completeness: Completeness } {
+  /**
+   * When this check read Calendar, People and Groups, and how much of them: out of date, part unread or uncertain, or all of
+   * it, for the services `scope` asks about alone (Codex review 8, #11).
+   */
+  #operationsRead(ops: SundayOperations | null = this.#data.operations, scope: Scope = []): { check_time: string; completeness: Completeness } {
     const { brief } = this.#services();
     const check_time = checkTime(ops?.checked_at ?? brief.checked_at);
-    const completeness: Completeness = this.#stale(check_time) || ops?.stale ? "stale"
+    const completeness: Completeness = this.#stale(check_time, coveredBy(this.#data, scope).stale) || ops?.stale ? "stale"
       : !ops || !ops.result || ops.not_checked.length || ops.result.unchecked_scope_ids.length || ops.result.uncertainties.length ? "partial" : "complete";
     return { check_time, completeness };
   }
@@ -908,25 +1293,36 @@ export class HarnessTools {
    * Where the overview's rooms, follow-ups and group meetings come from, for "Based on" and what wasn't complete (review of
    * 00d38d00, item 5): the operations check's own read time, each source's completeness by its own reads (a Calendar read
    * that timed out says nothing about a follow-up), and the sources of the row for details that couldn't be confirmed.
-   * Null with no check, or when the overview holds none of those rows.
+   * Null with no check, or when the overview holds none of those rows. `scope`: the services the question named, whose
+   * parts alone the overview held, so only theirs are answered for (Codex review 7, #13).
    */
-  rowSources(): RowSources | null {
-    const ops = this.#data.operations, capture = this.#data.capture;
-    if (!ops || ops.stale || !this.#data.brief?.checked_at || !capture) return null;
+  rowSources(scope: Scope = []): RowSources | null {
+    const { operations: ops, capture, followUpsOnly } = this.#data;
+    // Only what the overview holds rows of: with none of the first service's fresh, the other services' own.
+    const parts = this.#opsParts(scope), mine = this.opsInScope(scope);
+    const own = mine && ops && !ops.stale ? ops : null, held = parts.filter(p => p.first ? own : p.ops && (own || !p.ops.stale));
+    if (!held.length || !this.#data.brief?.checked_at || !capture) return null;
     // With other services' own (alsoOperations): the earliest of every service's read times, and Calendar and Groups never
     // complete while another service's part of them isn't (its own reads aren't here, so its whole part decides).
-    const all = this.#data.alsoOperations?.length ? joinOps(this.#opsParts([])) : ops;
+    const all = joinOps(own ? parts : held);
     let read: { check_time: string; completeness: Completeness };
-    try { read = this.#operationsRead(all); } catch { return null; }
-    const otherPartial = (this.#data.alsoOperations ?? []).some(s => s.operations && !s.operations.stale && this.#operationsRead(s.operations).completeness !== "complete");
+    try { read = this.#operationsRead(all, scope); } catch { return null; }
+    // One whose check read none of them, or too long ago to say, or a service not read yet, is no complete part either.
+    const partial = (o: SundayOperations | null) => !o || o.stale || this.#operationsRead(o, scope).completeness !== "complete";
+    const otherPartial = coveredBy(this.#data, scope).unread || (mine && !own && !followUpsOnly) || parts.some(p => !p.first && partial(p.ops));
+    // The follow-ups of a first service whose day has passed were read by its own check, not by the one its reads are here.
+    const followUpsPartial = mine && followUpsOnly === true && partial(own);
+    // Someone's groups that couldn't be read are in no operations line, only in what each check says of itself (Codex review 6, M9).
+    const groupsPartial = otherPartial || held.some(p => !(p.first && followUpsOnly) && !groupsReadWhole(p.ops));
+    // These reads are the first service's own: they say nothing of a question about another alone.
     const of = (source: string): Completeness => read.completeness === "stale" ? "stale"
-      : capture.reads.some(r => isOperationsRead(r) && READ_SOURCES.find(([re]) => re.test(r.collection))?.[1] === source && r.outcome !== "ok" && r.outcome !== "not-requested")
-        || (otherPartial && source !== PEOPLE) ? "partial" : "complete";
-    return { check_time: read.check_time, completeness: Object.fromEntries([CALENDAR, PEOPLE, GROUPS].map(s => [s, of(s)])), unconfirmed: unconfirmedSources(all?.result ?? ops.result) };
+      : mine && !followUpsOnly && capture.reads.some(r => isOperationsRead(r) && READ_SOURCES.find(([re]) => re.test(r.collection))?.[1] === source && r.outcome !== "ok" && r.outcome !== "not-requested")
+        || (source === PEOPLE ? followUpsPartial : source === GROUPS ? groupsPartial : otherPartial) ? "partial" : "complete";
+    return { check_time: read.check_time, completeness: Object.fromEntries([CALENDAR, PEOPLE, GROUPS].map(s => [s, of(s)])), unconfirmed: unconfirmedSources(all?.result ?? null) };
   }
 
   #rooms(scope: Scope = []): Result {
-    const { ops, zone, result } = this.#operations("Planning Center Calendar", this.#toolOps(scope));
+    const { ops, zone, result } = this.#operations("Planning Center Calendar", this.#toolOps(scope), scope);
     const findings = ops?.result?.findings.flatMap(f => f.kind === "room-overlap" ? [f] : []) ?? [];
     const worth = ops?.result?.uncertainties.filter(u => /^room/.test(u.scope_id ?? "") || /^room/.test(u.subject_id ?? "")).length ?? 0;
     const rooms = findings.map(f => ({
@@ -952,12 +1348,16 @@ export class HarnessTools {
   }
 
   #groups(scope: Scope = []): Result {
-    const { ops, completeness, zone, result } = this.#operations("Planning Center Groups", this.#toolOps(scope));
-    const meetings = [...(ops?.group_meetings ?? [])].sort((a, b) => byId(a.person_id, b.person_id));
-    const clashes = meetings.map(m => ({ person: this.#person(m.person_id), ...this.#meeting(m, zone), label: "Worth a look" }))
-      .sort((a, b) => byLabel(a.person, b.person));
-    const status = clashes.length ? "group meets while serving" : completeness === "complete" ? "no clash found" : "not fully checked";
-    return result({ status, clashes }, "clashes");
+    const { ops, completeness, zone, result } = this.#operations("Planning Center Groups", this.#toolOps(scope), scope);
+    const clashes = this.#clashRows(ops?.group_meetings ?? [], zone);
+    // No clash only when each check read everyone's groups and their meetings: a person's groups that couldn't be read are
+    // said by the Services brief alone, never by the operations themselves (Codex review 5, M5).
+    const whole = completeness === "complete" && this.#toolParts(scope).every(p => groupsReadWhole(p.ops));
+    // One the person's Church rules set aside was still found, so "no clash" isn't so, as with rooms (Codex review 6, M7).
+    const aside = this.#toolParts(scope).some(p => p.ops?.hidden?.some(h => h.kind === "group-meeting"));
+    const status = clashes.length ? "group meets while serving" : whole && !aside ? "no clash found" : "not fully checked";
+    const out = result({ status, clashes }, "clashes");
+    return completeness === "complete" && !whole ? { ...out, completeness: "partial" } : out;
   }
 
   // -- Today, rules, refresh, drafts --
@@ -1009,15 +1409,15 @@ export class HarnessTools {
     const { refresh, connected, brief, capture } = this.#data;
     if (!refresh || !connected) throw new ToolFailure("denied");
     if (brief?.checked_at && capture && !this.#stale(brief.checked_at)) {
-      return this.#servicesResult({ status: "not needed; the last check is current", mode: this.#data.mode, reads: brief.sources.reads, reads_not_completed: brief.sources.failed.length });
+      return this.#servicesResult({ status: "not needed; the last check is current", mode: this.#data.mode, ...this.#readCounts() });
     }
     let next: HarnessData;
     try { next = await refresh(signal); } catch (e) { throw e instanceof ToolFailure ? e : new ToolFailure("provider-failure"); }
     if (signal.aborted) throw new ToolFailure("unverified");
     this.#data = next;
-    const fresh = this.#services().brief;
-    return this.#servicesResult({ status: "checked again", mode: next.mode, reads: fresh.sources.reads, reads_not_completed: fresh.sources.failed.length });
+    return this.#servicesResult({ status: "checked again", mode: next.mode, ...this.#readCounts() });
   }
+  #readCounts() { const { reads, failed } = coveredBy(this.#data, []); return { reads, reads_not_completed: failed }; }
 
   /**
    * A draft only to someone the check listed for a role that still needs people (reviews B-S1, N3): otherwise no
@@ -1031,7 +1431,7 @@ export class HarnessTools {
     const target = this.session.target(role), teams = this.#data.serviceOfTeam;
     const service = scope.length && target?.kind === "role" && target.team !== undefined && teams && Object.hasOwn(teams, target.team) ? teams[target.team]! : null;
     const named = service === null ? this.#needsFor(role) : brief.findings.filter(f => f.kind === "needs-people" && target?.kind === "role" &&
-      f.position?.name.trim() === target.name && serviceKey(this.#serviceOf(f) ?? "") === serviceKey(service));
+      f.position?.name.trim() === target.name && serviceKey(this.serviceOf(f) ?? "") === serviceKey(service));
     const needs = named.filter(f => this.inScope(f, scope));
     const finding = needs.find(f => this.#listed(f).some(p => p.person === person));
     if (!finding) return this.#servicesResult({ ...this.#scoped(scope), asked_for, status: "no draft prepared", reason: "not listed for an open need of this role" }, undefined, scope);
@@ -1056,6 +1456,12 @@ export class HarnessTools {
   }
 }
 
+/** How many rows a Church rule sets aside from each list: counted in what is said, never listed. Nothing when none. */
+const setAsideCounts = (counts: Record<string, number>): { left_out?: Record<string, number> } => {
+  const some = Object.entries(counts).filter(([, n]) => n > 0);
+  return some.length ? { left_out: Object.fromEntries(some) } : {};
+};
+
 /** The result with its fact ids (header): one for the payload, one per row of its FACT_LISTS, or a draft id for a draft. */
 function numbered(tool: ToolName, r: Result, n: Numbering): Result {
   const payload: Record<string, unknown> = typeof r.payload["draft"] === "string" ? { draft_id: `d${++n.draft}`, ...r.payload } : { fact: `f${++n.fact}`, ...r.payload };
@@ -1075,29 +1481,43 @@ function stringsOf(value: unknown, out: string[] = []): string[] {
 }
 
 /**
- * Which of the overview's rows goes first when it is too long (review item 6): a finding the leader settled, then one
- * worth a look, and a decision last, so the open decisions are the last thing ever left out.
+ * Which row goes first when a list is too long (review item 6): one the leader settled, then one worth a look, then one that
+ * only waits for a lead's answer, then a decision, and an open role last, so none is ever listed only where there is none
+ * (Codex review 16, #5).
  */
 const keepRank = (row: unknown): number => {
   const r = (row && typeof row === "object" ? row : {}) as Record<string, unknown>;
-  return typeof r["decision"] === "string" && r["changed_since_decision"] !== true ? 0 : r["tone"] === "needs a decision" ? 2 : 1;
+  if (typeof r["decision"] === "string" && r["changed_since_decision"] !== true) return 0;
+  return r["kind"] === "needs people" ? 4 : r["kind"] === "no scheduled lead" || r["label"] === "Room use needs review" ? 3
+    : r["tone"] === "needs a decision" ? r["kind"] === "lead couldn't be confirmed" ? 2 : 3 : 1;
 };
+/** What a summary counts of the open roles' list, by kind (compose.ts summary): each one's count of rows left out, in keys the fixed words hold. */
+const NEEDS_COUNTED: Readonly<Record<string, string>> = { "needs people": "needs", "no scheduled lead": "lead_role" };
+/** The lists a result is shortened in: its facts', and those of the two tools whose lists hold none. */
+const SHORTENED: Readonly<Partial<Record<ToolName, readonly string[]>>> = { ...FACT_LISTS, "sunday.not_checked": ["services", "rooms_follow_ups_groups"], "rules.current": ["sunday_leads", "rooms"] };
 /**
- * Keeps a result within HARNESS_LIMITS.envelopeChars by leaving out entries of its main list, and says how many: from the
- * end, and for the overview the lowest kept rank first (keepRank), the rest staying in order. Totals the payload states
- * (the overview's needs_a_decision, worth_a_look) are counted before this and stay the full ones.
+ * Keeps a result within HARNESS_LIMITS.envelopeChars, as it is given, by leaving out entries of its longest list, and says
+ * how many: from the end, the lowest kept rank first (keepRank), the rest staying in order. Totals the payload states (the
+ * overview's needs_a_decision, worth_a_look) are counted before this and stay the full ones; of the open roles' list, how
+ * many of each kind it counts were left out goes with it, and of a tool with more lists than one, how many of each
+ * (the pending requests' and leads', beside those a Church rule sets aside; Codex review 18, #8 and part A, L1).
  */
 function fit(tool: ToolName, r: Result): Result {
   const size = (x: Result) => JSON.stringify({ tool: "x".repeat(24), source: x.source, check_time: x.check_time, completeness: x.completeness, payload: x.payload }).length;
-  if (!r.list || size(r) <= HARNESS_LIMITS.envelopeChars) return r;
-  const list = [...(r.payload[r.list] as unknown[])];
-  const rank = tool === "sunday.overview" ? keepRank : () => 0;
+  const lists: Record<string, unknown[]> = Object.fromEntries((SHORTENED[tool] ?? []).flatMap(k => Array.isArray(r.payload[k]) ? [[k, [...r.payload[k] as unknown[]]] as const] : []));
+  const uncounted: Record<string, number> = { ...(r.payload["left_out"] as Record<string, number> | undefined) };
   let dropped = 0;
   let out: Result = r;
-  while (list.length && size(out) > HARNESS_LIMITS.envelopeChars) {
-    const ranks = list.map(rank), lowest = Math.min(...ranks);
-    list.splice(ranks.lastIndexOf(lowest), 1); dropped++;
-    out = { ...r, completeness: r.completeness === "complete" ? "partial" : r.completeness, payload: { ...r.payload, [r.list]: [...list], left_out_for_length: dropped } };
+  while (size(out) > HARNESS_LIMITS.envelopeChars) {
+    const [key, list] = Object.entries(lists).reduce((a, b) => b[1].length > a[1].length ? b : a, ["", []]);
+    if (!list.length) break;
+    const ranks = list.map(keepRank), [gone] = list.splice(ranks.lastIndexOf(Math.min(...ranks)), 1);
+    const as = key === "needs" ? NEEDS_COUNTED[String((gone as Record<string, unknown>)["kind"])] : tool === "sunday.pending_requests" || key === "times" ? key : undefined;
+    dropped++;
+    // (A team's lead is counted once: only when none of its rows is left, and never twice.)
+    const lead = (gone as Record<string, unknown>)["lead_role"];
+    if (as && !(key === "needs" && lead && list.some(x => (x as Record<string, unknown>)["kind"] === (gone as Record<string, unknown>)["kind"] && (x as Record<string, unknown>)["lead_role"] === lead))) uncounted[as] = (uncounted[as] ?? 0) + 1;
+    out = { ...r, completeness: r.completeness === "complete" ? "partial" : r.completeness, payload: { ...r.payload, ...lists, left_out_for_length: dropped, ...(Object.keys(uncounted).length ? { left_out: { ...uncounted } } : {}) } };
   }
   return out;
 }

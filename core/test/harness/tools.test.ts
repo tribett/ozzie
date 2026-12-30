@@ -1,16 +1,19 @@
 import { describe, expect, it } from "vitest";
 import { buildAskContext, containsNameWord, hasContactDetail, prepareAsk } from "../../src/ask.js";
 import { ToolFailure } from "../../src/broker.js";
+import { briefTarget } from "../../src/finding-feedback.js";
+import { CANT_TELL, composeAnswer } from "../../src/harness/compose.js";
 import { HARNESS_LIMITS, NATIVE_TOOL_ALLOWLIST, type ToolEnvelope } from "../../src/harness/contract.js";
 import { HarnessSession, LABEL_PATTERN, restoreLabels } from "../../src/harness/session.js";
 import { envelopeProblems } from "../../src/harness/fixed.js";
 import { HarnessTools, localIso, TOOL_SPECS, type HarnessData } from "../../src/harness/tools.js";
 import { CHECKED, nov22Capture, PEOPLE, SERVICE, TEAMS } from "../../src/fictional-sunday.js";
 import { applyDecisions, decide } from "../../src/sunday-decisions.js";
-import { buildSundayBrief, sundayShownCount } from "../../src/sunday-brief.js";
-import type { SundayCapture } from "../../src/sunday-capture.js";
+import { groupsReadWhole, sundayOperations } from "../../src/operations-capture.js";
+import { buildSundayBrief, sundayShownCount, type Finding, type SundayBrief } from "../../src/sunday-brief.js";
+import type { SundayCapture, SundayRules } from "../../src/sunday-capture.js";
 import { wednesdayCapture } from "../fixtures/service-days/wednesday.js";
-import { crowded, FIXTURES, FRESH, harnessData, LEAD_RULES, sourceStrings, withScheduledBlockouts } from "./fixtures.js";
+import { crowded, FIXTURES, FRESH, harnessData, LEAD_RULES, sourceStrings, twoServices, withScheduledBlockouts } from "./fixtures.js";
 
 const signal = new AbortController().signal;
 const tools = (data: HarnessData = harnessData(), now = FRESH) => new HarnessTools(data, new HarnessSession(), { now: () => now });
@@ -46,6 +49,46 @@ describe("tool specs", () => {
     expect(TOOL_SPECS["sunday.who_could_help"].parameters.required).toEqual(["role"]);
     expect(TOOL_SPECS["drafts.prepare_note"].parameters.required).toEqual(["person", "role"]);
     expect(Object.keys(TOOL_SPECS["sunday.overview"].parameters.properties)).toEqual([]);
+  });
+});
+
+describe("a count, and \"no role\", come from the whole list, whatever was shortened (Codex review 16, #5)", () => {
+  const brief = harnessData().brief!;
+  const need = (i: number, extra: Partial<Finding> = {}): Finding => ({ ...brief.findings.find(f => f.kind === "needs-people")!, id: `need-${i}`, key: `["need","7${i}","Role ${i}"]`,
+    position: { ...brief.findings.find(f => f.kind === "needs-people")!.position!, id: `p${i}`, team_id: `7${i}`, name: `Role ${i}` }, ...extra });
+  // Eight teams at four times, each with a lead scheduled who hasn't answered, as the review's check had them.
+  const waiting = Array.from({ length: 32 }, (_, i) => need(i, { id: `lead-${i}`, key: `["lead","7${i % 8}","t${i}"]`, kind: "lead-missing", pending_leads: [PEOPLE.casey] } as Partial<Finding>));
+  const held = (findings: Finding[]) => tools({ ...harnessData(), brief: { ...brief, findings } });
+  const said = async (t: HarnessTools) => {
+    const env = await t.run("sunday.open_needs", {}, signal, "t"), p = env.payload as { fact: string; needs: Record<string, unknown>[]; left_out_for_length?: number };
+    return { p, text: composeAnswer(`{"answer":"facts","facts":["${p.fact}"]}`, [env]).paragraphs[0] };
+  };
+  it("one opening behind 32 leads who haven't answered is listed and counted", async () => {
+    const { p, text } = await said(held([...waiting, need(40)]));
+    expect(p.left_out_for_length).toBeGreaterThan(0);
+    expect(p.needs.filter(n => n["kind"] === "needs people")).toHaveLength(1);
+    expect(text).toBe("This check found 1 role that still needs people.");
+  });
+  it("32 open roles are counted as 32, and a missing lead left out is counted too", async () => {
+    const open = Array.from({ length: 32 }, (_, i) => need(i)), one = await said(held(open));
+    expect(one.p.needs.length).toBeLessThan(32);
+    expect(one.text).toBe("This check found 32 roles that still need people.");
+    const both = await said(held([...open, need(50, { id: "lead-50", key: '["lead","750"]', kind: "lead-missing" } as Partial<Finding>)]));
+    expect(both.p.needs.some(n => n["kind"] === "no scheduled lead")).toBe(false);
+    expect(both.text).toBe("This check found 32 roles that still need people and 1 with no scheduled lead.");
+    // Every way of shortening: whatever is listed, the two numbers are the check's own.
+    for (const [n, m, w] of [[0, 0, 40], [1, 0, 40], [0, 1, 40], [12, 12, 12], [40, 3, 0], [0, 40, 20]] as const) {
+      const list = [...waiting.slice(0, w), ...waiting.slice(0, Math.max(0, w - 32)).map((f, i) => ({ ...f, id: `again-${i}` })), ...Array.from({ length: m }, (_, i) => need(100 + i, { kind: "lead-missing" })), ...Array.from({ length: n }, (_, i) => need(200 + i))];
+      const { text } = await said(held(list as Finding[]));
+      expect(Number(/(\d+) roles? that still needs? people/u.exec(text!)?.[1] ?? 0), text).toBe(n);
+      expect(Number(/(\d+) (?:roles? )?with no scheduled lead/u.exec(text!)?.[1] ?? 0), text).toBe(m);
+    }
+  });
+  it("an overview cut to fit keeps an open role longest, so a reader of it never says none needs people", async () => {
+    const leads = Array.from({ length: 60 }, (_, i) => need(i, { id: `lead-${i}`, key: `["lead","7${i}"]`, kind: "lead-missing" } as Partial<Finding>));
+    const env = await held([...leads, need(99)]).run("sunday.overview", {}, signal);
+    expect((env.payload as { left_out_for_length: number }).left_out_for_length).toBeGreaterThan(0);
+    expect((env.payload as { findings: Record<string, unknown>[] }).findings.filter(f => f["kind"] === "needs people")).toHaveLength(1);
   });
 });
 
@@ -232,6 +275,68 @@ describe("rooms, follow-ups and group meetings", () => {
       group_meetings: [{ time: { starts_at: "2026-11-22T09:30-05:00", ends_at: "2026-11-22T10:30-05:00" } }], label: "Worth a look" }] });
   });
 
+  it("says no group clash was found only when everyone's groups were read (Codex review 5, M5)", async () => {
+    const base = harnessData({ mode: "live" });
+    // The check's own operations (whether they were read whole is kept with them), with no clash among them.
+    const none = (capture: SundayCapture) => Object.assign(sundayOperations(capture, base.rules, { now: FRESH })!, { group_meetings: [] });
+    const free = none(base.capture!);
+    const said = async (data: HarnessData, scope: string[] = []) => {
+      const e = await new HarnessTools(data, new HarnessSession(), { now: () => FRESH }).run("groups.clashes", {}, signal, "t", scope);
+      return [(e.payload as { status: string }).status, e.completeness];
+    };
+    expect(groupsReadWhole(free)).toBe(true);
+    expect(await said({ ...base, operations: free })).toEqual(["no clash found", "complete"]);
+    // One person's groups couldn't be read: the operations themselves list nothing for it.
+    const capture = { ...base.capture!, reads: base.capture!.reads.map((r, i, all) => i === all.findIndex(x => x.collection === "groups_person_memberships") ? { ...r, outcome: "timeout", body: undefined } as unknown as typeof r : r) };
+    const part = none(capture);
+    expect(groupsReadWhole(part)).toBe(false);
+    expect(await said({ ...base, capture, operations: part })).toEqual(["not fully checked", "partial"]);
+    // Another service's own part, too: only what the question is about.
+    const [first, second] = ["Canary Weekend Service", "Canary Youth Night"], two = { ...twoServices(base), operations: free, alsoOperations: [{ name: second, operations: part, rooms: false }] };
+    expect(await said(two)).toEqual(["not fully checked", "partial"]);
+    expect(await said(two, [second])).toEqual(["not fully checked", "partial"]);
+    expect(await said(two, [first])).toEqual(["no clash found", "complete"]);
+    // Named under "Based on" as not read whole, though the operations list nothing for it (Codex review 6, M9).
+    const groups = (data: HarnessData) => new HarnessTools(data, new HarnessSession(), { now: () => FRESH }).rowSources()!.completeness["Planning Center Groups"];
+    expect(groups({ ...two, alsoOperations: [{ name: second, operations: free, rooms: false }] })).toBe("complete");
+    expect(groups(two)).toBe("partial");
+  });
+
+  it("where the overview's rows come from answers only for the services the question is about (Codex review 7, #13)", () => {
+    const base = harnessData({ mode: "live" });
+    const free = Object.assign(sundayOperations(base.capture!, base.rules, { now: FRESH })!, {});
+    // The second service's check couldn't read one person's groups.
+    const capture = { ...base.capture!, reads: base.capture!.reads.map((r, i, all) => i === all.findIndex(x => x.collection === "groups_person_memberships") ? { ...r, outcome: "timeout", body: undefined } as unknown as typeof r : r) };
+    const [first, second] = ["Canary Weekend Service", "Canary Youth Night"], two = { ...twoServices(base), operations: free, alsoOperations: [{ name: second, operations: sundayOperations(capture, base.rules, { now: FRESH })!, rooms: false }] };
+    const groups = (scope: string[]) => new HarnessTools(two, new HarnessSession(), { now: () => FRESH }).rowSources(scope)!.completeness["Planning Center Groups"];
+    expect(groups([first])).toBe("complete");
+    expect(groups([second])).toBe("partial");
+    expect(groups([])).toBe("partial");
+  });
+
+  it("a group clash the person's Church rules set aside is never \"no clash\" (Codex review 6, M7)", async () => {
+    const base = harnessData({ mode: "live" }), person = base.operations!.group_meetings[0]!.person_id;
+    const rules = { ...base.rules, feedback: [{ type: "stop" as const, id: "g", kind: "group-meeting" as const, at: CHECKED, scope: { person_id: person }, labels: {} }] };
+    const operations = sundayOperations(base.capture!, rules, { now: FRESH })!;
+    expect(operations.group_meetings).toEqual([]);
+    expect((await run(tools({ ...base, rules, operations }), "groups.clashes")).payload).toMatchObject({ status: "not fully checked", clashes: [] });
+  });
+
+  it("a role whose need the check couldn't tell is never said to need no one (Codex review 6, M5)", async () => {
+    // Greeter asked for at two service times: how many more it needs in all isn't known.
+    const capture = nov22Capture(), rows = (c: string) => capture.reads.find(r => r.collection === c)!.body!.data as { id: string; attributes: Record<string, unknown>; relationships: { time: { data: { id: string } } } }[];
+    const time = rows("plan_times")[0]!, need = rows("needed_positions")[0]!;
+    rows("plan_times").push({ ...time, id: "9002", attributes: { ...time.attributes, starts_at: "2026-11-22T17:00:00Z", ends_at: "2026-11-22T18:00:00Z" } });
+    rows("needed_positions").push({ ...structuredClone(need), id: "303", relationships: { ...structuredClone(need.relationships), time: { data: { ...need.relationships.time.data, id: "9002" } } } });
+    const data = harnessData({ mode: "live", capture });
+    expect(data.brief!.positions.find(p => p.name === "Greeter")!.remaining).toBeNull();
+    const t = tools(data);
+    for (const name of ["sunday.overview", "sunday.open_needs"]) expect((await run(t, name)).completeness, name).toBe("partial");
+    expect((await run(tools(harnessData({ mode: "live" })), "sunday.open_needs")).completeness).toBe("complete");
+    const role = t.session.role("Greeter");
+    expect(JSON.stringify((await run(t, "sunday.who_could_help", { role })).payload)).not.toContain("no open need");
+  });
+
   it("are in the overview as facts of their own, so its counts are the Sunday page's, Today's and the sidebar's (live review 2026-11-18)", async () => {
     // Every fixture: needs a decision and worth a look as the page counts them (sunday-brief.ts sundayShownCount), less only
     // the background checks the overview keeps on this Mac (and says so). Rooms, follow-ups and group meetings count as the
@@ -312,6 +417,15 @@ describe("an overview too long for one answer (review item 6)", () => {
     const p = env.payload as { fact: string; needs_a_decision: number; worth_a_look: number; left_out_for_length?: number; findings: Record<string, unknown>[] };
     expect(JSON.stringify({ tool: "x".repeat(24), source: env.source, check_time: env.check_time, completeness: env.completeness, payload: p }).length)
       .toBeLessThanOrEqual(HARNESS_LIMITS.envelopeChars);
+    // With room for the end of a passed plan's last day in place of its date, as a copy for Siri says it (Codex review 4, L2):
+    // whatever length is left over, so every length of the rest is tried.
+    for (let n = 0; n < 40; n++) {
+      const longer = { ...data, brief: { ...data.brief!, not_checked: [], findings: data.brief!.findings.slice(0, data.brief!.findings.length - n) } };
+      const e = await new HarnessTools(longer, new HarnessSession(), { now: () => FRESH, day: "2026-11-22T23:59:59-05:00" }).run("sunday.overview", {}, signal);
+      const said = e.payload as { sunday: string };
+      expect(said.sunday).toBe("2026-11-22T23:59:59-05:00");
+      expect(JSON.stringify({ tool: "x".repeat(24), source: e.source, check_time: e.check_time, completeness: e.completeness, payload: said }).length).toBeLessThanOrEqual(HARNESS_LIMITS.envelopeChars);
+    }
     expect(p.left_out_for_length).toBeGreaterThan(0);
     expect(env.completeness).toBe("partial");
     // The totals are the Sunday page's, whatever was left out.
@@ -328,6 +442,21 @@ describe("an overview too long for one answer (review item 6)", () => {
     // What's kept is in the overview's own order.
     const ids = p.findings.map(r => Number(String(r["fact"]).slice(1)));
     expect(ids).toEqual([...ids].sort((a, b) => a - b));
+  });
+});
+
+describe("who could help, too long for one answer (Codex review 18, #8)", () => {
+  it("leaves out times too, and still counts the people listed", async () => {
+    const data = crowded(0, 1, 0), need = data.brief!.findings[0]!;
+    const at = (i: number) => new Date(Date.parse("2026-11-22T14:30:00Z") + i * 3_600_000).toISOString();
+    const t = tools({ ...data, brief: { ...data.brief!, findings: Array.from({ length: 80 }, (_, i) => ({ ...need, id: `n${i}`, key: `n${i}`, position: { ...need.position!, interval: { starts_at: at(i), ends_at: at(i + 1) } } })) } });
+    const role = ((await run(t, "sunday.open_needs")).payload as { needs: { role: string }[] }).needs[0]!.role, env = await t.run("sunday.who_could_help", { role }, signal);
+    const whole = await t.run("sunday.who_could_help", { role }, signal, "", [], true), lists = (e: typeof env) => e.payload as { fact: string; times: unknown[]; people: unknown[]; left_out_for_length: number; left_out: Record<string, number> };
+    expect(JSON.stringify(env).length).toBeLessThanOrEqual(HARNESS_LIMITS.envelopeChars);
+    expect([lists(whole).times.length, lists(env).times.length + lists(env).left_out["times"]!]).toEqual([80, 80]);
+    const said = (e: typeof env) => composeAnswer(JSON.stringify({ answer: "facts", facts: [lists(e).fact] }), [e]).paragraphs[0];
+    expect(said(whole)).toMatch(/the check listed \d+ (?:person|people)\./u);
+    expect(said(env)).toBe(said(whole));
   });
 });
 
@@ -529,5 +658,159 @@ describe("every tool result", () => {
     expect(env.completeness).toBe("partial");
     const p = env.payload as { people: unknown[]; left_out_for_length: number };
     expect(p.people.length + p.left_out_for_length).toBe(300);
+  });
+});
+
+/** The sentence a tool's own summary is said as, in the answer written on this Mac. */
+const summaryOf = async (data: HarnessData, tool: string, now = FRESH, args: (t: HarnessTools) => Record<string, unknown> = () => ({})) => {
+  const t = tools(data, now), e = await t.run(tool, args(t), signal);
+  return composeAnswer(JSON.stringify({ answer: "facts", facts: [(e.payload as { fact: string }).fact] }), [e], null, t).paragraphs.join(" ");
+};
+/** The fictional Sunday with more scheduled rows on a team, confirmed or unanswered, at its one time. */
+const withMembers = (...rows: [id: string, person: string, team: string, position: string, status: string][]): SundayCapture => {
+  const capture = nov22Capture();
+  capture.reads = capture.reads.map(r => r.collection !== "team_members" ? r : { ...r, body: { ...r.body!, data: [...(r.body!.data as unknown[]),
+    ...rows.map(([id, person, team, position, status]) => ({ type: "PlanPerson", id,
+      attributes: { status, team_position_name: position, notification_sent_at: "2026-11-01T12:00:00Z" },
+      relationships: { person: { data: { type: "Person", id: person } }, team: { data: { type: "Team", id: team } }, times: { data: [{ type: "PlanTime", id: "9001" }] } } }))],
+    meta: { count: 3 + rows.length, total_count: 3 + rows.length } } });
+  return capture;
+};
+/** Every finding of one kind set aside, as "Stop flagging this" does from its card. */
+const stopped = (kind: "pending" | "streak" | "lead-missing", rules = LEAD_RULES, capture = nov22Capture()): SundayRules => {
+  const brief = buildSundayBrief(capture, rules, FRESH);
+  return { ...rules, feedback: brief.findings.filter(f => f.kind === kind)
+    .map((f, i) => ({ type: "stop" as const, id: `s${i}`, kind, at: CHECKED, scope: briefTarget(f, capture.plan_id, brief.plan.dates).scope, labels: {} })) };
+};
+const PENDING = (pending: string, leads: string) => `Planning Center shows ${[pending, leads].filter(Boolean).join(" and ")}. Pending means not accepted yet, which is not the same as asked.`;
+
+describe("every count is worked out from the check's own rows, whatever is shown (Codex review 12)", () => {
+  it("says no zero of leads beside a pending request where who is scheduled wasn't all read, nor the other way round (Codex review 12, #2)", async () => {
+    const data = harnessData({ mode: "live" }), brief = data.brief!;
+    const short = (findings: typeof brief.findings): HarnessData => ({ ...data, brief: { ...brief, findings, sources: { reads: brief.sources.reads + 1, failed: [{ collection: "team_members", outcome: "timeout" }] } } });
+    expect(await summaryOf(short(brief.findings), "sunday.pending_requests")).toBe(PENDING("1 pending request", ""));
+    const lead = harnessData({ mode: "live", rules: LEAD_RULES, capture: withMembers(["404", PEOPLE.casey, TEAMS.nursery, "Nursery Lead", "U"]) });
+    const only = { ...lead, brief: { ...lead.brief!, findings: lead.brief!.findings.filter(f => f.kind === "lead-missing"), sources: { reads: 9, failed: [{ collection: "team_members", outcome: "timeout" }] } } };
+    expect(await summaryOf(only, "sunday.pending_requests")).toBe(PENDING("", "1 scheduled lead who hasn't accepted"));
+    // Neither: only can't tell.
+    expect(await summaryOf(short([]), "sunday.pending_requests")).toBe(CANT_TELL);
+  });
+
+  it("counts a scheduled lead who hasn't answered though another lead has accepted (Codex review 12, #3)", async () => {
+    const capture = withMembers(["404", PEOPLE.casey, TEAMS.nursery, "Nursery Lead", "C"], ["405", PEOPLE.riley, TEAMS.nursery, "Nursery Lead", "U"]);
+    const data = harnessData({ mode: "live", rules: LEAD_RULES, capture });
+    expect(data.brief!.findings.filter(f => f.kind === "lead-missing")).toEqual([]);
+    expect(await summaryOf(data, "sunday.pending_requests")).toBe(PENDING("2 pending requests", "1 scheduled lead who hasn't accepted"));
+    const t = tools(data), payload = (await run(t, "sunday.pending_requests")).payload as { leads_not_accepted: { person: string; status: string }[] };
+    expect(payload.leads_not_accepted.map(r => [personOf(t, r.person), r.status])).toEqual([[PEOPLE.riley, "scheduled to lead, hasn't accepted"]]);
+    // Its card is still the service page's own: none, as a lead is confirmed.
+    expect(data.brief!.findings.filter(f => f.kind === "pending")).toHaveLength(2);
+  });
+
+  it("counts what a leader set aside with Stop flagging, and lists none of it (Codex review 12, #4)", async () => {
+    const capture = withMembers(["404", PEOPLE.casey, TEAMS.nursery, "Nursery Lead", "U"]);
+    for (const [kind, said] of [["pending", PENDING("2 pending requests", "1 scheduled lead who hasn't accepted")], ["lead-missing", PENDING("2 pending requests", "1 scheduled lead who hasn't accepted")]] as const) {
+      const data = harnessData({ mode: "live", rules: stopped(kind, LEAD_RULES, capture), capture });
+      expect(data.brief!.findings.filter(f => f.kind === kind), kind).toEqual([]);
+      expect(await summaryOf(data, "sunday.pending_requests"), kind).toBe(said);
+      const payload = (await run(tools(data), "sunday.pending_requests")).payload as { pending: unknown[]; leads_not_accepted: unknown[] };
+      expect((kind === "pending" ? payload.pending : payload.leads_not_accepted), kind).toEqual([]);
+      expect(envelopeProblems(await tools(data).run("sunday.pending_requests", {}, signal)), kind).toEqual([]);
+    }
+    const streak = harnessData({ mode: "live", rules: stopped("streak") });
+    expect(streak.brief!.findings.filter(f => f.kind === "streak")).toEqual([]);
+    expect(await summaryOf(streak, "sunday.rule_checkins")).toContain("1 person reached that");
+    expect(((await run(tools(streak), "sunday.rule_checkins")).payload as { check_ins: unknown[] }).check_ins).toEqual([]);
+    expect(envelopeProblems(await tools(streak).run("sunday.rule_checkins", {}, signal))).toEqual([]);
+  });
+
+  it("never says no role needs people when the open role was set aside with This isn't right (Codex review 12, #4)", async () => {
+    const data = harnessData({ mode: "live" }), brief = data.brief!, needs = brief.findings.filter(f => f.kind === "needs-people");
+    expect(needs.length).toBeGreaterThan(0);
+    // (The entry's own words don't matter here: what was set aside is what's asked.)
+    const aside: HarnessData = { ...data, brief: { ...brief, findings: brief.findings.filter(f => f.kind !== "needs-people" && f.kind !== "lead-missing"),
+      hidden: needs.map(finding => ({ finding, entry: { type: "correction" } as never })) } };
+    const open = (await run(tools(aside), "sunday.open_needs")).payload as { status?: string; needs: unknown[] };
+    expect(open.needs).toEqual([]);
+    expect(open.status).toBe("not fully checked");
+    const none: HarnessData = { ...aside, brief: { ...aside.brief!, hidden: [] } };
+    expect(((await run(tools(none), "sunday.open_needs")).payload as { status?: string }).status).toBeUndefined();
+    for (const [d, says] of [[aside, "not known"], [none, "none in the last check"]] as const) {
+      const t = tools(d), role = t.session.role(needs[0]!.position!.name!, needs[0]!.position!.team_id ?? "");
+      expect(((await t.run("sunday.who_could_help", { role }, signal)).payload as { open_need?: string }).open_need).toBe(says);
+    }
+  });
+
+  it("a missing lead set aside is of its team's lead, never of the role it is placed beside (Codex review 19, #5)", async () => {
+    const data = harnessData({ mode: "live", rules: LEAD_RULES }), brief = data.brief!, lead = brief.findings.find(f => f.kind === "lead-missing")!;
+    expect(lead.position!.name).not.toBe("Nursery Lead");
+    const rest = brief.findings.filter(f => f.kind !== "needs-people" && f.kind !== "lead-missing"), gone = (finding: Finding) => [{ finding, entry: { type: "correction" } as never }];
+    const asked = async (hidden: NonNullable<SundayBrief["hidden"]>, name: string, scope: string[] = []) => {
+      const t = tools({ ...data, brief: { ...brief, findings: rest, hidden } });
+      return ((await t.run("sunday.who_could_help", { role: t.session.role(name) }, signal, "t", scope)).payload as { open_need?: string }).open_need;
+    };
+    expect(await asked(gone(lead), lead.position!.name)).toBe("none in the last check");
+    // The lead's own role, which it is of, isn't said to need no one; nor is an open role set aside itself.
+    expect(await asked(gone(lead), "Nursery Lead")).toBe("not known");
+    expect(await asked(gone(brief.findings.find(f => f.kind === "needs-people" && f.position!.name === lead.position!.name)!), lead.position!.name)).toBe("not known");
+  });
+
+  it("keeps a request and a lead counted when the check goes out of date (Codex review 12, #5)", async () => {
+    const capture = withMembers(["404", PEOPLE.casey, TEAMS.nursery, "Nursery Lead", "U"]), late = "2026-11-20T17:00:00Z";
+    const data = harnessData({ mode: "live", rules: LEAD_RULES, capture, now: late });
+    expect(data.brief!.stale).toBe(true);
+    expect(await summaryOf(data, "sunday.pending_requests", late)).toBe(PENDING("2 pending requests", "1 scheduled lead who hasn't accepted"));
+    const e = await tools(data, late).run("sunday.pending_requests", {}, signal);
+    expect(e.completeness).toBe("stale");
+    const t = tools(data, late), payload = (await run(t, "sunday.pending_requests")).payload as { pending: { person: string }[] };
+    expect(payload.pending.map(r => personOf(t, r.person)).sort()).toEqual([PEOPLE.lyricsPending, PEOPLE.casey].sort());
+  });
+});
+
+describe("an answer that couldn't be read is never a count of none (Codex review 13, #M3)", () => {
+  it("of weeks in a row, in a confirmed person's other schedules", async () => {
+    const rules: SundayRules = { sundayLeads: [], checkInAfterSundaysInARow: 9 };
+    const capture = nov22Capture();
+    capture.reads = capture.reads.map(r => r.collection === "person_schedules" && r.person_id === PEOPLE.greeterConfirmed
+      ? { ...r, body: { ...r.body!, data: (r.body!.data as { attributes: object }[]).map((row, i) => i ? { ...row, attributes: { ...row.attributes, status: "?" } } : row) } } : r);
+    expect(await summaryOf(harnessData({ mode: "live", rules, capture }), "sunday.rule_checkins")).toBe(CANT_TELL);
+    expect(await summaryOf(harnessData({ mode: "live", rules }), "sunday.rule_checkins")).toContain("0 people reached that");
+    // Weeks alone rest on those schedules: a request is still counted as none where it is.
+    expect(await summaryOf(harnessData({ mode: "live", rules, capture }), "sunday.pending_requests")).toContain("1 pending request and 0 scheduled leads");
+  });
+});
+
+describe("a lead who hasn't accepted is said with the lead's own role (Codex review 13, #M4)", () => {
+  // The team's first position isn't the lead's: a lead is one position of their team, among others.
+  const capture = withMembers(["404", PEOPLE.casey, TEAMS.nursery, "Nursery Lead", "U"]);
+  const said = async (rules: SundayRules) => {
+    const t = tools(harnessData({ mode: "live", rules, capture })), e = await t.run("sunday.pending_requests", {}, signal);
+    const rows = (e.payload as { leads_not_accepted: { fact: string; role: string }[] }).leads_not_accepted;
+    const answer = composeAnswer(JSON.stringify({ answer: "facts", facts: rows.map(r => r.fact) }), [e], null, t);
+    return { roles: rows.map(r => (t.session.target(r.role) as { name: string }).name), text: answer.paragraphs.join(" ") };
+  };
+
+  it("with no lead accepted, and beside one who has", async () => {
+    const data = harnessData({ mode: "live", rules: LEAD_RULES, capture });
+    const lead = data.brief!.findings.find(f => f.kind === "lead-missing")!;
+    expect(lead.position!.name).not.toBe("Nursery Lead");
+    expect((await said(LEAD_RULES)).roles).toEqual(["Nursery Lead"]);
+    expect((await said(LEAD_RULES)).text).toMatch(/^\[Person \d+\] is scheduled to lead \[Role \d+\] but hasn't accepted\.$/u);
+    const both = withMembers(["404", PEOPLE.casey, TEAMS.nursery, "Nursery Lead", "C"], ["405", PEOPLE.riley, TEAMS.nursery, "Nursery Lead", "U"]);
+    const t = tools(harnessData({ mode: "live", rules: LEAD_RULES, capture: both }));
+    const row = ((await run(t, "sunday.pending_requests")).payload as { leads_not_accepted: { role: string }[] }).leads_not_accepted[0]!;
+    expect(t.session.target(row.role)).toMatchObject({ kind: "role", name: "Nursery Lead" });
+  });
+});
+
+describe("the schedules of someone who isn't confirmed touch no check-in (Codex review 12)", () => {
+  it("keeps \"0 people reached that\" where only such a schedule wasn't read, and can't tell for a confirmed person's (Codex review 12, #7)", async () => {
+    const without = (person: string) => {
+      const capture = nov22Capture();
+      capture.reads = capture.reads.map(r => r.collection === "person_schedules" && r.person_id === person ? { ...r, outcome: "timeout" } : r);
+      return harnessData({ mode: "live", capture, rules: { sundayLeads: [], checkInAfterSundaysInARow: 9 } });
+    };
+    expect(await summaryOf(without(PEOPLE.riley), "sunday.rule_checkins")).toContain("0 people reached that");
+    expect(await summaryOf(without(PEOPLE.greeterConfirmed), "sunday.rule_checkins")).toBe(CANT_TELL);
   });
 });

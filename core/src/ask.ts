@@ -39,7 +39,7 @@
 //     person's label; adjacent terms join into one label only when each belongs to that one person
 //     ("Thornbury, Riley"); a term several people share (a family surname) becomes "[a team member]".
 //     A question left with nothing but labels is refused.
-//     Deliberately not caught: a name broken into two words ("Ri ley"), glued to other letters
+//     Deliberately not caught: a name broken into two words ("Ri ley"), but where `common` is given (partedNames), glued to other letters
 //     ("RileyTM" typed as letters, "Samwise"), or written in look-alike letters of another script.
 //  5. Fail closed: after replacement the whole user message must hold no roster name as a whole
 //     word. The native route (model.rs `check_ask`, NameGuard::present_as_word) repeats the same
@@ -51,14 +51,14 @@
 // Replies are checked before anyone sees them (acceptAskReply) and names are put back on this Mac
 // only (restoreAnswer). A rejected reply is never shown or restored.
 import type { AttentionReport } from "./attention-import/index.js";
-import { roleWithService, serviceOfTeam, type BriefPerson, type Finding, type SundayBrief, type TeamServices } from "./sunday-brief.js";
+import { roleOfFinding, roleWithService, serviceOfTeam, type BriefPerson, type Finding, type SundayBrief, type TeamServices } from "./sunday-brief.js";
 import { applyDecisions, type DecisionChoice, type SundayDecision } from "./sunday-decisions.js";
 import { BACKGROUND_LINE, forModels, kidsCountsUnknown } from "./kids-rules.js";
-import { BOOKS, containsName, fold, nameTerms, NOT_OURS, UNSPACED } from "./draft-request.js";
+import { APART, BESIDE, BOOKS, compatForm, containsName, fold, folded, nameForms, nameTerms, NOT_OURS, partedNames, SENTENCE, UNSPACED } from "./draft-request.js";
 import { backgroundWording, newerCharacter } from "./harness/background-wording.js";
 import { SUNDAY_WORDS, type DayWords } from "./service-day.js";
 import { SYSTEMS } from "./church-systems/types.js";
-import { nameable, serviceKey, serviceMatches, serviceNamed, wordRuns, type ServiceMatch } from "./service-names.js";
+import { accented, CALENDAR_WORDS, heldMatches, matchRank, nameable, normExact, serviceKey, serviceMatches, serviceNamed, thingMatches, thingNamed, wordRuns, type HeldMatch, type ServiceMatch, type Thing } from "./service-names.js";
 
 // Ozzie's one change to Planning Center is made only on the Sunday page after a person confirms it, never from Ask:
 // these lines are true of the AI and of Ask whether or not adding people is on (review Y, L-Y3).
@@ -163,7 +163,7 @@ export interface AskContext {
 
 // ---- Shared checks -------------------------------------------------------------------------
 
-const LABEL = /\[(?:Person [1-9]\d{0,3}|Role [1-9]\d{0,3}|Service [1-9]\d{0,3}|Your name|a team member)\]/gu;
+const LABEL = /\[(?:Person [1-9]\d{0,3}|Role [1-9]\d{0,3}|Service [1-9]\d{0,3}|Event [1-9]\d{0,3}|Your name|a team member)\]/gu;
 /** Stands in for a name part several people share, such as a family surname. */
 export const TEAM_MEMBER = "[a team member]";
 const labelsIn = (text: string) => [...new Set(text.match(LABEL) ?? [])];
@@ -495,8 +495,9 @@ export interface AskedQuestion {
   readonly request: Readonly<AskModelRequest>;
   /** As the leader typed it. Local only. */
   readonly question: string;
-  /** Placeholder form, exactly as sent. */
+  /** Placeholder form, exactly as sent; `placed`: with the labels of the places too (PrepareOptions `placeLabel`), as the harness sends it. */
   readonly sent: string;
+  readonly placed: string;
   /** Every label in the request, to the person id or position name it stands for. Local only. */
   readonly people: ReadonlyMap<string, string>;
   readonly roles: ReadonlyMap<string, string>;
@@ -507,7 +508,10 @@ export interface AskedQuestion {
   readonly draft: boolean;
   readonly context: AskContext;
 }
-export type AskPrepared = { ok: true; asked: AskedQuestion } | { ok: false; refusal: string };
+/** `waiting`: the line of each service the question may name that waits for its next plan, said with an answer about every service, which leaves it out (Codex review 31).
+ * `service`: the question names a watched one, by a label of its own; or it "may", typed without its capitals or as a role is (Codex review 32, #1). */
+export interface AskWaiting { readonly waiting?: readonly string[] | undefined; readonly service?: "named" | "may" }
+export type AskPrepared = ({ ok: true; asked: AskedQuestion } | { ok: false; refusal: string }) & AskWaiting;
 const asked = new WeakSet<AskedQuestion>();
 
 /**
@@ -642,26 +646,13 @@ export const CHARACTER = /(?<![\p{L}\p{N}])(?:(?:un)?reliable|(?:un)?dependable|
 /** A request for a note to be drafted, on folded text. Also read by the answers written on this Mac (harness/compose.ts). */
 export const DRAFT_ASK = /\b(?:draft|write|compose|prepare|word)\b[^.?!]{0,60}\b(?:note|message|email|e-mail|text|reply|letter|invite|invitation)\b/u;
 
-/** A symbol (not a letter) that NFKC turns into two or more letters ("™" → "TM") is kept as its own word, so it
- *  stays the boundary it was as typed. One-letter forms ("Ⓡ" → "R") stay joined to their word. */
-const keepSymbolWords = (typed: string) => typed.replace(/[^\p{L}\p{M}]/gu, c => /\p{L}[^]*\p{L}/u.test(c.normalize("NFKC")) ? ` ${c} ` : c);
-/** Normalized, invisible and control characters gone, brackets turned into parentheses, one line. */
-const clean = (typed: string) => keepSymbolWords(typed).normalize("NFKC").replace(/[\p{Cf}\p{Co}]/gu, "").replace(/\p{Cc}/gu, " ")
-  .replace(/\[/g, "(").replace(/\]/g, ")").replace(/\s+/gu, " ").trim();
+/** Normalized with the one shared normal form (draft-request.ts `compatForm`; Codex review 10, #H1, #H2),
+ *  invisible and control characters gone, brackets turned into parentheses, one line. */
+export const clean = (typed: string) => lined(typed).replace(/\n/gu, " ");
+/** The same with each line break kept as one character, so both are read by the same places (Codex review 30, #M1). */
+const lined = (typed: string) => compatForm(typed).replace(/[\p{Cf}\p{Co}]/gu, "")
+  .replace(/\[/g, "(").replace(/\]/g, ")").replace(/[\p{Cc}\s]+/gu, gap => LINE_BREAK.test(gap) ? "\n" : " ").trim();
 
-// Matching in folded form, one code point at a time, with a map back to the typed text, so a
-// match replaces exactly the characters the leader typed.
-function folded(text: string) {
-  let f = "";
-  const from: number[] = [], to: number[] = [];
-  for (let i = 0; i < text.length;) {
-    const size = text.codePointAt(i)! > 0xffff ? 2 : 1;
-    const piece = fold(text.slice(i, i + size));
-    for (let k = 0; k < piece.length; k++) { from.push(i); to.push(i + size); }
-    f += piece; i += size;
-  }
-  return { f, from, to };
-}
 /** Only a letter of a spaced script continues a word (header, point 4). Mirrored natively (`word_char`). */
 const wordChar = (c: string | undefined) => c !== undefined && /\p{L}/u.test(c) && !UNSPACED.test(c);
 const charAt = (s: string, i: number) => i >= 0 && i < s.length ? String.fromCodePoint(s.codePointAt(i)!) : undefined;
@@ -700,21 +691,44 @@ function spelledRuns(f: string, tokens: readonly Token[], gap: RegExp): Token[][
  *    typed as a capital, a capital at the start of a sentence included, and never when a contraction follows it
  *    directly (n't, 'll, 'd, 've, 're, 'm, and 's after it, that, what …), so "Don't" is not Don;
  *  - every other term always counts.
- * Terms of two or more words (a full name), joined parts, spelled-out names and unspaced scripts always count.
+ * Terms of two or more words (a full name, whatever stands between its parts), joined parts, spelled-out names and unspaced scripts always count.
  */
 export interface NameMatchOptions { readonly common?: ReadonlySet<string> }
 const CAPITAL = /^[\p{Lu}\p{Lt}]/u;
-/** Weekday and month names: under the prose rule, a name only beside another part of the same member's name. */
-export const CALENDAR_WORDS: ReadonlySet<string> = new Set(["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
-  "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"]);
+/** Weekday and month names (shared with service-names.ts): under the prose rule, a name only beside another part of the same member's name. */
+export { CALENDAR_WORDS };
 /** Words before which a following "'s" is a contraction ("it's", "let's"), never a possessive. */
 const S_CONTRACTED: ReadonlySet<string> = new Set(["it", "that", "what", "who", "there", "here", "he", "she", "let", "where", "how", "when", "why"]);
-/** What may stand between two parts of one person's name, in folded text (as JOIN below). */
-const NEIGHBOUR_GAP = /^[\s,.'-]{1,3}$/u;
+/** Words after which a few lowercase parts of a longer name are ordinary words ("who will cook this week?" beside Will Cook Jr); after any other they are the
+ *  name ("is will cook free?"). Few on purpose: in doubt, a name is kept in. Mirrored natively (`BEFORE_PROSE`). */
+const BEFORE_PROSE: ReadonlySet<string> = new Set(["who", "else", "i", "you", "we", "they", "he", "she", "someone", "somebody", "anyone", "anybody", "everyone", "everybody", "nobody", "people", "volunteers"]);
+/** Short words a sentence says itself beside a name ("When is Abel on?", with an Isabel): all that is ever left out of a longer recorded name, and what an apostrophe leaves after one (Codex review 27, #4). */
+const SAID: ReadonlySet<string> = new Set("a i an am and are as at be by can did do for had has he her his how if in is it its me my no nor not of on or our she so the to too up us was we who will with you your".split(" ")), ENDING = /^(?:s|t|d|m|ll|re|ve)$/u;
+/**
+ * Every run of two or more parts of a member's name, folded, one space between: the whole name, and any shorter run of parts
+ * of two letters or more ("a will" of Mary A Will is prose), with whose whole name each is (`whole`). A part is a run of
+ * letters of a spaced script, of digits, or of letters of an unspaced script, each ending the others (wordChar; Codex review
+ * 7, #2). Mirrored natively (NameGuard `runs`).
+ */
+function nameRuns(names: Readonly<Names>): Map<string, { ids: Set<string>; whole: Set<string> }> {
+  const out = new Map<string, { ids: Set<string>; whole: Set<string> }>();
+  for (const [id, full] of nameForms(names)) {
+    const parts = fold(full).match(RUN_PART) ?? [];
+    for (let a = 0; a < parts.length; a++) for (let b = a + 2; b <= parts.length; b++) {
+      const run = parts.slice(a, b);
+      if (run.length < parts.length && run.some(p => [...p].length < 2)) continue;
+      const key = run.join(" "), set = out.get(key) ?? { ids: new Set<string>(), whole: new Set<string>() };
+      set.ids.add(id); if (run.length === parts.length) set.whole.add(id); out.set(key, set);
+    }
+  }
+  return out;
+}
+/** A part of a name for `nameRuns`: letters of a spaced script, digits, or letters of an unspaced script. */
+const RUN_PART = new RegExp(`\\p{N}+|(?:(?!${UNSPACED.source})\\p{L})+|(?:(?=${UNSPACED.source})\\p{L})+`, "gu");
 /** For each calendar word or "church" in a member's name, every other part of that member's name, folded. */
 function nameNeighbours(names: Readonly<Names>): Map<string, Set<string>> {
   const out = new Map<string, Set<string>>();
-  for (const full of Object.values(names)) {
+  for (const [, full] of nameForms(names)) {
     const parts = fold(full).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
     for (const part of parts) {
       if (!CALENDAR_WORDS.has(part) && part !== "church") continue;
@@ -725,11 +739,11 @@ function nameNeighbours(names: Readonly<Names>): Map<string, Set<string>> {
   }
   return out;
 }
-/** The word just before position `a` of folded text `f`, when only a short gap of NEIGHBOUR_GAP separates them. */
+/** The word just before position `a` of folded text `f`, when only a short gap of BESIDE separates them. */
 function wordBefore(f: string, a: number): string | null {
   let i = a;
   while (i > 0 && !wordChar(charBefore(f, i))) i -= charBefore(f, i)!.length;
-  if (i === a || !NEIGHBOUR_GAP.test(f.slice(i, a))) return null;
+  if (i === a || !BESIDE.test(f.slice(i, a))) return null;
   let j = i;
   while (j > 0 && wordChar(charBefore(f, j))) j -= charBefore(f, j)!.length;
   return j < i ? f.slice(j, i) : null;
@@ -738,7 +752,7 @@ function wordBefore(f: string, a: number): string | null {
 function wordAfter(f: string, b: number): string | null {
   let i = b;
   while (i < f.length && !wordChar(charAt(f, i))) i += charAt(f, i)!.length;
-  if (i === b || !NEIGHBOUR_GAP.test(f.slice(b, i))) return null;
+  if (i === b || !BESIDE.test(f.slice(b, i))) return null;
   let j = i;
   while (j < f.length && wordChar(charAt(f, j))) j += charAt(f, j)!.length;
   return j > i ? f.slice(i, j) : null;
@@ -752,8 +766,10 @@ function contracted(f: string, b: number, term: string): boolean {
   return ["ll", "d", "ve", "re", "m"].includes(suffix) || (suffix === "t" && term.endsWith("n")) || (suffix === "s" && S_CONTRACTED.has(term));
 }
 /** The prose rule for one occurrence [a, b) of a one-word term in folded text `f`, or null when the term isn't one it decides. */
-function proseHit(text: string, f: string, from: readonly number[], a: number, b: number, plural: boolean, term: string,
+function proseHit(text: string, f: string, from: readonly number[], to: readonly number[], a: number, b: number, plural: boolean, term: string,
   common: ReadonlySet<string>, neighbours: ReadonlyMap<string, ReadonlySet<string>>): boolean | null {
+  // Typed with an accent it is no ordinary word, whatever it folds to: "Máy" is that person (Codex review 15, #2).
+  if (accented(text.slice(from[a]!, to[b - 1]!))) return null;
   const next = wordAfter(f, b);
   if (CALENDAR_WORDS.has(term) || (term === "church" && next === "rules")) {
     const near = neighbours.get(term);
@@ -767,26 +783,44 @@ function proseHit(text: string, f: string, from: readonly number[], a: number, b
  *  whole words with an optional plural/possessive "s", any occurrence for unspaced scripts, and
  *  names spelled out one letter at a time. Mirrored natively by NameGuard::present_as_word. */
 function hits(text: string, terms: Map<string, Set<string>>, avoid: [number, number][] = [], common?: ReadonlySet<string>,
-  neighbours: ReadonlyMap<string, ReadonlySet<string>> = new Map()): Hit[] {
+  names: Readonly<Names> = {}): Hit[] {
+  const neighbours = common ? nameNeighbours(names) : new Map<string, Set<string>>();
   const { f, from, to } = folded(text);
-  const found: { a: number; b: number; keys: Set<string> }[] = [];
+  const found: { a: number; b: number; keys: Set<string>; s?: boolean }[] = [];
   for (const [t, keys] of terms) {
     if (!t) continue;
+    const dStart = DIGIT.test(charAt(t, 0) ?? ""), dEnd = DIGIT.test(charBefore(t, t.length) ?? "");
     for (let a = f.indexOf(t); a >= 0; a = f.indexOf(t, a + 1)) {
-      const b = a + t.length;
+      const b = a + t.length, prev = charBefore(f, a), next = charAt(f, b);
       let end: number | null = null;
-      if (UNSPACED.test(t)) end = b;
-      else if (!wordChar(charBefore(f, a)) && !wordChar(charAt(f, b))) end = b;
-      else if (!wordChar(charBefore(f, a)) && charAt(f, b) === "s" && !wordChar(charAt(f, b + 1))) end = b + 1;
+      if (UNSPACED.test(t)) {
+        if (!(dStart && prev !== undefined && DIGIT.test(prev)) && !(dEnd && next !== undefined && DIGIT.test(next))) end = b;
+      } else if (!wordChar(prev) && !(dStart && prev !== undefined && DIGIT.test(prev))) {
+        if (!wordChar(next) && !(dEnd && next !== undefined && DIGIT.test(next))) end = b;
+        else if (next === "s" && !wordChar(charAt(f, b + 1))) end = b + 1;
+      }
       if (end === null) continue;
       // The prose rule (NameMatchOptions) decides one-word terms that are calendar words or common words.
-      if (common && !UNSPACED.test(t) && proseHit(text, f, from, a, end, end > b, t, common, neighbours) === false) continue;
-      found.push({ a, b: end, keys });
+      if (common && !UNSPACED.test(t) && proseHit(text, f, from, to, a, end, end > b, t, common, neighbours) === false) continue;
+      found.push({ a, b: end, keys, s: end > b });
     }
   }
-  // Spelled out: one-character words whose letters, read together, hold a term.
-  const tokens = [...f.matchAll(/[\p{L}\p{N}]+/gu)].map(m => ({ a: m.index, b: m.index + m[0].length, s: m[0] }));
-  const narrow = spelledRuns(f, tokens, NARROW_GAP), wide = spelledRuns(f, tokens, WIDE_GAP);
+  // A whole name counts whatever stands between its parts ("will-grace"; Codex review 6, H3), but never over a line break, "?" or "!" (review 29, #1); a
+  // digit or a letter of an unspaced script ends a part ("will-grace2"; Codex review 7, #2). A shorter run of a longer name's
+  // parts counts too, but with only plain spaces between them after a word like "who" or "we" the one-word rules decide (#6).
+  const parts = [...f.matchAll(RUN_PART)].map(m => ({ a: m.index, b: m.index + m[0].length, s: m[0] }));
+  if (common) for (const [run, { ids, whole }] of nameRuns(names)) {
+    const words = run.split(" "), k = words.length;
+    for (let at = 0; at + k <= parts.length; at++) {
+      const last = parts[at + k - 1]!;
+      if (!words.every((p, m) => parts[at + m]!.s === p || (m === k - 1 && last.s === `${p}s`))) continue;
+      const plain = (n: number) => { const gap = f.slice(parts[n - 1]!.b, parts[n]!.a); return /^\s+$/u.test(gap) && !LINE_BREAK.test(gap); };
+      const prose = at > 0 && BEFORE_PROSE.has(parts[at - 1]!.s) && words.every((_, m) => plain(at + m)), keys = prose ? whole : ids;
+      if (keys.size && !APART.test(f.slice(parts[at]!.a, last.b))) found.push({ a: parts[at]!.a, b: last.b, keys, s: last.s !== words[k - 1] });
+    }
+  }
+  // Spelled out: one-character words whose letters, read together, hold a term; a digit or an unspaced script ends one too ("R i l e y2").
+  const narrow = spelledRuns(f, parts, NARROW_GAP), wide = spelledRuns(f, parts, WIDE_GAP);
   for (const [term, keys] of terms) {
     const t = term.replace(/[^\p{L}\p{N}]+/gu, ""), length = [...t].length;
     if (UNSPACED.test(t) || length < 3) continue;
@@ -799,15 +833,35 @@ function hits(text: string, terms: Map<string, Set<string>>, avoid: [number, num
       }
     }
   }
-  found.sort((x, y) => (y.b - y.a) - (x.b - x.a) || x.a - y.a);
-  const taken: Hit[] = [];
-  for (const h of found) {
-    const hit = { start: from[h.a]!, end: to[h.b - 1]!, keys: h.keys };
-    if (![...taken.map(t => [t.start, t.end] as [number, number]), ...avoid].some(([s, e]) => hit.start < e && s < hit.end)) taken.push(hit);
+  // Who the same words are, by the first of these that fits anyone: a name exactly as recorded, one with its plural or possessive "s", one read across a gap
+  // ("Mary Ann O'Brien" for "MaryAnn OBrien"; Codex reviews 18, #1, and 27, #2). Everyone it fits, never the first of them; a part of a name read across
+  // a gap is as good as another's typed so, unless that is their whole name (Codex reviews 19, #3, and 26, #1).
+  const order = (x: { a: number; b: number; s?: boolean }, y: typeof x) => (y.b - y.a) - (x.b - x.a) || x.a - y.a || Number(x.s ?? false) - Number(y.s ?? false);
+  const free = (x: { a: number; b: number }) => !avoid.some(([s, e]) => from[x.a]! < e && s < to[x.b - 1]!);
+  let taken: typeof found = [];
+  for (const h of found.filter(free).sort(order)) {
+    const over = taken.filter(t => h.a < t.b && t.a < h.b), same = over.find(t => t.a === h.a && t.b === h.b && !t.s === !h.s);
+    if (!over.length) taken.push({ ...h, keys: new Set(h.keys) }); else if (same) for (const k of h.keys) same.keys.add(k);
   }
-  return taken.sort((x, y) => x.start - y.start);
+  const whole = (x: typeof taken[number]) => [...x.keys].some(k => names[k] !== undefined && fold(names[k]!) === f.slice(x.a, x.b - (x.s ? 1 : 0)));
+  const capitals = /\p{Ll}/u.test(withoutLabels(text, "")), typed = taken, across = partedNames(text, names, common).filter(free).sort(order);
+  for (const { a, b, id, s } of across) {
+    const own = (k: string) => personOf(k, names) === personOf(id, names), over = taken.filter(t => t.a < b && a < t.b), same = over.find(t => t.a <= a && b <= t.b);
+    if (same) { if (same.a === a && same.b === b && !same.s === !s && !whole(same)) same.keys.add(id); continue; }
+    // The rest of that name beside it says whose it is ("Mary Ann Smith" for Maryann Smith, with an Ann on the list). Else what is left of it beside a name
+    // typed as recorded is kept in with that ("Rose Mary", with a Mary), as no one's in particular, unless the rest of the typed one is beside it, or it is what the sentence says.
+    const others = over.filter(t => ![...t.keys].some(k => own(k) || across.some(y => y.a <= a && b <= y.b && y.id === k))), past = others.filter(t => typed.includes(t) && (t.a < a || b < t.b));
+    const rest = [...found.filter(x => [...x.keys].some(own)), ...across.filter(x => own(x.id))].some(x => a <= x.a && x.b <= b && !others.some(o => o.a < x.b && x.a < o.b));
+    const left = parts.flatMap((w, n) => w.b <= a || b <= w.a || over.some(t => t.a <= w.a && w.b <= t.b) ? [] : [n]), said = left.every(n => {
+      const w = parts[n]!, capital = capitals && CAPITAL.test(String.fromCodePoint(text.codePointAt(from[w.a]!)!)), before = f.slice(parts[n - 1]?.b ?? 0, w.a), after = f.slice(w.b, parts[n + 1]?.a);
+      return before === "'" ? ENDING.test(w.s) && !capital : SAID.has(w.s) && (w.a === a || /\s/u.test(before)) && (w.b === b || /\s/u.test(after)) && (!capital || SENTENCE.test(f.slice(0, w.a)));
+    });
+    if (said && (!rest || others.length && left.length)) continue;
+    taken = [...taken.filter(t => !over.includes(t)), { a: Math.min(a, ...over.map(t => t.a)), b: Math.max(b, ...over.map(t => t.b)),
+      keys: new Set([...(rest ? past : over).flatMap(t => [...t.keys]), ...(rest || !past.length ? [id] : [])]), s: s ?? false }];
+  }
+  return taken.sort((x, y) => x.a - y.a).map(t => ({ start: from[t.a]!, end: to[t.b - 1]!, keys: t.keys }));
 }
-const labelSpans = (text: string): [number, number][] => [...text.matchAll(LABEL)].map(m => [m.index, m.index + m[0].length]);
 /** Replaces spans with labels, adding a space wherever a label would otherwise touch another character. */
 function replaceSpans(text: string, spans: { start: number; end: number; label: string }[]): string {
   let out = "", last = 0;
@@ -824,16 +878,18 @@ function replaceSpans(text: string, spans: { start: number; end: number; label: 
 /** The Ask name check (header, points 4 and 5): any roster name left as a whole word, spelled out,
  *  or in an unspaced script, with labels removed outright and replaced by spaces. */
 export function containsNameWord(text: string, names: Readonly<Names>, options: NameMatchOptions = {}): boolean {
-  const terms = personTerms(names), neighbours = nameNeighbours(names);
-  return hits(withoutLabels(text, ""), terms, [], options.common, neighbours).length > 0 ||
-    hits(withoutLabels(text, " "), terms, [], options.common, neighbours).length > 0;
+  const terms = personTerms(names), norm = compatForm(text);
+  return hits(withoutLabels(norm, ""), terms, [], options.common, names).length > 0 ||
+    hits(withoutLabels(norm, " "), terms, [], options.common, names).length > 0;
 }
 /** Ask's terms for one name (header, point 4): nameTerms plus every run of two or more consecutive
  *  whole parts joined ("marykate", "delacruz"). Mirrored natively (NameGuard word terms). */
 export function askNameTerms(full: string): string[] {
   const terms = new Set(nameTerms({ name: full }));
-  const parts = fold(full).trim().split(/\s+/u).map(p => p.replace(/[^\p{L}\p{N}]+/gu, "")).filter(p => p.length > 0);
-  for (let i = 0; i < parts.length; i++) for (let j = i + 2; j <= parts.length; j++) terms.add(parts.slice(i, j).join(""));
+  for (const [, form] of nameForms({ name: full })) {
+    const parts = fold(form).trim().split(/\s+/u).map(p => p.replace(/[^\p{L}\p{N}]+/gu, "")).filter(p => p.length > 0);
+    for (let i = 0; i < parts.length; i++) for (let j = i + 2; j <= parts.length; j++) terms.add(parts.slice(i, j).join(""));
+  }
   return [...terms];
 }
 function personTerms(names: Readonly<Names>): Map<string, Set<string>> {
@@ -844,19 +900,25 @@ function personTerms(names: Readonly<Names>): Map<string, Set<string>> {
   }
   return terms;
 }
-/** Separators that may join two parts of one person's name into one label ("Thornbury, Riley"). */
-const JOIN = /^[\s,.'’-]{1,3}$/u;
 const only = (keys: ReadonlySet<string>) => keys.size === 1 ? [...keys][0] : undefined;
+/** Whose name one is: another spelling of someone's is kept under their id and a number ("12-2"; harness index.ts `joinPeople`), and is still theirs (Codex review 24, #5). */
+export const personOf = (id: string, names: Readonly<Names>): string => { const own = id.replace(/-\d+$/u, ""); return Object.hasOwn(names, own) ? own : id; };
 
 /**
  * Options for a caller other than the Ask panel (the agent harness). Ask itself passes none, so its
  * behaviour, mirrored by the native Ask route, is unchanged.
  *  - roles: more positions to label before any name is replaced (label → exact position name), such as
  *    every position of this plan, not only those in the findings.
+ *  - kept: role names held here only to be kept in (another check's, a team's assignments) and the label each goes by. One
+ *    in the question becomes its label however it is typed (service-names.ts heldMatches), but never where the same words are
+ *    one of this plan's roles, a watched service, a room or a person: what is asked about is decided without it (Codex
+ *    review 2, M2). Longer than one of those, it is the role it says; with a service's name inside it, that service's label
+ *    goes beside its own, so the answer is still about that service.
+ *    `things`: the same for forms, signups, Check-Ins events and groups, by their own rule (service-names.ts thingMatches).
  *  - common: the "capitalized only" name rule (NameMatchOptions).
- *  - protect: room, follow-up and event names the caller replaces with its own labels straight after
- *    (review 2026-11-14 C5): kept whole as typed, so no person label lands inside one, and set aside by
- *    the name checks here. The caller must label every one before anything is sent.
+ *  - protect: room, follow-up and event names (review 2026-11-14 C5): kept whole, so no person label lands inside one, and
+ *    set aside by the name checks here. `placeLabel` gives each one's label, asked for only once nothing refuses the
+ *    question; the harness sends the form that holds them (AskedQuestion `placed`).
  *  - services: with more than one service watched (owner request 2026-11-21), every watched service's own name, the ones
  *    no check has read yet (`unread`), and `label(name)`, the [Service N] label that service goes by (the harness
  *    session's). A watched service's name in the question (core/src/service-names.ts: whole, run together or hyphenated,
@@ -865,80 +927,109 @@ const only = (keys: ReadonlySet<string>) => keys.size === 1 ? [...keys][0] : und
  *    service's name never is. A part two services' names share stands for each of them ("[Service 1] and [Service 2]",
  *    reviews A M1 and B F1: never a refusal). A room, follow-up or event name the caller protects keeps its words whole
  *    (review B, F2). A service no check has read is refused (REFUSALS.serviceUnread) where a roster name left is, so every
- *    refusal before it still comes first. With fewer than two names, or none in the question, nothing changes.
+ *    refusal before it still comes first; one that was read and whose day has passed has its own line instead (`waiting`, by
+ *    its name; issue 229). With fewer than two names, or none in the question, nothing changes.
  */
 export interface PrepareOptions extends NameMatchOptions {
   readonly roles?: ReadonlyMap<string, string>;
   readonly protect?: readonly string[];
-  readonly services?: { readonly names: readonly string[]; readonly unread?: readonly string[]; readonly label: (name: string) => string };
+  /** Of `protect`, the names only Check-Ins gives a location: one with a service's own words is the service (withServiceSpans). */
+  readonly locations?: ReadonlySet<string>;
+  readonly placeLabel?: (name: string) => string;
+  readonly kept?: { readonly names: readonly string[]; readonly things?: readonly Thing[]; readonly beside?: readonly string[] | undefined; readonly label: (name: string) => string };
+  readonly services?: { readonly names: readonly string[]; readonly unread?: readonly string[];
+    readonly waiting?: ReadonlyMap<string, string>; readonly label: (name: string) => string };
 }
 
-interface Span { start: number; end: number; label: string }
-/** How the harness compares a typed place name with its own (labelPlaces): compatibility forms, case, one space. */
-export const placeKey = (s: string): string => s.normalize("NFKC").toLocaleLowerCase("en").replace(/\s+/gu, " ");
+interface At { readonly start: number; readonly end: number }
+/** Where a place's name is; `location`: one only Check-Ins has (PrepareOptions `locations`). */
+interface Place extends At { readonly location: boolean }
+/** `place`: a name the caller's label goes to instead (PrepareOptions `protect`). */
+interface Span extends At { readonly label: string; readonly place?: string }
+const overlaps = (x: At, y: At) => x.start < y.end && y.start < x.end, within = (x: At, y: At) => y.start <= x.start && x.end <= y.end;
+const apartFrom = (spans: readonly At[]) => (m: At) => !spans.some(s => overlaps(m, s));
+/** What an apostrophe leaves after a name is the sentence's, as `hits` has it: "William's", with a room William and someone Williams. */
+const ENDED = /['\u2018\u2019\u02bc\u02b9`\u00b4](?:s|t|d|m|ll|re|ve)$/iu;
+/** How the harness finds a place by its name (PrepareOptions `placeLabel`): shared normal form, case, one space. */
+export const placeKey = (s: string): string => compatForm(s).toLocaleLowerCase("en").replace(/\s+/gu, " ");
 /**
- * Where a room, follow-up or event name is in a text as the harness labels it (harness/index.ts labelPlaces uses this, the
- * one matcher): as written, in any case and run of spaces, whole, outside any square brackets, longest first. So a place
- * that Ask lets a service's name rest inside is one the harness surely labels (automated review 1).
+ * Where a room, follow-up or event name is in a question, through `heldMatches` / `nameRule`, outside any square brackets,
+ * longest first (automated review 1; Codex review 13, #H1, #H2).
  */
-export function placeSpans(text: string, names: readonly string[]): { start: number; end: number }[] {
-  const list = [...new Set(names.filter(n => n.trim()))];
-  if (!list.length) return [];
-  const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-  const re = new RegExp(`(?<![\\p{L}\\p{N}])(?:${[...list].sort((a, b) => b.length - a.length)
-    .map(n => escape(n.normalize("NFKC")).replace(/\s+/gu, "\\s+")).join("|")})(?![\\p{L}\\p{N}])`, "giu");
-  const known = new Set(list.map(placeKey));
-  const out: { start: number; end: number }[] = [];
+export function placeSpans(text: string, names: readonly string[]): { start: number; end: number; name: string }[] {
+  if (!names.length) return [];
+  const out: { start: number; end: number; name: string }[] = [];
   let offset = 0;
   text.split(/(\[[^\]\n]{0,80}\])/u).forEach((part, i) => {
-    if (i % 2 === 0) for (const m of part.matchAll(re)) if (known.has(placeKey(m[0]))) out.push({ start: offset + m.index, end: offset + m.index + m[0].length });
+    if (i % 2 === 0) {
+      // (Longer first: "Copper Loft (West)" is that room, not the "Copper Loft" beside it.)
+      const taken: { start: number; end: number; name: string }[] = [];
+      for (const m of heldMatches(part, names).sort((x, y) => (y.end - y.start) - (x.end - x.start) || matchRank(part, x) - matchRank(part, y) || x.start - y.start))
+        if (!taken.some(t => m.start < t.end && t.start < m.end)) taken.push({ start: m.start, end: m.end, name: m.name });
+      out.push(...taken.sort((x, y) => x.start - y.start).map(m => ({ ...m, start: offset + m.start, end: offset + m.end })));
+    }
     offset += part.length;
   });
   return out;
 }
 /** Whether `services` names two or more watched services (two whose names read the same count as two: review A, L2). */
 const several = (services: PrepareOptions["services"]) => (services?.names ?? []).filter(n => serviceKey(n)).length >= 2;
+/** Whether the words of `x` are among those of `y`, whatever signs either ends in: "Campus (9 AM)" in "North Campus (9 AM" (Codex review 38, #1). */
+const wordsWithin = (text: string) => (x: At, y: At) => overlaps(x, y) && !/[\p{L}\p{N}]/u.test(text.slice(x.start, Math.max(x.start, Math.min(x.end, y.start)))) && !/[\p{L}\p{N}]/u.test(text.slice(Math.min(x.end, Math.max(x.start, y.end)), x.end));
+/** Of the places services' names are typed in `text`, those that name one: never a part of any name inside, or on, a whole one ("Campus 9" in "North Campus - 9:30 AM"; Codex reviews 34 to 38). */
+const partless = (text: string, matches: readonly ServiceMatch[]): ServiceMatch[] => { const inside = wordsWithin(text); return matches.filter(m => m.whole || !matches.some(w => w.whole && inside(m, w))); };
 /**
  * The position spans of a question with each watched service's name among them (PrepareOptions `services`), longest
  * first, a position before a service of the same length, so a position named like a service stays its own label; a part
  * of a service's name never takes a position's words (review A, L5), and otherwise the longest service's name wins, a
- * part of one or another's whole name (review B, round 2, N1). A room, follow-up or event name (`places`: where Ask
- * protects one, and where the harness will label one) that holds a service's name and is longer keeps its words for the
- * harness to label whole (review B, F2), but only when the harness surely labels it there: found by its own matcher
- * (placeSpans; automated review 1) and with no position's name inside it to break it (review A, round 3); a service's
+ * part of one or another's whole name (review B, round 2, N1). A room, follow-up or event name (`places`, placeSpans)
+ * that holds a service's name and is longer keeps its words, labelled whole (review B, F2), but only with no position's
+ * name lapping it to break it (review A, round 3); a service's
  * name that holds every place it touches is the service, a place named exactly like it included; a place that can't be
  * labelled running past a service's name can't be sent either way, and is refused (REFUSALS.apart). A service's span gets
  * that service's label, or each read service's when a part is theirs alike (added to `labels`); `problem` is the refusal
- * (REFUSALS.serviceUnread when no service it names is read yet), the span labelled meanwhile and never sent. No service's
+ * (REFUSALS.serviceUnread when no service it names is read yet, or the line of one waiting for its next plan when every
+ * one it names has passed), the span labelled meanwhile and never sent. No service's
  * name: the positions as they were.
  */
-function withServiceSpans(question: string, roles: readonly Span[], services: NonNullable<PrepareOptions["services"]>, exclude: ReadonlySet<string>,
-  common: ReadonlySet<string> | undefined, labels: Map<string, string>,
-  places: { readonly protected: readonly [number, number][]; readonly labelled: readonly { start: number; end: number }[] }): { spans: readonly Span[]; problem: string | null } {
+function withServiceSpans(question: string, roles: readonly Span[], matches: readonly ServiceMatch[], services: NonNullable<PrepareOptions["services"]>,
+  labels: Map<string, string>, places: readonly Place[]): { spans: readonly Span[]; problem: string | null } {
+  const unread = new Set((services.unread ?? []).map(serviceKey).filter(Boolean)), isRead = (name: string) => !unread.has(serviceKey(name));
+  const inside = wordsWithin(question);
   let problem: string | null = null;
-  const overlaps = (a: { start: number; end: number }, b: { start: number; end: number }) => a.start < b.end && b.start < a.end;
-  const labelled = places.labelled.filter(p => !roles.some(r => overlaps(r, p)));
-  const found = serviceMatches(question, services.names, { common, exclude }).filter(m => {
+  // By their words, whatever signs either ends in: a location Nursery (9 AM) is in "Sunday Nursery (9 AM". With the same words, a room recorded with
+  // more signs is the room, a room Chapel (West) with a service Chapel (West) Midweek, but a Check-Ins location is the service (Codex reviews 39 and 40).
+  const takes = (p: Place, m: ServiceMatch) => inside(m, p) && (!inside(p, m) || (within(m, p) && !within(p, m) && !p.location));
+  const cut: ServiceMatch[] = [], found = partless(question, matches).filter(m => {
     if (!m.whole && roles.some(r => overlaps(r, m))) return false;
-    const over = places.protected.filter(([a, b]) => m.start < b && a < m.end);
-    if (!over.length) return true;
-    if (labelled.some(p => p.start <= m.start && m.end <= p.end && p.end - p.start > m.end - m.start)) return false;
-    if (over.every(([a, b]) => m.start <= a && b <= m.end)) return true;
-    problem ??= REFUSALS.apart;
+    const over = places.filter(p => overlaps(p, m));
+    if (over.some(p => !roles.some(r => overlaps(r, p)) && takes(p, m))) return false;
+    if (over.every(p => inside(p, m))) return true;
+    if (!m.whole || over.some(p => roles.some(r => overlaps(r, p)))) cut.push(m);
     return false;
   });
-  if (!found.length) return { spans: roles, problem };
-  const unread = new Set((services.unread ?? []).map(serviceKey).filter(Boolean));
+  // A position and a service of one name: the position, unless the words beside it say the service ("the Beacon service",
+  // "at Beacon"; Codex review 5, M3) or it stands after a role as Ozzie's own questions say it ("Greeter (Beacon)", or
+  // after a dash when a name has brackets; sunday-brief.ts roleWithService; Codex review 6, M2). Never one not read, which
+  // would keep back what the position's own check says (Codex review 31, #M2).
+  const beside = (x: Span) => roles.some(r => r.end <= x.start && (/^\s*[—–-]\s*$/u.test(question.slice(r.end, x.start)) || (/^\s*\($/u.test(question.slice(r.end, x.start)) && question[x.end] === ")")));
+  const said = (x: Span) => /^\s+services?(?![\p{L}\p{N}])/iu.test(question.slice(x.end)) || /(?<![\p{L}\p{N}])(?:at|during)\s+(?:the\s+)?$/iu.test(question.slice(0, x.start)) || beside(x);
+  const place = (x: Span & { match: ServiceMatch | null }) => x.match === null ? 1 : x.match.whole && x.match.services.some(isRead) && said(x) ? 0 : 2;
   const all: (Span & { match: ServiceMatch | null })[] = [...roles.map(r => ({ ...r, match: null })), ...found.map(m => ({ start: m.start, end: m.end, label: "", match: m }))];
   const taken: typeof all = [];
-  for (const x of [...all].sort((x, y) => (y.end - y.start) - (x.end - x.start) || Number(x.match !== null) - Number(y.match !== null) || x.start - y.start)) {
+  for (const x of [...all].sort((x, y) => (y.end - y.start) - (x.end - x.start) || place(x) - place(y) || x.start - y.start)) {
     if (!taken.some(t => overlaps(t, x))) taken.push(x);
   }
+  // One a place cuts through is refused, but not where a longer service's name holds all of it ("Kids" in "Sunday Kids Church", with a room and a position Kids Church; Codex review 38, #3).
+  if (cut.some(m => !taken.some(t => t.match && inside(m, t)))) problem = REFUSALS.apart;
   const spans = taken.sort((x, y) => x.start - y.start).map(({ start, end, label, match }) => {
     if (!match) return { start, end, label };
     // A part several services share stands for those read; none read yet is refused (reviews A L2, B round 2 N5).
-    const read = match.services.filter(name => !unread.has(serviceKey(name)));
-    if (!read.length) problem ??= REFUSALS.serviceUnread;
+    const read = match.services.filter(isRead);
+    if (!read.length) {
+      const waits = match.services.map(name => services.waiting?.get(name));
+      problem ??= waits.every(w => w !== undefined) ? waits[0]! : REFUSALS.serviceUnread;
+    }
     const own = (read.length ? read : match.services).map(name => {
       const label = services.label(name);
       labels.set(label, name);
@@ -947,6 +1038,12 @@ function withServiceSpans(question: string, roles: readonly Span[], services: No
     return { start, end, label: own.length > 1 ? `${own.slice(0, -1).join(", ")} and ${own.at(-1)!}` : own[0]! };
   });
   return { spans, problem };
+}
+
+/** What prepareAsk says of a question naming only services this check doesn't hold, for a caller with no check to ask about; null when it names none. */
+export function servicesRefusal(typed: string, services: Omit<NonNullable<PrepareOptions["services"]>, "label">, people: readonly string[], common?: ReadonlySet<string>): string | null {
+  const question = clean(typed);
+  return withServiceSpans(question, [], serviceMatches(question, services.names, { common, exclude: new Set(people.flatMap(wordRuns)) }), { ...services, label: name => name }, new Map(), []).problem;
 }
 
 /** Everything that happens to a question before it can be sent. Refusals send nothing. */
@@ -958,44 +1055,93 @@ export function prepareAsk(session: AskSession, context: AskContext, typed: stri
   if (!question) return refuse(REFUSALS.empty);
   if (question.length > MAX_QUESTION_CHARS) return refuse(REFUSALS.long);
   const match: NameMatchOptions = options.common ? { common: options.common } : {};
-  // Position names first, so a position named after someone (or holding a number) stays one label.
-  // They are cleaned the way the question was, so a suggested question always finds its position.
+  // Every name held is found here, once, in the question as it was typed, and each word's label is settled from that: nothing is looked for in a text that holds
+  // labels, where a word taken from a name leaves the rest of it as another word ("June" of June Bass; Codex review 29).
+  const terms = personTerms(names), protect = options.protect ?? [];
+  // Who the words not in `avoid` name (header, point 4). Adjacent parts are one only when each is one and the same person; a part several people share, never guessed, becomes "[a team member]".
+  const wordsIn = (s: At): string[] => fold(question.slice(s.start, s.end)).match(RUN_PART) ?? [];
+  const peopleIn = (avoid: readonly At[], once = false) => hits(question, terms, avoid.map(s => [s.start, s.end]), match.common, names).reduce<Hit[]>((groups, f) => {
+    const h = { ...f, keys: new Set([...f.keys].map(k => personOf(k, names))) }, prev = groups.at(-1), id = only(h.keys);
+    if (prev && id !== undefined && only(prev.keys) === id && BESIDE.test(fold(question.slice(prev.end, h.start))) && !(once && wordsIn(h).some(w => wordsIn(prev).includes(w)))) prev.end = h.end;
+    else groups.push(h);
+    return groups;
+  }, []);
+  // Someone's whole name, or two parts of it side by side (never one of them twice: "Grace Thornbury, Grace"), keeps every word of it: a role, room or service inside it takes none (#2).
+  const named = peopleIn([], true), apartFromNames = (m: At) => !named.some(p => within(m, p) && /[\p{L}\p{N}]/u.test(question.slice(p.start, m.start) + question.slice(m.end, p.end).replace(ENDED, "")));
+  const longest = (x: HeldMatch, y: HeldMatch) => (y.end - y.start) - (x.end - x.start) || matchRank(question, x) - matchRank(question, y) || x.start - y.start;
+  // Position names, through the one shared held-name decision (`heldMatches` -> `nameRule`; Codex review 13, #H1, #H2).
   const roleLabels = new Map([...context.roles, ...(options.roles ?? [])]);
-  const roleTerms = new Map([...roleLabels].map(([label, role]) => [fold(clean(role)), new Set([label])]));
-  const roleSpans: Span[] = hits(question, roleTerms).map(h => ({ start: h.start, end: h.end, label: [...h.keys][0]! }));
+  const labelOfRole = new Map([...roleLabels].map(([label, role]) => [role, label]));
+  const roleSpans: Span[] = [];
+  // A longer place name with a position's inside it is that place ("Greeters' Table"): none of its words are left (Codex review 16, #1).
+  // (A Calendar room of the same name, however either is written, is a room: Codex review 41, #3.)
+  const rooms = options.locations?.size ? placeSpans(question, protect.filter(n => !options.locations!.has(n))) : [];
+  const wholePlaces = placeSpans(question, protect).filter(apartFromNames).map((p): Place & { name: string } => ({ ...p, location: (options.locations?.has(p.name) ?? false) && !rooms.some(r => within(p, r)) }));
+  for (const m of heldMatches(question, [...labelOfRole.keys()]).filter(apartFromNames).sort(longest)) {
+    if (apartFrom(roleSpans)(m) && !wholePlaces.some(p => within(m, p) && !within(p, m))) roleSpans.push({ start: m.start, end: m.end, label: labelOfRole.get(m.name)! });
+  }
+  roleSpans.sort((x, y) => x.start - y.start);
   // With more than one service watched, each service's name becomes its label with the positions (PrepareOptions `services`).
   const watched = several(options.services) ? options.services : undefined;
   const notServices = new Set(watched ? Object.values(names).flatMap(wordRuns) : []);
-  const serviceLabels = new Map<string, string>();
-  // Place names the caller labels next (PrepareOptions.protect) are kept whole, so a surname inside one
-  // ("Thornbury Hall") never becomes a person label, nor a service's name inside one a service's label; the name checks
-  // below look past them too.
-  const protectTerms = new Map((options.protect ?? []).filter(n => n.trim()).map(n => [fold(clean(n)), new Set([n])]));
-  const places = watched && protectTerms.size
-    ? { protected: hits(question, protectTerms).map((h): [number, number] => [h.start, h.end]), labelled: placeSpans(question, options.protect ?? []) }
-    : { protected: [], labelled: [] };
-  const placed = watched ? withServiceSpans(question, roleSpans, watched, notServices, match.common, serviceLabels, places) : { spans: roleSpans, problem: null };
-  const withRoles = replaceSpans(question, [...placed.spans]);
-  if (strictContactIn(withRoles)) return refuse(REFUSALS.contact);
-  const protectedSpans = (text: string): [number, number][] => protectTerms.size ? hits(text, protectTerms, labelSpans(text)).map(h => [h.start, h.end]) : [];
-  const unprotected = (text: string) => protectedSpans(text).reduceRight((t, [a, b]) => t.slice(0, a) + " ".repeat(b - a) + t.slice(b), text);
-  // Then roster names (header, point 4). Adjacent parts join into one label only when each is one and
-  // the same person; a part several people share, never guessed, becomes "[a team member]".
-  const found = hits(withRoles, personTerms(names), [...labelSpans(withRoles), ...protectedSpans(withRoles)], match.common, nameNeighbours(names));
-  const groups: Hit[] = [];
-  for (const h of found) {
-    const prev = groups.at(-1), id = only(h.keys);
-    if (prev && id !== undefined && only(prev.keys) === id && JOIN.test(withRoles.slice(prev.end, h.start))) prev.end = h.end;
-    else groups.push({ ...h, keys: new Set(h.keys) });
+  const servicesIn = (common?: ReadonlySet<string>) => watched ? serviceMatches(question, watched.names, { common, exclude: notServices }) : [];
+  const serviceLabels = new Map<string, string>(), everyService = servicesIn(match.common), services = everyService.filter(apartFromNames);
+  const placed = watched ? withServiceSpans(question, roleSpans, services, watched, serviceLabels, wholePlaces) : { spans: roleSpans, problem: null };
+  // Names only kept in, last: what is asked about is settled above (PrepareOptions `kept`).
+  const claimed = [...placed.spans, ...wholePlaces, ...named];
+  const keptSpans: Span[] = [], thingLabels = new Set<string>(), ofService = (spans: readonly Span[]) => spans.flatMap(s => s.label.match(LABEL) ?? []).filter(l => serviceLabels.has(l));
+  const keptMatches = options.kept ? [...heldMatches(question, options.kept.names), ...thingMatches(question, options.kept.things ?? [], false, { beside: options.kept.beside, common: match.common })].sort(longest) : [];
+  for (const m of keptMatches) {
+    const inside = claimed.filter(c => overlaps(m, c));
+    if (!apartFrom(keptSpans)(m) || inside.some(c => !within(c, m) || within(m, c))) continue;
+    // (A phrase several services share stands as each one's label in one span: every one is kept; Codex review 3, M1.)
+    const label = options.kept!.label(m.name), of = [...new Set(ofService(placed.spans.filter(s => inside.includes(s))))];
+    if (label.startsWith("[Role ")) roleLabels.set(label, m.name); else thingLabels.add(label);
+    keptSpans.push({ start: m.start, end: m.end, label: of.length ? `${label} (${of.join(", ")})` : label });
   }
+  const apart = [...placed.spans.filter(apartFrom(keptSpans)), ...keptSpans];
+  // Two names that lap over each other, a person's and a place's or two places' (every kind above): where the labels would leave a piece of either ("Anne Grace
+  // Hall" for Annegrace, with a room Grace Hall) or give it to someone else, the words of both are hidden as one, no one's in particular (Codex review 28, #1).
+  const taken = [...apart, ...wholePlaces.filter(apartFrom(apart)).map((p): Span => ({ start: p.start, end: p.end, label: "", place: p.name }))], rest = peopleIn(taken);
+  // The words of one that no label takes.
+  const left = (x: At & { keys?: ReadonlySet<string> }) => [...question.slice(x.start, x.end).replace(ENDED, w => " ".repeat(w.length)).matchAll(/[\p{L}\p{N}]+/gu)].filter(({ 0: word, index }) => {
+    const on = (at: number) => (s: At) => s.start <= at && at < s.end;
+    return word.split("").some((_, i) => { const at = x.start + index + i; return !taken.some(on(at)) && !rest.some(h => on(at)(h) && [...x.keys ?? []].every(k => h.keys.has(k))); });
+  }).map(m => fold(m[0]));
+  // (A role of this plan keeps its words where another name runs into it by everyday words alone: "the Sunday Worship Leader", with a room Sunday Worship.)
+  const everyday = (words: readonly string[]) => { const t = thingNamed("", words.join(" "), match.common ?? new Set()); return !t || t.written || !!t.number; };
+  const held = [...heldMatches(question, [...labelOfRole.keys(), ...protect]), ...keptMatches, ...services.filter(m => m.whole)];
+  const lapped = [...named.filter(h => left(h).length), ...held.filter(m => { const words = left(m); return words.length > 0 && (apartFrom(roleSpans)(m) || !everyday(words)); })];
+  const joined = lapped.map(({ start, end }): Span => {
+    for (let over; (over = [...taken, ...rest, ...lapped].filter(s => s.start < end && start < s.end && (s.start < start || end < s.end))).length;) [start, end] = [Math.min(start, ...over.map(s => s.start)), Math.max(end, ...over.map(s => s.end))];
+    return { start, end, label: TEAM_MEMBER };
+  }).filter((s, i, all) => all.findIndex(o => o.start === s.start) === i);
+  const inOrder = (spans: readonly Span[]) => [...spans].sort((x, y) => x.start - y.start || x.end - y.end), others = [...taken.filter(apartFrom(joined)), ...joined];
+  // What the AI looks at is narrowed to the services with a label in the question, as in 0.18.1, only where every one it may name has one: each place a watched service's name is typed, whole or in part, with its capitals or
+  // not, whatever other name, someone's whole one too, took its words. Else it is about every service (Codex reviews 29 to 31). One inside a longer service's name typed as it is recorded ("Youth" in "Youth Night") isn't named. A label where a role is typed the same narrows nothing.
+  // (A recorded name is read as the question was, cleaned, on one line or with its own line breaks; Codex review 33, #2.)
+  const asKept = (s: string) => s.split("\n").map(normExact).join("\n").replace(ENDED, ""), own = new Set((watched?.names ?? []).flatMap(n => [clean(n), lined(n)].map(asKept))), lines = lined(typed), recorded = (s: At) => own.has(asKept(lines.slice(s.start, s.end)));
+  // Nor is a part of a name inside a whole one (`partless`); nor another's whole name, but where a sign the longer one isn't recorded with stands right beside it: "Youth, Night" may be both.
+  const found = partless(question, [...everyService, ...servicesIn()]), inside = wordsWithin(question), joinedUp = lines.replace(/(?<=[\p{L}\p{N}])-(?=[\p{L}\p{N}])/gu, " "), signs = (s: string): string[] => s.match(/[^\p{L}\p{M}\p{N}&+'\u2018\u2019 ]/gu) ?? [];
+  const parted = (m: At, w: ServiceMatch) => { const by = signs(([...joinedUp.slice(w.start, m.start).replace(/ +$/u, "")].at(-1) ?? "") + ([...joinedUp.slice(m.end, w.end).replace(/^ +/u, "")][0] ?? "")); return !w.services.some(n => by.every(c => signs(lined(n)).includes(c))); };
+  const longer = others.filter(s => ofService([s]).length && recorded(s)), spelled = found.filter(m => m.whole), labelled = new Set(ofService(others.filter(s => !roleSpans.some(r => within(s, r)))).map(l => serviceKey(serviceLabels.get(l)!)));
+  const typedServices = found.filter(m => !longer.some(s => within(m, s) && !within(s, m)) && !spelled.some(w => inside(m, w) && !inside(w, m) && (!parted(m, w) || m.services.every(n => w.services.includes(n))))), notRead = new Set((watched?.unread ?? []).map(serviceKey));
+  // One that isn't read, or has passed, narrows it to nothing: said alone, that is the answer; beside one read, it is about every service, which says so (Codex review 32, #4).
+  const each = (of: (key: string) => boolean) => typedServices.every(m => m.services.every(n => of(serviceKey(n)))), known = each(k => labelled.has(k)), sure = known && each(k => !notRead.has(k));
+  const gone = known && placed.problem && placed.problem !== REFUSALS.apart && each(k => notRead.has(k)) && typedServices.every(m => m.whole) ? placed.problem : null, waits = typedServices.flatMap(m => m.services).flatMap(n => notRead.has(serviceKey(n)) ? watched!.waiting?.get(n) ?? [] : []).filter(w => w !== REFUSALS.name), waiting = { ...(waits.length ? { waiting: [...new Set(waits)] } : {}), ...(typedServices.length ? { service: labelled.size ? "named" as const : "may" as const } : {}) };
+  if (strictContactIn(replaceSpans(question, inOrder(others.filter(s => s.place === undefined))))) return refuse(REFUSALS.contact);
   const people = new Map(context.people);
-  const sent = replaceSpans(withRoles, groups.map(g => {
-    const id = only(g.keys);
-    if (id === undefined) return { start: g.start, end: g.end, label: TEAM_MEMBER };
+  const spans = inOrder([...others, ...rest.filter(apartFrom(joined)).map(({ start, end, keys }): Span => {
+    const id = only(keys);
+    if (id === undefined) return { start, end, label: TEAM_MEMBER };
     const label = session.person(context.scope, id);
     people.set(label, id);
-    return { start: g.start, end: g.end, label };
-  }));
+    return { start, end, label };
+  })]);
+  // The question with its places as typed, for the refusals; without them, for the last checks; and with their labels (PrepareOptions `protect`).
+  const sent = replaceSpans(question, spans.filter(s => s.place === undefined)), withPlaces = (of: (s: At & { place: string }) => string) => replaceSpans(question, spans.map(s => s.place === undefined ? s : { ...s, label: of({ ...s, place: s.place }) }));
+  const unplaced = withPlaces(s => " ".repeat(s.end - s.start));
+  const about = new Map(sure ? labelsIn(sent).flatMap(l => serviceLabels.has(l) ? [[l, serviceLabels.get(l)!] as const] : []) : []);
   if (!/[\p{L}\p{N}]{2}/u.test(withoutLabels(sent, " "))) return refuse(REFUSALS.onlyNames);
   const plain = fold(withoutLabels(sent, " ")).replace(/\s+/gu, " ").trim();
   // Person labels as \u0001 and role labels as \u0002, for "Text [Person 1]" or "Add [Person 1] to [Role 1]".
@@ -1009,32 +1155,34 @@ export function prepareAsk(session: AskSession, context: AskContext, typed: stri
   if (RANKING.test(plain) || CHARACTER.test(plain)) return refuse(REFUSALS.rank);
   // Nothing about a background check is ever prepared for a model, even as placeholders (review Q H2).
   // Read as typed too: cleaning deletes zero-width characters, which would join "DBS​done" into one word (review B2).
-  if (mentionsBackgroundCheck(plain) || mentionsBackgroundCheck(typed)) return refuse(DRAFT_ASK.test(plain) ? REFUSALS.backgroundNote : REFUSALS.background);
+  if (mentionsBackgroundCheck(plain) || mentionsBackgroundCheck(typed)) {
+    // It is answered on this Mac instead, about every service, unless each one it names is surely one that isn't read, or has passed: that is said, never another's check (Codex reviews 4, M5, and 31).
+    if (gone) return refuse(gone);
+    return { ok: false, refusal: DRAFT_ASK.test(plain) ? REFUSALS.backgroundNote : REFUSALS.background, ...waiting };
+  }
   // What cleaning kept of a hidden character, as the native and ozzie.church checks would refuse it (review B3 L-1).
   if (hiddenInQuestion(sent)) return refuse(REFUSALS.hidden);
-  // A service's name no one label can stand for, or one no check has read (PrepareOptions `services`), then any watched
-  // service's name still there as the harness's second check reads it (labels as spaces): never sent.
-  if (placed.problem) return refuse(placed.problem);
-  // Only the places the harness surely labels next are looked past (placeSpans, its own matcher; automated review 1).
-  const labelledPlaces = (text: string) => placeSpans(text, options.protect ?? []).reduceRight((t, p) => t.slice(0, p.start) + " ".repeat(p.end - p.start) + t.slice(p.end), text);
-  if (watched && serviceNamed(withoutLabels(labelledPlaces(sent), " "), watched.names, { common: match.common, exclude: notServices })) return refuse(REFUSALS.apart);
+  // A service's name no one label can stand for, or only ones no check has read (PrepareOptions `services`), then any
+  // watched service's name still there as the harness's second check reads it (labels as spaces): never sent.
+  if (gone || placed.problem === REFUSALS.apart) return refuse(gone ?? REFUSALS.apart);
+  if (watched && serviceNamed(withoutLabels(unplaced, " "), watched.names, { common: match.common, exclude: notServices })) return refuse(REFUSALS.apart);
   // Fail closed: no roster name may remain as a whole word (header, point 5).
-  if (containsNameWord(unprotected(sent), names, match)) return refuse(REFUSALS.name);
+  if (containsNameWord(unplaced, names, match)) return refuse(REFUSALS.name);
   if (sent.length > MAX_SENT_QUESTION_CHARS) return refuse(REFUSALS.long);
   const user = `${context.facts}${QUESTION_PREFIX}${sent}`;
   if (user.length > MAX_USER_CHARS) return refuse(REFUSALS.size);
   // The whole message, as the native route checks it.
   if (contactIn(user)) return refuse(REFUSALS.contact);
-  const allowed = new Set([...people.keys(), ...roleLabels.keys(), ...serviceLabels.keys(), TEAM_MEMBER]);
+  const allowed = new Set([...people.keys(), ...roleLabels.keys(), ...serviceLabels.keys(), ...thingLabels, TEAM_MEMBER]);
   if (labelProblem(user, allowed)) return refuse(REFUSALS.apart);
-  if (containsNameWord(unprotected(user), names, match)) return refuse(REFUSALS.name);
+  if (containsNameWord(`${context.facts}${QUESTION_PREFIX}${unplaced}`, names, match)) return refuse(REFUSALS.name);
   const roles = new Map(roleLabels);
   const result: AskedQuestion = Object.freeze({
     request: Object.freeze({ system: ASK_SYSTEM, user, max_tokens: ASK_MAX_TOKENS }),
-    question, sent, people, roles, services: serviceLabels, allowed: new Set([...labelsIn(user), "[Your name]"]), draft: DRAFT_ASK.test(plain), context,
+    question, sent, placed: options.placeLabel ? withPlaces(s => options.placeLabel!(s.place)) : sent, people, roles, services: about, allowed: new Set([...labelsIn(user), "[Your name]"]), draft: DRAFT_ASK.test(plain), context,
   });
   asked.add(result);
-  return { ok: true, asked: result };
+  return { ok: true, asked: result, ...waiting };
 }
 
 // ---- The answer ------------------------------------------------------------------------------
@@ -1213,7 +1361,7 @@ export function suggestedQuestions(brief: SundayBrief | null, services?: ChipSer
   };
   // The first finding that fits on a role the person hasn't settled since (a role's pending request is on the same role);
   // then one they haven't settled; with none, the first that fits.
-  const at = (f: Finding) => f.position ? `${f.position.team_id}\u0000${spaced(f.position.name)}` : null;
+  const at = (f: Finding) => f.position ? `${f.position.team_id}\u0000${spaced(roleOfFinding(brief, f)!)}` : null;
   const settledRoles = new Set(brief.findings.flatMap(f => settled?.has(f.key) ? at(f) ?? [] : []));
   const first = (fits: (f: Finding) => boolean) => brief.findings.find(f => fits(f) && !settled?.has(f.key) && !settledRoles.has(at(f) ?? ""))
     ?? brief.findings.find(f => fits(f) && !settled?.has(f.key)) ?? brief.findings.find(fits);

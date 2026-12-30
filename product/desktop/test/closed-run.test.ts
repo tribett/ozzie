@@ -56,6 +56,16 @@ describe("a check while Ozzie is closed, in the engine", () => {
     expect(new Set(runs.map(c => c.output)).size).toBe(runs.length);
   });
 
+  it("a plan of two days is still read on its second when the newest check of it couldn't read its service times (Codex review, 6)", () => {
+    const given = closedCases().find(c => c.name === "plans: the one in Settings and another service, forms off for it")!.input as ClosedPlanInput;
+    const day = { planId: "92902197", serviceTypeId: "1500", sort_date: "2026-11-22T09:30:00Z", times: ["2026-11-22T14:30:00Z", "2026-11-23T23:00:00Z"], zone: "America/New_York", service: null };
+    const check = nov22Capture();
+    for (const r of check.reads.filter(x => x.collection === "plan_times")) { r.outcome = "timeout"; delete r.body; }
+    const plans = (at: string) => planOf({ ...given, now: at, values: { ...given.values, "ozzie.watched-day.v1": JSON.stringify(day) }, latest: { 92902197: check } }).plans[0];
+    expect(plans("2026-11-23T15:00:00Z")).toEqual(expect.not.objectContaining({ after: expect.anything() as unknown }));
+    expect(plans("2026-11-24T15:00:00Z")).toMatchObject({ after: "2026-11-23" });
+  });
+
   it("answers what the page would: due or not, which plans, and what a run keeps and tells", () => {
     expect(page.cases.filter(c => c.entry === "closedDue").map(c => c.output)).toEqual(["true", "false", "false", "false"]);
     expect(answers("plans: the one in Settings and another service, forms off for it")).toEqual({ ready: true, organization: "1001", plans: [
@@ -97,6 +107,12 @@ describe("a check while Ozzie is closed, in the engine", () => {
     expect(JSON.parse(releasedSent.writes[PC_KEYS.history]!).entries[0]).toMatchObject({ kind: "changes", notice: "sent-later" });
     expect(releasedSent.writes[PC_KEYS.memory]).toBeUndefined();
     expect(answers("quiet hours still on, nothing due: the held notice waits")).toEqual({ writes: {}, notices: [], outcome: "not-due" });
+    // Never one held about a church no longer in use (Codex review 18, #1).
+    const elsewhere = answers("quiet hours over, another church in use: the first one's held notice is never told") as { writes: Record<string, string>; notices: unknown[] };
+    expect(elsewhere.notices).toEqual([]);
+    expect((JSON.parse(elsewhere.writes[PC_KEYS.history]!).entries as { church: string; kind: string; notice?: string }[]).map(e => [e.church, e.kind, e.notice]))
+      .toEqual([["2002", "failed", undefined], ["1001", "changes", "none"], ["1001", "first-check", "none"]]);
+    expect(JSON.parse(elsewhere.writes[PC_KEYS.schedule]!)).toMatchObject({ church: "2002", held: null, failures: 1 });
     const both = answers("quiet hours over, a held notice and new changes: one notice") as { notices: unknown[] };
     // One that also brings the run's own changes says so (`own`): it is shown even when the held one was (review 4).
     expect(both.notices).toEqual([{ day: "sunday", held: QUIET_AT, own: true }]);

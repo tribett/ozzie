@@ -529,6 +529,7 @@ async function mountApp(device: typeof PIXEL | typeof IPHONE, opts: AppOpts = {}
     changes_status: () => ({ organization: org || "1001", on: changesOn }),
     changes_set: (a: Record<string, unknown>) => { changesOn = Boolean(a.on); return { organization: org || "1001", on: changesOn }; },
     change_history: () => [],
+    change_roles: () => [],
     calendar_apple_status: () => "not-available",
     calendar_apple_chosen: () => [],
     calendar_links: () => links,
@@ -1070,6 +1071,7 @@ describe("Keeping watch on a phone (Pixel and iPhone)", () => {
             entries: [{
               at: "2026-11-20T15:00:10Z",
               kind: "changes",
+              church: "1001",
               notice: "sent",
               changes: [{
                 id: "chg-1",

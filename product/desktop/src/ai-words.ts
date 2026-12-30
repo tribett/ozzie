@@ -5,7 +5,7 @@ import type { Company, DownloadRefusal, KeyProvider, KeyVerdict, LocalAdvice, Lo
   OllamaPhase, OllamaRefusal, OllamaReveal, OtherAi, PaidEnd, Provider } from "./onboarding-bridge.js";
 import type { SystemWords } from "./church-system.js";
 import { onThisPhone } from "./phone-words.js";
-import { answersLeft, calendarDay, monthLimitText, NO_PLAN_TEXT, noPlan, paused, pausedLine, pausedWhen, resetDay, type ManagedAccount, type ModelStatus } from "./model.js";
+import { answersLeft, calendarDay, ENDED_TEXT, monthLimitText, NO_PLAN_TEXT, noPlan, paused, pausedLine, pausedWhen, resetDay, type ManagedAccount, type ModelStatus } from "./model.js";
 
 /** The three companies Ozzie knows, by their product and company names (spec S8a's cards). */
 export const COMPANY: Readonly<Record<Company, { product: string; company: string; article: "a" | "an" }>> = Object.freeze({
@@ -866,7 +866,7 @@ export const OZZIE = {
   seePlan: "See my plan",
   updateCard: "Update my card in my browser",
   paymentFailed: "Ozzie's AI is off because the last payment didn't go through. Everything else still works.",
-  ended: (day: string | null) => day ? `Ozzie's AI ended on ${day}. Everything else in Ozzie keeps working.` : "Ozzie's AI has ended. Everything else in Ozzie keeps working.",
+  ended: (day: string | null) => day ? `Ozzie's AI ended on ${day}. Everything else in Ozzie keeps working.` : ENDED_TEXT,
   startAgain: "Start it again",
   start: "Start Ozzie's AI",
   reconnect: "This Mac's connection to Ozzie's AI has ended, so it's off on this Mac. Connect again to keep using it; an account that already has a plan isn't charged again.",

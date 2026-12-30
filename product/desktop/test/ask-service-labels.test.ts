@@ -12,16 +12,16 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(() => { throw new Error("NATIVE_CALL_FORBIDDEN"); }) }));
 import { AskPanel } from "../src/ask-panel.js";
-import { askOzzie, overviewAnswer, type AskTurn } from "../src/harness-bridge.js";
-import { askServices, MANY_SERVICES, mergedNames, mergeParts, teamServices } from "../src/services-merge.js";
+import { askOzzie, followUpsTurn, namesUncounted, notCountedText, overviewAnswer, type AskTurn } from "../src/harness-bridge.js";
+import { askServices, servicesHeld, MANY_SERVICES, mergedNames, mergeParts, teamServices } from "../src/services-merge.js";
 import { containsNameWord, REFUSALS, rolePositions, suggestedQuestions } from "../../../core/src/ask.js";
 import { buildSundayBrief, type SundayBrief } from "../../../core/src/sunday-brief.js";
-import { nov22Capture, TEAMS } from "../../../core/src/fictional-sunday.js";
+import { nov22Capture, TEAMS, withFictionalBackgroundChecks } from "../../../core/src/fictional-sunday.js";
 import { wednesdayCapture } from "../../../core/test/fixtures/service-days/wednesday.js";
 import { pinnedRequestProblems } from "../../../core/test/harness/native-rules.js";
 import { sharedEnvelopes } from "../../../core/mcp/snapshot.js";
 import { bundledSkills } from "../../../core/src/harness/bundled-skills.js";
-import { composeAnswer, NOTHING_OPEN } from "../../../core/src/harness/compose.js";
+import { composeAnswer, NOTHING_IN_WHAT_WAS_READ, NOTHING_OPEN } from "../../../core/src/harness/compose.js";
 import type { AgentStepReply, AgentStepRequest, AgentTask, ModelStep, TaskOutcome } from "../../../core/src/harness/contract.js";
 import { Harness } from "../../../core/src/harness/index.js";
 import { HarnessSession } from "../../../core/src/harness/session.js";
@@ -474,12 +474,14 @@ describe("what can't be answered is refused, and nothing is sent; what can be is
 });
 
 describe("native is told the watched services' names, and only while more than one is watched", () => {
-  it("App hands askServices' names to remember_watched_services, which native registers; one service sends none", () => {
+  it("App hands native the names a question is masked of (remember_watched_services, which native registers); one service sends none", () => {
     const root = join(__dirname, "../../..");
     const app = readFileSync(join(root, "product/desktop/src/App.tsx"), "utf8");
     const main = readFileSync(join(root, "product/desktop/src-tauri/src/main.rs"), "utf8");
     expect(app).toMatch(/invoke\("remember_watched_services", \{ names: /u);
-    expect(app).toMatch(/askedServices\?\.services\.map\(s => s\.name\) \?\? \[\]/u);
+    // The very list the harness masks (HarnessData `masked`), so neither can hold a name the other doesn't.
+    expect(app).toMatch(/const watchedNames = JSON\.stringify\(masked\.services\);/u);
+    expect(servicesHeld([WEEKEND], false)).toEqual([]);
     expect(main).toMatch(/fn remember_watched_services\(session: tauri::State<'_, SessionNames>, names: Vec<String>\)/u);
     expect(main).toMatch(/generate_handler!\[\s*remember_watched_services,/u);
     // Told when the page starts and on every change, kept as told only once native took it, retried for each list (review A, L6).
@@ -561,6 +563,268 @@ describe("the reviews' findings, each held", () => {
     }
   });
 
+  it("a background-check question naming a service is answered here about every service, each item saying which, or says the one named isn't read, never nothing open for it (Codex reviews 4, M5, and 31)", async () => {
+    const kids = { ...rules, kidsTeams: [{ team_id: TEAMS.nursery, min_confirmed: 1 }, { team_id: TEAMS.lyrics, min_confirmed: 1 }] };
+    const checks = withFictionalBackgroundChecks(nov22Capture());
+    const main = { capture: checks, brief: buildSundayBrief(checks, kids, checks.completed_at), name: WEEKEND };
+    // `late`: one no count holds, as App gives it (services-merge.ts Uncounted).
+    const held = (parts: [Part, Part[]], late: Parameters<typeof askServices>[2] = [], unread = late!.length > 0): Case => { const base = watched(...parts, late as string[]); return { ...base, data: { ...base.data, rules: kids, unread } }; };
+    const turn = async (c: Case, typed: string) => {
+      const sent: AgentStepRequest[] = [], t = await askOzzie(harness(c, sent), typed, { skills });
+      expect(sent).toEqual([]);
+      return t.state === "answered" ? { body: t.answer.body, gaps: t.answer.gaps.join("\n") } : { body: t.state === "refused" ? t.text : t.state, gaps: "" };
+    };
+    const FOUND = /has no current background check on file/u, both = held([main, [youthNight()]]), DECIDE = (at: string) => `What still needs a decision at ${at}? Any background checks missing?`;
+    for (const at of ["", ` at ${WEEKEND}`, " at Youth Night"]) expect((await turn(both, `Any background check problems${at}?`)).body, at).toMatch(FOUND);
+    expect((await turn(both, "Draft a note about the expired background check at Youth Night")).body).toMatch(FOUND);
+    // With a decision question beside it: every service's open decisions, each role with its service.
+    for (const at of [WEEKEND, "Youth Night", `Youth Night and ${WEEKEND}`]) {
+      const { body } = await turn(both, DECIDE(at));
+      expect(body, at).toContain(`Greeter — ${YOUTH} still needs 2 more people`);
+      expect(body, at).toContain(`Greeter (${WEEKEND}) at 9:30 AM`);
+      expect(body, at).toMatch(FOUND);
+    }
+    // The one named not read, or failed (which is the same here), or passed: said so where it alone is named, and beside another never "nothing open" without it.
+    const WAITS = "Ozzie is waiting for the next Choir Practice plan in Planning Center.", calm: [Part, Part[]] = [quiet(), [{ ...youthNight(), brief: { ...youthNight().brief, findings: [] } }]], CLEAR = /nothing open|on file/u;
+    const passed = [{ name: "Choir Practice", waiting: WAITS, nothingNewer: true as const }];
+    for (const typed of ["Any background check problems at Choir Practice?", DECIDE("Choir Practice")]) {
+      expect((await turn(held(calm, ["Choir Practice"]), typed)).body, typed).toBe(REFUSALS.serviceUnread);
+      expect((await turn(held(calm, passed, false), typed)).body, typed).toBe(WAITS);
+    }
+    for (const at of ["Youth Night and Choir Practice", "Choir Practice and Youth Night", "the choir practice"]) {
+      const unread = await turn(held(calm, ["Choir Practice"]), DECIDE(at));
+      expect(unread.body, at).toContain(NOTHING_IN_WHAT_WAS_READ);
+      expect(unread.body, at).not.toMatch(CLEAR);
+      expect((await turn(held(calm, passed, false), DECIDE(at))).gaps, at).toContain(WAITS);
+      expect((await turn(held(calm, passed, false), `Any background check problems at ${at}?`)).gaps, at).toContain(WAITS);
+    }
+  });
+
+  it("an answer about every service says a passed one its words may name is waited for, though a role has its label (Codex review 31, #M2)", async () => {
+    const WAITS = "Ozzie is waiting for the next Nursery plan in Planning Center.", base = watched(quiet(), [{ ...withTeam(youthNight(), "Nursery", "t-nursery"), brief: { ...withTeam(youthNight(), "Nursery", "t-nursery").brief, findings: [] } }], [{ name: "Nursery", waiting: WAITS, nothingNewer: true }] as never);
+    for (const typed of ["Is anything open at the Nursery service?", "What needs a decision at Nursery and Youth Night?", "What needs a decision at Nursery, and any background checks?"]) {
+      const sent: AgentStepRequest[] = [], t = await askOzzie(harness(base, sent, { summaryOnly: true }), typed, { skills });
+      expect(t.state, typed).toBe("answered");
+      if (t.state === "answered") expect(t.answer.gaps, typed).toContain(WAITS);
+      nothingNamed(base, sent);
+    }
+    // One not read at all, beside one in doubt: asked of the AI about every service, whose "nothing" is said of what was read.
+    const calm = watched(quiet(), [full("Usher", "Youth Night"), full("Host", "Youth")], ["Choir Practice"]), c = { ...calm, data: { ...calm.data, unread: true } };
+    for (const typed of ["Choir Practice and Youth night", "Youth night and Choir Practice"]) {
+      const sent: AgentStepRequest[] = [], t = await askOzzie(harness(c, sent, { nothing: true }), `What needs a decision at ${typed}?`, { skills });
+      expect(t.state === "answered" && t.answer.body, typed).toContain(NOTHING_IN_WHAT_WAS_READ);
+      nothingNamed(c, sent);
+    }
+    // Not where nothing names it.
+    const t = await askOzzie(harness(base, []), "What needs a decision at Youth Night?", { skills });
+    expect(t.state === "answered" && t.answer.gaps).not.toContain(WAITS);
+  });
+
+  // Youth Night short of a Greeter, and Harborside Worship short of a Worship Pianist.
+  const harborside = () => {
+    const h = JSON.parse(JSON.stringify(youthNight("Worship Pianist", "Harborside Worship")).replace(/"y(?=\d+")/gu, '"h')) as Part;
+    return watched(weekend("Quiet Hour"), [youthNight("Greeter", "Youth Night"), { ...h, capture: { ...h.capture, service_type_id: "1900", plan_id: "96000001" } }]);
+  };
+
+  it("a question is about every service it names, though another name takes words of one (Codex review 29, #1)", async () => {
+    const c = harborside(), sent: AgentStepRequest[] = [], h = harness(c, sent);
+    for (const [named, end] of [["Harborside Worship? Pianist slot", ""], ["Harborside Worship Pianist slot", ""], ["Harborside Worship. Pianist slot", ""], ["Harborside Worship", " Pianist slot"]] as const) {
+      const turn = await askOzzie(h, `What needs a decision at Youth Night and ${named}, background checks, anything else?${end}`, { skills });
+      expect(turn.state, named).toBe("answered");
+      if (turn.state !== "answered") continue;
+      expect(turn.answer.body, named).toContain("Greeter (Youth Night) still needs 2 more people");
+      expect(turn.answer.body, named).toContain("Worship Pianist (Harborside Worship) still needs 2 more people");
+    }
+    expect(sent).toEqual([]);
+    // One that goes to the AI is about every service, as the role has the words of one (Codex review 31).
+    const r = await asked(c, "What needs a decision at Youth Night and Harborside Worship Pianist?");
+    expect(r.h.scope({ kind: "ask", question: r.question! } as AgentTask)).toEqual([]);
+    nothingNamed(c, r.sent);
+  });
+
+  /** What Ozzie writes itself of a question that names background checks; nothing is sent. */
+  const answeredHere = async (c: Case, typed: string) => {
+    const sent: AgentStepRequest[] = [], turn = await askOzzie(harness(c, sent), typed, { skills });
+    expect(sent).toEqual([]);
+    return turn.state === "answered" ? turn.answer.body : turn.state;
+  };
+  /** Another service, with only `role` short. */
+  const other = (role: string, name: string): Part => { const h = JSON.parse(JSON.stringify(youthNight(role, name)).replace(/"y(?=\d+")/gu, '"h')) as Part; return { ...h, capture: { ...h.capture, service_type_id: "1900", plan_id: "96000001" } }; };
+
+  it("a line break never makes a service's name another's, nor narrows the answer to what it stands in (Codex review 30, #M1)", async () => {
+    const c = watched(quiet("Quiet Hour"), [youthNight("Greeter", "Youth Night"), other("Sunday Worship Leader", "Sunday Worship")]);
+    for (const typed of ["What needs a decision at Youth Night and Sunday Worship\nLeader coverage, background checks, anything else?", "What needs a decision at Youth Night and Sunday\nWorship, background checks, anything else?"]) {
+      const body = await answeredHere(c, typed);
+      expect(body, typed).toContain("Sunday Worship Leader (Sunday Worship) still needs 2 more people");
+      expect(body, typed).toContain("Greeter (Youth Night) still needs 2 more people");
+    }
+    // The only name reached over the break: every service, as 0.18.1 had it.
+    const alone = await answeredHere(c, "What needs a decision this Sunday\nWorship included, background checks, anything else?");
+    expect(alone).toContain("Greeter (Youth Night) still needs 2 more people");
+    expect(alone).toContain("Sunday Worship Leader (Sunday Worship) still needs 2 more people");
+  });
+
+  it("a service that shares its name with a role stays in a list of services (Codex review 30, #M2)", async () => {
+    const nursery = youthNight("Nursery", WEEKEND), c = watched({ ...nursery, brief: { ...nursery.brief, findings: [] } }, [other("Greeter", "Nursery")]);
+    for (const at of [`${WEEKEND} and Nursery`, `Nursery and ${WEEKEND}`, `${WEEKEND}, Nursery`, `both ${WEEKEND} & Nursery`]) expect(await answeredHere(c, `What needs a decision at ${at}? Any background checks missing?`), at).toContain("Greeter (Nursery) still needs 2 more people");
+    // One that goes to the AI looks at both too, as at every service.
+    const r = await asked(c, `What needs a decision at ${WEEKEND} and Nursery?`);
+    expect(r.h.scope({ kind: "ask", question: r.question! } as AgentTask)).toEqual([]);
+    nothingNamed(c, r.sent);
+  });
+
+  it("a service whose words a longer role takes narrows nothing by itself: every service, as 0.18.1 answered (Codex review 30, #M1)", async () => {
+    const c = watched(quiet("Quiet Hour"), [youthNight("Greeter", "Youth Night"), other("Worship Leader", "Sunday Worship")]), r = await asked(c, "Is the Sunday Worship Leader covered?");
+    expect(r.h.scope({ kind: "ask", question: r.question! } as AgentTask)).toEqual([]);
+    expect(await answeredHere(c, "What needs a decision for the Sunday Worship Leader, and any background checks?")).toContain("Greeter (Youth Night) still needs 2 more people");
+  });
+
+  it("beside one surely named, a service in doubt that couldn't be read leaves the answer about every service, which says so (Codex review 30, #M1)", async () => {
+    const c = watched(quiet("Quiet Hour"), [youthNight("Worship Leader", "Youth Night")], ["Sunday Worship"]), typed = "What needs a decision at Youth Night and for the Sunday Worship Leader";
+    const out = harness(c, []).prepare(`${typed}, and any background checks?`);
+    expect(out).toEqual({ ok: false, refusal: expect.stringMatching(/background-check/u) as string, service: "named" });
+    const r = await asked(c, `${typed}?`);
+    expect(r.h.scope({ kind: "ask", question: r.question! } as AgentTask)).toEqual([]);
+  });
+
+  /** One service whose words another name, or a longer service's, takes as typed: its opening is in the answer written here, and the AI looks at every service. */
+  const FOUND_AT = (service: string) => `Greeter (${service}) still needs 2 more people`, BACKGROUND = "coverage, background checks, anything else?";
+  const full = (role: string, name: string): Part => { const p = other(role, name); return { ...p, brief: { ...p.brief, findings: [] } }; };
+  const everywhere = async (c: Case, typed: string, service: string) => {
+    expect(await answeredHere(c, `What needs a decision at ${typed} ${BACKGROUND}`), typed).toContain(FOUND_AT(service));
+    const r = await asked(c, `What needs a decision at ${typed} coverage, anything else?`);
+    expect(r.h.scope({ kind: "ask", question: r.question! } as AgentTask), typed).toEqual([]);
+    nothingNamed(c, r.sent);
+  };
+
+  it("a longer service typed without its capitals is asked about, never the shorter one inside it alone (Codex review 31, #M1)", async () => {
+    const c = watched(quiet("Choir Practice"), [youthNight("Greeter", "Youth Night"), full("Host", "Youth")]);
+    for (const typed of ["Youth night and Choir Practice", "Choir Practice and Youth night", "Youth night"]) await everywhere(c, typed, "Youth Night");
+    // Typed as it is named, in any case, it is that one alone.
+    for (const at of ["Youth Night", "YOUTH NIGHT", "Youth Night's"]) { const r = await asked(c, `What needs a decision for ${at} volunteers?`); expect(r.h.scope({ kind: "ask", question: r.question! } as AgentTask), at).toEqual(["Youth Night"]); }
+  });
+
+  it("an unread service that shares its name with a role never keeps back the answer about one that was read (Codex review 31, #M2)", async () => {
+    const base = watched(quiet(), [withTeam(youthNight("Greeter", "Youth Night"), "Nursery", "t-nursery")], ["Nursery"]), c = { ...base, data: { ...base.data, unread: true } };
+    for (const typed of ["Nursery and Youth Night", "Youth Night and Nursery", "the Nursery service and Youth Night", "Nursery"]) {
+      expect(await answeredHere(c, `What needs a decision at ${typed}, including background checks?`), typed).toContain(FOUND_AT("Youth Night"));
+      // 0.18.1 asked the AI too, with the role's label.
+      const r = await asked(c, `What needs a decision at ${typed}?`);
+      expect(r.refusal, typed).toBeNull();
+      expect(r.h.scope({ kind: "ask", question: r.question! } as AgentTask), typed).toEqual([]);
+    }
+  });
+
+  it("a role over the end of a sentence takes no shortened service out of the answer (Codex review 31, #M3)", async () => {
+    const c = watched(quiet("Youth Night"), [withTeam(other("Greeter", "North Campus 9am"), "Campus Host", "t-host")]);
+    for (const typed of ["Youth Night and the north campus. Host", "the North Campus: Host slots and Youth Night", "Youth Night and north campus\nhost"]) await everywhere(c, typed, "North Campus 9am");
+  });
+
+  it("a match for a third service that lost its words takes no service out of the answer (Codex review 31, #M4)", async () => {
+    const c = watched(quiet("Youth Night"), [withTeam(youthNight("Greeter", "Worship"), "Worship Leader", "t-leader"), full("Host", "Worship Leader Training")]);
+    for (const typed of ["Youth Night and Worship: Leader", "Worship. Leader slots and Youth Night", "Youth Night and Worship\nLeader"]) await everywhere(c, typed, "Worship");
+    // With no such role, the longer service's label takes the words over the punctuation: the shorter one is asked about as well.
+    await everywhere(watched(quiet("Youth Night"), [youthNight("Greeter", "Worship"), full("Host", "Worship Leader Training")]), "Youth Night and Worship: Leader", "Worship");
+    await everywhere(watched(quiet("Choir Practice"), [youthNight("Greeter", "Youth"), full("Host", "Youth Night")]), "Choir Practice and Youth\nNight", "Youth");
+  });
+
+  /** The Nursery service, whose Nursery team, full, is marked as a kids team; Youth Night short of a Greeter; and Choir Practice where it is given. */
+  const kidsBeside = (uncounted: readonly unknown[] = []): Case => {
+    const c = watched(youthNight("Greeter", "Youth Night"), [withTeam(full("Host", "Nursery"), "Nursery", "7593352")], uncounted as never);
+    return { ...c, data: { ...c.data, rules: { ...c.data.rules, kidsTeams: [{ team_id: "7593352", min_confirmed: 1, name: "Nursery" }] } } };
+  };
+
+  it("a question that names a service goes to the AI, never to the kids answer, also when it is about every service (Codex review 32, #1)", async () => {
+    for (const at of ["Youth Night and the Nursery service", "the Nursery service and Youth Night", "Youth Night and Nursery"]) {
+      const c = kidsBeside(), sent: AgentStepRequest[] = [], t = await askOzzie(harness(c, sent), `What needs a decision at ${at}?`, { skills });
+      expect(t.state === "answered" && t.answer.body, at).toContain(FOUND_AT("Youth Night"));
+      expect(sent.length, at).toBeGreaterThan(0);
+      nothingNamed(c, sent);
+    }
+    // One that names none keeps the answer written here.
+    const sent: AgentStepRequest[] = [];
+    await askOzzie(harness(kidsBeside(), sent), "Are the kids ready?", { skills });
+    expect(sent).toEqual([]);
+  });
+
+  it("a service named that isn't read, or has passed, never keeps back what another named needs: every service, with its waiting line (Codex review 32, #4)", async () => {
+    const WAITS = "Ozzie is waiting for the next Choir Practice plan in Planning Center.", passed = [{ name: "Choir Practice", waiting: WAITS, nothingNewer: true }];
+    const beside = (uncounted: readonly unknown[], unread: boolean): Case => { const c = watched(quiet(), [youthNight("Greeter", "Youth Night")], uncounted as never); return { ...c, data: { ...c.data, ...(unread ? { unread: true } : {}) } }; };
+    for (const at of ["Youth Night and Choir Practice", "Choir Practice and Youth Night", "Youth Night and choir practice"]) for (const end of ["?", ", and any background checks?"]) for (const [c, waits] of [[beside(passed, false), true], [beside(["Choir Practice"], true), false]] as const) {
+      const sent: AgentStepRequest[] = [], t = await askOzzie(harness(c, sent), `What needs a decision at ${at}${end}`, { skills });
+      expect(t.state === "answered" && t.answer.body, at + end).toContain(FOUND_AT("Youth Night"));
+      if (t.state === "answered") expect(t.answer.gaps.includes(WAITS), at + end).toBe(waits);
+      // (Typed small it may be everyday words, which are sent as they are.)
+      if (!at.includes("choir")) nothingNamed(c, sent);
+    }
+    // Alone, or with another that isn't read either: its line, and nothing sent.
+    for (const [uncounted, unread, at, said] of [[passed, false, "Choir Practice", WAITS], [["Choir Practice"], true, "Choir Practice", REFUSALS.serviceUnread], [[...passed, "Late Service"], true, "Choir Practice and Late Service", WAITS]] as const) for (const end of ["?", ", and any background checks?"]) {
+      const sent: AgentStepRequest[] = [], t = await askOzzie(harness(beside(uncounted, unread), sent), `What needs a decision at ${at}${end}`, { skills });
+      expect(t, at + end).toEqual({ state: "refused", text: said });
+      expect(sent).toEqual([]);
+    }
+  });
+
+  it("with no service counted, one typed without its capitals is told what that one waits for, and an everyday word turns no follow-ups question away (Codex review 32, #3)", async () => {
+    const waits = (name: string) => `Ozzie is waiting for the next ${name} plan in Planning Center.`, names = ["Sunday Morning", "Youth Night", "Hope"];
+    const now = new Date().toISOString(), result = { status: "findings", findings: [{ kind: "unowned-overdue", id: "u1", key: "u1", workflow_id: "w1", step_id: "s1", due_at: now, owner: "nobody" }], uncertainties: [], unchecked_scope_ids: [], checked_scopes: [], churchTimeZone: "America/New_York" };
+    const c = weekend(), data = { ...watched(c).data, capture: null, brief: null, followUpsOnly: true, operations: { result, labels: { w1: "New guests", s1: "Call" }, group_meetings: [], not_checked: [], stale: false, clear: [], checked_at: now },
+      ...askServices(null, [], names.map(name => ({ name, waiting: waits(name), nothingNewer: true }))) } as unknown as HarnessData;
+    const h = harness({ data, chips: [], now }, []), first = waits("Sunday Morning");
+    for (const [typed, said] of [["What needs a decision at youth night?", "Youth Night"], ["What needs a decision at Youth Night?", "Youth Night"], ["Is YOUTH NIGHT ready?", "Youth Night"], ["is sunday morning covered", "Sunday Morning"], ["What needs a decision?", "Sunday Morning"]] as const) {
+      expect(notCountedText(h, typed, first), typed).toBe(waits(said));
+      expect(await askOzzie(h, typed, { skills, waiting: first }), typed).toEqual({ state: "refused", text: waits(said) });
+    }
+    // Which one a question is about, for the church's follow-ups: by its capitals alone, so "hope" is a word here.
+    for (const [typed, named] of [["What do we hope to decide today?", false], ["What needs a decision at youth night?", false], ["What needs a decision at Youth Night?", true], ["What needs a decision?", false]] as const) {
+      expect(namesUncounted(h, typed), typed).toBe(named);
+      const turn = followUpsTurn(h, typed, notCountedText(h, typed, null) ?? first, null, namesUncounted(h, typed));
+      if (named) expect(turn, typed).toBeNull(); else expect(turn?.state === "answered" && turn.answer.body, typed).toMatch(/New guests.*has no owner/su);
+    }
+  });
+
+  it("a service named by an emoji alone is labelled and answered about, never sent (Codex review 5, H4)", async () => {
+    const c = watched(weekend(), [youthNight("Greeter", "🎸")]);
+    const out = await asked(c, "Is 🎸 covered?", { summaryOnly: true });
+    expect(out.refusal).toBeNull();
+    expect(out.question).toMatch(/^Is \[Service \d+\] covered\?$/u);
+    expect(JSON.stringify(out.sent)).not.toContain("🎸");
+  });
+
+  it("of two services named alike but for a sign, a question is about the one whose sign it types, and never refused for the other unread (Codex review 7, #1)", async () => {
+    const DECIDE = (at: string) => `What still needs a decision at ${at}? Any background checks missing?`;
+    const asked = async (c: Case, typed: string) => {
+      const sent: AgentStepRequest[] = [];
+      const turn = await askOzzie(harness(c, sent), typed, { skills });
+      expect(sent).toEqual([]);
+      return turn.state === "answered" ? turn.answer.body : turn.state === "refused" ? turn.text : turn.state;
+    };
+    const kids = { ...rules, kidsTeams: [{ team_id: TEAMS.nursery, min_confirmed: 1 }] }, checks = withFictionalBackgroundChecks(nov22Capture());
+    const two = (first: string, unread: string[] = []) => {
+      const base = watched({ capture: checks, brief: buildSundayBrief(checks, kids, checks.completed_at), name: first }, [youthNight("Usher Lead", "Youth 🎸 Night")], unread);
+      return { ...base, data: { ...base.data, rules: kids } };
+    };
+    // (About every service since Codex review 31, each role with its own; which one is meant is what the AI's lookups are narrowed to.)
+    expect(await asked(two("Youth Night"), DECIDE("Youth 🎸 Night"))).toContain("Usher Lead (Youth 🎸 Night)");
+    const about = (c: Case, at: string) => { const h = harness(c, []), q = h.prepare(`What still needs a decision at ${at}?`); return q.ok ? h.scope({ kind: "ask", question: q.question } as AgentTask) : q.refusal; };
+    expect(about(two("Youth Night"), "Youth 🎸 Night")).toEqual(["Youth 🎸 Night"]);
+    expect(about(two("Youth Night"), "Youth Night")).toEqual(["Youth Night"]);
+    // The first's check couldn't be read: the one read is still answered about.
+    expect(await asked(two(WEEKEND, ["Youth Night"]), DECIDE("Youth 🎸 Night"))).toContain("Usher Lead");
+    expect(about(two(WEEKEND, ["Youth Night"]), "Youth 🎸 Night")).toEqual(["Youth 🎸 Night"]);
+    expect(await asked(two(WEEKEND, ["Youth Night"]), DECIDE("Youth Night"))).toBe(REFUSALS.serviceUnread);
+  });
+
+  it("a position and a service of one name: the service where the words say so, else the position (Codex review 5, M3)", async () => {
+    const c = watched(weekend(), [youthNight("Greeter", "Nursery")]);
+    const sent = async (q: string) => (await asked(c, q, { summaryOnly: true })).question;
+    for (const [q, as] of [["Is the Nursery service covered?", /^Is the \[Service \d+\] service covered\?$/u], ["Who is pending at Nursery?", /^Who is pending at \[Service \d+\]\?$/u],
+      ["Who is pending during the Nursery?", /^Who is pending during the \[Service \d+\]\?$/u], ["Who could cover Nursery?", /^Who could cover \[Role \d+\]\?$/u], ["Is Nursery covered?", /^Is \[Role \d+\] covered\?$/u]] as const) expect(await sent(q), q).toMatch(as);
+    // As Ozzie's own suggested question writes it, after the role (Codex review 6, M2).
+    const both = watched(withTeam(weekend(), "Nursery Host", "t-host"), [youthNight("Greeter", "Nursery")]);
+    for (const q of ["Who could cover Greeter (Nursery)?", "Who could cover Greeter - Nursery?"]) expect((await asked(both, q, { summaryOnly: true })).question, q).toMatch(/^Who could cover \[Role \d+\] (?:\(\[Service \d+\]\)|- \[Service \d+\])\?$/u);
+  });
+
   it("review A L5: a position keeps its words when a part of a service's name runs into it", async () => {
     const c = watched(withTeam(weekend(), "Night Host", "t-host"), [youthNight()]);
     const r = await asked(c, "Who could cover Youth Night Host?");
@@ -577,18 +841,15 @@ describe("the reviews' findings, each held", () => {
     expect(JSON.stringify(r.sent)).not.toMatch(/Prayer Chapel|Connection Cards/u);
   });
 
-  it("automated review 1: a service's name inside a room's name that can't be labelled as typed is refused, never sent", async () => {
+  it("automated review 1: a service's name inside a room's name, however the room is typed, goes as the room's label (Codex review 2)", async () => {
     const base = watched(weekend(), [youthNight()]);
     const capture = { ...base.data.capture!, labels: { "room:9001": "Café Youth Night", "room:9003": "Youth Night Prayer Chapel" } };
     const c = { ...base, data: { ...base.data, capture } };
-    // The room's own name typed differently (no accent, a plural): the place can't be labelled, so the question can't be
-    // sent without the room's or the service's words; refused before anything is sent.
-    for (const q of ["Is Cafe Youth Night free?", "Are the Youth Night Prayer Chapels free?"]) {
-      const prepared = harness(c, []).prepare(q);
-      if (prepared.ok) expect(prepared.question, q).not.toMatch(/Youth Night|Cafe|Chapel/u);
+    // The room's own name typed differently (no accent, a plural) is still that room: none of its words, or the service's, go.
+    for (const [q, sent] of [["Is Cafe Youth Night free?", "Is [Room 1] free?"], ["Are the Youth Night Prayer Chapels free?", "Are the [Room 1] free?"]] as const) {
       const r = await asked(c, q);
-      expect(r.refusal, q).toBe(REFUSALS.apart);
-      expect(r.sent).toEqual([]);
+      expect(r.question, q).toBe(sent);
+      expect(JSON.stringify(r.sent), q).not.toMatch(/Youth Night|Cafe|Chapel/u);
     }
     // As typed, the room is labelled whole; a service whose name holds a room's whole name is the service.
     expect((await asked(c, "Is Café Youth Night free?")).question).toBe("Is [Room 1] free?");
@@ -667,7 +928,11 @@ describe("the reviews' second and third rounds, each held", () => {
   it("A round 3: a place a position's name breaks is never relied on to hold a service's name; a place named like a service yields", async () => {
     const base = watched(withTeam(weekend("Weekend Greeter Service"), "Greeter", "t-host"), [youthNight()]);
     const c = { ...base, data: { ...base.data, capture: { ...base.data.capture!, labels: { "room:9006": "Weekend Greeter Service Hall", "workflow:9005": YOUTH } } } };
-    const r = await asked(c, "Is Weekend Greeter Service Hall booked?");
+    // A position's name wholly inside the place's no longer breaks it: the place is labelled whole (Codex review 16, #1).
+    expect((await asked(c, "Is Weekend Greeter Service Hall booked?")).question).toBe("Is [Room 1] booked?");
+    // One that only laps over its edge still does.
+    const lapped = watched(withTeam(weekend("Weekend Greeter Service"), "Doors Weekend Greeter Service", "t-host"), [youthNight()]);
+    const r = await asked({ ...lapped, data: { ...lapped.data, capture: { ...lapped.data.capture!, labels: { "room:9006": "Greeter Service Weekend Greeter Service" } } } }, "Is Doors Weekend Greeter Service Weekend Greeter Service booked?");
     expect(r.refusal).toBe(REFUSALS.apart);
     expect(r.sent).toEqual([]);
     const same = await asked(c, `Is ${YOUTH} covered?`);
@@ -721,5 +986,98 @@ describe("the reviews' second and third rounds, each held", () => {
     const base = watched(weekend(), [youthNight()]);
     const r = await asked(base, "Who could cover Nursery at Youth Night?");
     expect(r.shown[0]).toBe(`Nursery has no open need at ${YOUTH} in the last check.`);
+  });
+
+  it("exact service spelling selects only that service, ordinary prose stays untouched, and joiner/mixed-script names hold end to end (Codex review 9, H1, M1, M2, L1)", async () => {
+    const localAsk = async (c: Case, typed: string) => {
+      const sent: AgentStepRequest[] = [];
+      const turn = await askOzzie(harness(c, sent), typed, { skills });
+      expect(sent).toEqual([]);
+      return turn.state === "answered" ? turn.answer.body : turn.state === "refused" ? turn.text : turn.state;
+    };
+    // M1: Service2 has a Greeter opening and Service 2 is fully staffed; asking about Service 2 never returns Service2's opening.
+    const kids = { ...rules, kidsTeams: [{ team_id: TEAMS.nursery, min_confirmed: 1 }] };
+    const checks = withFictionalBackgroundChecks(nov22Capture());
+    const mainSvc2 = { capture: checks, brief: buildSundayBrief(checks, kids, checks.completed_at), name: "Service2" };
+    const m1 = { ...watched(mainSvc2, [quiet("Service 2")]), data: { ...watched(mainSvc2, [quiet("Service 2")]).data, rules: kids } };
+    // (Answered here it is about every service, each opening with its own: Codex review 31.)
+    const ans2 = await localAsk(m1, "What still needs a decision at Service 2? Any background checks missing?");
+    expect(ans2).toContain("Greeter (Service2)");
+    expect(ans2).not.toContain("(Service 2)");
+    const ansCompact = await localAsk(m1, "What still needs a decision at Service2? Any background checks missing?");
+    expect(ansCompact).toContain("Greeter");
+    expect(ansCompact).toContain("Service2");
+    // M1 via model path too: each spelling scopes to its own service alone.
+    const model2 = await asked(watched(weekend("Service2"), [quiet("Service 2")]), "Is Service 2 covered?", { nothing: true });
+    expect(model2.refusal).toBeNull();
+    expect(model2.shown[0]).toBe("Nothing at Service 2 needs a decision right now.");
+    expect(model2.shown.join("\n")).not.toContain("Service2");
+    // H1: consecutive joiners and leading "And" are labelled and never sent to the model.
+    const h1 = watched(weekend("55+ and Up"), [youthNight("Greeter", "And Beyond")]);
+    for (const q of ["Who is serving at 55+ and Up?", "Is And Beyond covered?"]) {
+      const r = await asked(h1, q);
+      expect(r.refusal, q).toBeNull();
+      expect(r.question, q).toMatch(/\[Service \d+\]/u);
+      expect(JSON.stringify(r.sent), q).not.toMatch(/55\+|And Beyond/iu);
+    }
+    // M2 & L1: "2 services" and longer number "主日 21" are not mistaken for unread/passed "Service2" or "主日 2"; "service 2" is that service in any case (Codex review 16, #3).
+    const m2 = watched(weekend("Weekend Service"), [], ["Service2"]);
+    const m2Res = await asked(m2, "We have 2 services a week, are both covered?");
+    expect(m2Res.refusal).toBeNull();
+    expect(m2Res.question).toBe("We have 2 services a week, are both covered?");
+    expect((await asked(m2, "is service 2 covered?")).sent).toEqual([]);
+    const l1 = watched(weekend("Weekend Service"), [], ["主日 2"]);
+    const l1Res = await asked(l1, "Is 主日 21 covered?");
+    expect(l1Res.refusal).toBeNull();
+    expect(l1Res.question).toBe("Is 主日 21 covered?");
+  });
+
+  it("masks YTH™ and NFKC services, scopes Worship + to its opening instead of clearing Worship, and leaves longer Thai numbers untouched (Codex review 10, #H1, #H4, #L1)", async () => {
+    const localAsk = async (c: Case, typed: string) => {
+      const sent: AgentStepRequest[] = [];
+      const turn = await askOzzie(harness(c, sent), typed, { skills });
+      expect(sent).toEqual([]);
+      return turn.state === "answered" ? turn.answer.body : turn.state === "refused" ? turn.text : turn.state;
+    };
+    // H1 exact repro: watch YTH™ and Weekend Worship, ask "Who is serving at YTH™?".
+    const h1 = watched(weekend("YTH™"), [youthNight("Greeter", "Weekend Worship")]);
+    for (const q of ["Who is serving at YTH™?", "Who is serving at YTH TM?", "Who is serving at YTHTM?"]) {
+      const r = await asked(h1, q);
+      expect(r.refusal, q).toBeNull();
+      expect(r.question, q).toBe("Who is serving at [Service 1]?");
+      expect(JSON.stringify(r.sent), q).not.toMatch(/\bYTH\b/iu);
+    }
+    // H4 exact repro: Worship fully staffed, Worship + has Greeter opening; asking about Worship + reports Greeter, never clears Worship.
+    const h4 = watched(quiet("Worship"), [youthNight("Greeter", "Worship +")]);
+    const plusAns = await localAsk(h4, "What still needs a decision at Worship +? Any background checks missing?");
+    expect(plusAns).toContain("Greeter");
+    expect(plusAns).toContain("Worship +");
+    expect(plusAns).not.toContain("nothing open at Worship");
+    // (Which of the two is meant is what the AI's lookups are narrowed to: Codex review 31.)
+    for (const at of ["Worship", "Worship +"]) { const r = await asked(h4, `What still needs a decision at ${at}?`); expect(r.h.scope({ kind: "ask", question: r.question! } as AgentTask), at).toEqual([at]); }
+    // L1 exact repro: passed รอบ ๒ does not intercept รอบ ๒๑.
+    const l1 = watched(weekend("Weekend Worship"), [], ["รอบ ๒"]);
+    const l1Res = await asked(l1, "Is รอบ ๒๑ covered?");
+    expect(l1Res.refusal).toBeNull();
+    expect(l1Res.question).toBe("Is รอบ ๒๑ covered?");
+  });
+
+  it("treats equivalent full-width and half-width spellings as one service and never clears an open position (Codex review 11, #H1)", async () => {
+    const localAsk = async (c: Case, typed: string) => {
+      const sent: AgentStepRequest[] = [];
+      const turn = await askOzzie(harness(c, sent), typed, { skills });
+      expect(sent).toEqual([]);
+      return turn.state === "answered" ? turn.answer.body : turn.state === "refused" ? turn.text : turn.state;
+    };
+    // Exact H1 repro: ガイド fully staffed, ｶﾞｲﾄﾞ has one open Greeter position.
+    const h1 = watched(quiet("ガイド"), [youthNight("Greeter", "ｶﾞｲﾄﾞ")]);
+    const ans = await localAsk(h1, "What still needs a decision at ｶﾞｲﾄﾞ? Any background checks missing?");
+    expect(ans).toContain("Greeter");
+    expect(ans).not.toContain("nothing open at ガイド");
+    // Sibling: Hangul precomposed vs conjoining jamo equivalent spellings.
+    const jamo = watched(quiet("가"), [youthNight("Greeter", "\u1100\u1161")]);
+    const jamoAns = await localAsk(jamo, "What still needs a decision at \u1100\u1161? Any background checks missing?");
+    expect(jamoAns).toContain("Greeter");
+    expect(jamoAns).not.toContain("nothing open at 가");
   });
 });

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildSundayBrief, leadKey, needKey, type Finding, type SundayBrief } from "../src/sunday-brief.js";
 import type { SundayCapture, SundayRules } from "../src/sunday-capture.js";
-import { LATER, nov22Capture, nov22LaterCapture, PEOPLE, TEAMS } from "../src/fictional-sunday.js";
+import { LATER, nov22Capture, nov22LaterCapture, PEOPLE, SERVICE, TEAMS } from "../src/fictional-sunday.js";
 import { buildSystemBrief } from "../src/church-systems/brief.js";
 import { b1NoGroupCapture, NOW as SYSTEM_NOW } from "./church-systems/fixtures.js";
 import {
@@ -34,7 +34,7 @@ describe("a Sunday-only decision", () => {
     const b = brief(nov22Capture(), { ...rules, sundayLeads: [{ team_id: TEAMS.nursery, lead_position: "Nursery Lead" }] });
     expect(() => decide(need(b, "Greeter"), "lead-expected", "no", AT)).toThrow();
     const lead = b.findings.find(f => f.kind === "lead-missing")!;
-    expect(decide(lead, "lead-expected", "Jordan leads from the hallway", AT).key).toBe(leadKey(TEAMS.nursery));
+    expect(decide(lead, "lead-expected", "Jordan leads from the hallway", AT).key).toBe(leadKey(TEAMS.nursery, SERVICE));
     expect(() => decide(lead, "not-needed", "no", AT)).toThrow();
     for (const kind of ["pending", "streak"] as const) expect(() => decide(b.findings.find(f => f.kind === kind)!, "not-needed", "ok", AT)).toThrow();
     const failed = nov22Capture();

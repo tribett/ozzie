@@ -14,6 +14,9 @@ import type { SundayCapture } from "../../../core/src/sunday-capture.js";
 import type { RunRecord } from "../../../core/src/schedule.js";
 import type { Readiness } from "../src/proactive.js";
 import { markPhone } from "../src/phone.js";
+import type { SundayChange } from "../../../core/src/sunday-changes.js";
+import type { NoticedItem } from "../src/responsibility-runner.js";
+import { noticedChanges } from "../src/responsibility-words.js";
 
 const settings: Settings = { clientId: "fictional-client", organization: "1001", serviceTypeId: "1500", planId: "92902197" };
 type Row = { id: string; attributes: Record<string, unknown> };
@@ -53,6 +56,15 @@ const render = (view: ProactiveView, names: Record<string, string>, readiness: R
 const text = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/&quot;/g, "\"").replace(/&#x27;/g, "'").replace(/\s+/g, " ");
 
 describe("Keeping watch", () => {
+  it("says when the service starts only of what is urgent, on Keeping watch and a job's card (Codex review 24, #3)", async () => {
+    const line = (kind: "lead-missing" | "confirmed-declined", urgency: SundayChange["urgency"]): SundayChange => ({ id: kind, kind, effect: "worse", urgency, position: "Greeter", team_id: "7593350", service_starts_at: "2026-11-22T14:30:00Z",
+      ...(kind === "confirmed-declined" ? { person_id: "601" } : {}) });
+    const view = await viewAfterDecline(), page = (c: SundayChange) => text(render({ ...view, history: [{ at: "2026-11-20T18:00:00Z", kind: "changes", changes: [c] }] } as ProactiveView, {}));
+    expect(page(line("lead-missing", "attention"))).toContain("No one is confirmed to lead Greeter this Sunday now.");
+    for (const kind of ["lead-missing", "confirmed-declined"] as const) expect(page(line(kind, "attention"))).not.toContain("Service starts");
+    expect(page(line("confirmed-declined", "urgent"))).toContain("Service starts Sun, Nov 22,");
+    expect(noticedChanges({ changes: [line("lead-missing", "attention")] } as unknown as NoticedItem, {})).toEqual(["No one is confirmed to lead Greeter this Sunday now."]);
+  });
   it("says what runs, which account, what it can do, and how to stop it", async () => {
     const page = text(render(await viewAfterDecline(), {}));
     expect(page).toContain("Keeping watch");

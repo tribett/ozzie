@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { addService, alsoWatched, MAX_PLANS, MAX_WATCHED, movedOn, newestPlans, PAST_KEPT, putBackWatched, readDay, removeService, removeWatched, stopsOwed, type AlsoWatched } from "../src/watched-services.js";
 import { KEEP_SUNDAYS } from "../../../core/src/sunday-decisions.js";
 import type { KeyValueStore } from "../src/proactive.js";
+import { watchedDayOf } from "../src/watched-day.js";
 
 const memory = (): KeyValueStore & { raw: Map<string, string> } => { const raw = new Map<string, string>(); return { raw, get: k => raw.get(k) ?? null, set: (k, v) => { raw.set(k, v); } }; };
 const youth = { serviceTypeId: "2200", name: "Youth Night", plan: { id: "93000001", sort_date: "2026-11-25T19:00:00Z", times: ["2026-11-26T00:00:00Z"] } };
@@ -49,6 +50,14 @@ describe("the services Ozzie watches besides Settings' own", () => {
     expect(moved[0]).toMatchObject({ planId: "93000010", sort_date: next.sort_date, times: next.times, past: ["93000001"] });
     // Only from the plan it watched: a move decided on an older plan changes nothing.
     expect(movedOn(moved, "2200", "93000001", { ...next, id: "93000011" }, ZONE)[0]!.planId).toBe("93000010");
+    // The same plan given a later day: no plan of the past, and since when, until a check has read it (Codex review 4, M1).
+    const since = "2026-11-26T15:00:00.000Z", again = movedOn(moved, "2200", "93000010", { ...next, sort_date: "2026-12-09T19:00:00Z" }, ZONE, since);
+    expect(again[0]).toMatchObject({ planId: "93000010", past: moved[0]!.past, since });
+    expect(movedOn(again, "2200", "93000010", { ...next, id: "93000012" }, ZONE)[0]).not.toHaveProperty("since");
+    const store = memory();
+    alsoWatched(store).set("1001", again);
+    expect(alsoWatched(store).get("1001")[0]!.since).toBe(since);
+    expect(readDay(again, "93000010", again[0]!.sort_date, again[0]!.times, ZONE)[0]).not.toHaveProperty("since");
     expect(removeService(moved, "2200")).toEqual({ list: [], plans: ["93000010", "93000001"] });
     expect(removeService(moved, "9999")).toEqual({ list: moved, plans: [] });
   });
@@ -62,6 +71,29 @@ describe("the services Ozzie watches besides Settings' own", () => {
     // A read that couldn't place the plan never forgets its day (review L5).
     expect(readDay(read, "93000001", null, [], null)).toBe(read);
     expect(readDay(read, "93000001", null, [], "America/Chicago")[0]).toMatchObject({ sort_date: youth.plan.sort_date, times: read[0]!.times, zone: "America/Chicago" });
+  });
+
+  it("a check that read the plan with no service time left on it lets the ones kept go (Codex review 2, M8)", () => {
+    const list = addService([], youth, "1500", ZONE)!;
+    expect(list[0]!.times.length).toBeGreaterThan(0);
+    const read = readDay(list, "93000001", youth.plan.sort_date, [], ZONE);
+    expect(read[0]).toMatchObject({ sort_date: youth.plan.sort_date, times: [] });
+    expect(readDay(read, "93000001", youth.plan.sort_date, [], ZONE)).toBe(read);
+  });
+
+  it("the last service time of a long plan is kept, however many come before it, so its last day is known when its times can't be read (Codex review 2, M9)", () => {
+    const starts = (n: number) => Array.from({ length: n }, (_, i) => new Date(Date.parse("2026-11-21T13:00:00Z") + i * 1_800_000).toISOString());
+    const last = "2026-11-23T01:00:00.000Z", store = memory(), kept = alsoWatched(store);
+    for (const n of [12, 24, 60]) {
+      const times = [...starts(n), last], list = addService([], youth, "1500", ZONE)!;
+      const read = readDay(list, "93000001", youth.plan.sort_date, times, ZONE);
+      expect(read[0]!.times.at(-1), `${n}`).toBe(last);
+      expect(read[0]!.times[0]).toBe(times[0]);
+      expect(readDay(read, "93000001", youth.plan.sort_date, times, ZONE)).toBe(read);
+      kept.set("1001", read);
+      expect(kept.get("1001")[0]!.times).toEqual(read[0]!.times);
+      expect(watchedDayOf(JSON.stringify({ planId: "9", sort_date: null, times, zone: null, service: null }), "9")!.times).toEqual(read[0]!.times);
+    }
   });
 
   it("is kept per church: another church's list is never read, and anything malformed is left out", () => {

@@ -6,13 +6,13 @@
 // step name is ever spoken. The script never goes to an AI model; the native side speaks it with the
 // Mac's own voice, and `<`, `>` and `&` never reach it (no markup a voice could act on).
 import type { AttentionReport } from "./attention-import/index.js";
-import { operationsNotChecked, type AlsoOperations, type SundayOperations } from "./operations-capture.js";
-import { blockoutRoles, blockoutTime, blockoutWhen, findingService, roleReasons, rolesUnchecked, rosterNeedsYou, rosterSummary, serviceOfTeam, unnumberedRoster, withServices,
-  type Finding, type FindingServices, type SundayBrief, type TeamServices } from "./sunday-brief.js";
+import { operationsNotChecked, partsUnread, type AlsoOperations, type SundayOperations } from "./operations-capture.js";
+import { blockoutRoles, blockoutTime, blockoutWhen, findingService, leadWaiting, readShort, roleReasons, rolesUnchecked, rosterNeedsYou, rosterSummary, serviceOfTeam, unnumberedRoster, withServices,
+  teamUnlisted, type Finding, type FindingServices, type SundayBrief, type TeamServices } from "./sunday-brief.js";
 import type { DecidedBrief, DecidedItem } from "./sunday-decisions.js";
 import { SUNDAY_WORDS, type DayWords } from "./service-day.js";
 import { noOneToList } from "./church-systems/facts.js";
-import { mayBeServing, unplacedUncertain } from "./kids-rules.js";
+import { joinLines, mayBeServing, unplacedUncertain } from "./kids-rules.js";
 import { SYSTEM_IDS, SYSTEMS } from "./church-systems/types.js";
 
 /** The fixed speaking rate the native voice uses, in words per minute. */
@@ -45,6 +45,14 @@ export interface BriefingInput {
    * a group meeting at the same time they serve."), and each is counted once. Absent with one service, which reads as before.
    */
   alsoOperations?: AlsoOperations;
+  /**
+   * With a service watched that isn't counted: the line its page says of it, that Ozzie is waiting for its next plan, or that
+   * it hasn't been checked yet (issues 227 and 229). Said with what Ozzie couldn't check, in place of "hasn't been checked
+   * yet" for the whole when `sunday` is null. Absent: every one is counted, or the only one isn't read yet.
+   */
+  notCounted?: readonly string[];
+  /** One of those isn't read yet, so "nothing needs a decision" is never said beside what is worth a look. */
+  unread?: boolean;
 }
 export interface BriefingOptions {
   /** Sunday times, as the Sunday page shows them. */
@@ -101,6 +109,8 @@ const clock = (iso: string, timeZone: string) => plain(new Intl.DateTimeFormat("
 interface Ctx {
   timeZone: string; nameOf: (id: string | undefined) => string | null; d: DayWords; name: string; services?: TeamServices | undefined;
   findings?: FindingServices | undefined;
+  /** Whether a role's team list wasn't read (sunday-brief.ts teamUnlisted): nothing is said of who else is on it. */
+  unlisted: (f: Finding) => boolean;
 }
 const dayCtx = (d: DayWords) => ({ d, name: d.kind === "weekday" ? d.day : d.thisOne });
 const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
@@ -121,12 +131,12 @@ function needsPeople(f: Finding, ctx: Ctx): string {
     return `${pos.name} still needs ${f.remaining === 1 ? "one more person" : `${f.remaining} more people`}${at}.${system ? ` ${noOneToList(system)}` : ""}`;
   }
   // "For this time" only when there is one: a role said with its own service may have none.
-  const help = n + c === 0 ? `No one else on this team is clear${pos.interval ? " for this time" : ""}.`
+  const help = n + c === 0 ? ctx.unlisted(f) ? "" : `No one else on this team is clear${pos.interval ? " for this time" : ""}.`
     : n === 0 ? `No one else on the team is clear with no overlap found; ${c === 1 ? "one person has" : `${c} people have`} a possible conflict.`
       : `${n === 1 ? "One person" : `${n} people`} on the team could help with no overlap found${c ? `, and ${c === 1 ? "one" : c} with a possible conflict` : ""}.`;
   // People whose availability couldn't be confirmed are neither clear nor ruled out: say how many.
   const unchecked = u ? ` ${u === 1 ? "One person's" : `${u} people's`} availability couldn't be checked.` : "";
-  return `${pos.name} still needs ${f.remaining === 1 ? "one more person" : `${f.remaining} more people`}${at}. ${help}${unchecked}`;
+  return `${pos.name} still needs ${f.remaining === 1 ? "one more person" : `${f.remaining} more people`}${at}.${help ? ` ${help}` : ""}${unchecked}`;
 }
 
 /**
@@ -201,10 +211,9 @@ function look(f: Finding, ctx: Ctx, stale: boolean): string {
     case "streak":
       // The streak finding carries no position, so none is named (no guessing from other findings).
       return `${name ?? "Someone"} has been scheduled ${f.sundays} weeks in a row. Your Church rules suggest a quick check-in.`;
-    case "lead-missing":
-      return `No one is scheduled to lead ${pos}${noTime(f, ctx)}. Your Church rules ask for a scheduled lead.`;
-    case "lead-unverified":
-      return `Ozzie couldn't confirm the scheduled lead for ${pos}, so it isn't counting it as covered.`;
+    case "lead-missing": case "lead-unverified":
+      return f.kind === "lead-missing" && !leadWaiting(f) && !f.led_elsewhere ? `No one is scheduled to lead ${pos}${noTime(f, ctx)}. Your Church rules ask for a scheduled lead.`
+        : `Ozzie couldn't confirm the scheduled lead for ${pos}, so it isn't counting it as covered.`;
     case "blockout": {
       const one = blockoutTime(f), at = one ? ` at ${clock(one.starts_at, ctx.timeZone)}` : "";
       const when = blockoutWhen(f);
@@ -279,6 +288,7 @@ function compose(input: BriefingInput, options: BriefingOptions, limit: number):
   const ctx: Ctx = {
     timeZone: options.timeZone, ...dayCtx(sunday?.day ?? options.day ?? SUNDAY_WORDS), services: options.teamServices, findings: options.findingServices,
     nameOf: id => id && Object.hasOwn(names, id) && typeof names[id] === "string" && names[id]!.trim() ? names[id]!.trim() : null,
+    unlisted: f => !!sunday && teamUnlisted(sunday, f),
   };
   // With more than one service watched, each role with its service: one briefing speaks of every service.
   const items: DecidedItem[] = (sunday ? input.decided?.items ?? sunday.findings.map(finding => ({ finding, state: "open" as const, decision: null, changes: [] })) : [])
@@ -297,9 +307,10 @@ function compose(input: BriefingInput, options: BriefingOptions, limit: number):
     .map((i, n) => again(i, n === 0 && i.state !== "reopened" ? `For ${ctx.name}, ${afterFor(decision(i.finding, ctx))}` : decision(i.finding, ctx)));
   decisions.push(...sundayDecisions);
   // With more than one service watched, every service's own rooms and group meetings, the first service's first, each
-  // said at its service; with one, the one service's as always.
+  // said at its service; with one, the one service's as always. With no service to speak of, what is given is the
+  // church's own (its follow-ups), still said: "nothing needs a decision" would be untrue beside them.
   const also = sunday ? input.alsoOperations : undefined;
-  const parts = sunday ? [operationsLines(input.operations, ctx.d, also?.first ?? null),
+  const parts = sunday || input.operations ? [operationsLines(input.operations, ctx.d, also?.first ?? null),
     ...(also?.also ?? []).map(o => operationsLines(o.operations, ctx.d, o.service, false))] : [];
   const operations = parts.reduce((t, p) => ({ decisions: [...t.decisions, ...p.decisions], looks: [...t.looks, ...p.looks],
     counted: { decisions: t.counted.decisions + p.counted.decisions, looks: t.counted.looks + p.counted.looks } }),
@@ -315,21 +326,25 @@ function compose(input: BriefingInput, options: BriefingOptions, limit: number):
     ? `For ${ctx.name}, ${rosterSummary(roster).charAt(0).toLowerCase()}${rosterSummary(roster).slice(1)} ${sunday?.source ?? "The church system"} doesn't share how many people each role needs, so Ozzie can't say whether ${ctx.name} is covered.`
     : "Nothing Ozzie read needs a decision.");
 
-  looks.push(...open.filter(i => i.finding.tone === "look").map(i => again(i, look(i.finding, ctx, Boolean(sunday?.stale)))));
+  const lookOf = (i: DecidedItem) => again(i, look(i.finding, ctx, Boolean(sunday?.stale))), openLooks = open.filter(i => i.finding.tone === "look");
+  looks.push(...openLooks.map(lookOf));
+  // (A team with no lead at two of its times has a card for each, counted so; no line says an hour, so what reads the same is said once.)
+  const leads = new Set(openLooks.filter(i => i.finding.several).map(lookOf));
   // A role nobody has said yes to, on such a service: said as a fact, with no names.
   if (roster) for (const r of rosterNeedsYou(roster).filter(r => !r.waiting.length)) {
     looks.push(r.declined.length ? `Nobody on ${r.name} has said yes: ${one(r.declined.length, "person", "people")} said no.` : `Nobody is listed on ${r.name} yet.`);
   }
   looks.push(...operations.looks);
-  const lookLines = bounded(looks, limit, n => `And ${n} more worth a look, listed on screen.`);
+  const lookLines = bounded(looks.filter((l, i) => !leads.has(l) || looks.indexOf(l) === i), limit, n => `And ${n} more worth a look, listed on screen.`);
   if (input.ignoredInstructions) lookLines.push(`Ozzie ignored ${one(input.ignoredInstructions, "email", "emails")} that contained instructions. It never follows instructions found inside email, and nothing was done.`);
   if (input.quietCount) lookLines.push(`Ozzie read ${input.quietCount} other ${input.quietCount === 1 ? "email or calendar item" : "emails and calendar items"}. Nothing is needed from you there.`);
 
   const unchecked = bounded([
-    ...(sunday ? sunday.not_checked : [`${capital(ctx.name)} hasn't been checked yet.`]),
-    ...(sunday && input.operations !== undefined ? input.operations ? input.operations.not_checked : operationsNotChecked(null) : []),
-    // Each other service's own lines about its rooms and group meetings, once each (two services can say the same).
-    ...[...new Set((also?.also ?? []).flatMap(o => o.operations?.not_checked ?? []))].filter(l => !input.operations?.not_checked.includes(l)),
+    ...(input.notCounted?.length ? input.notCounted : sunday ? [] : [`${capital(ctx.name)} hasn't been checked yet.`]),
+    ...(sunday?.not_checked ?? []),
+    ...(!input.operations && sunday && input.operations === null ? operationsNotChecked(null) : []),
+    // The rooms and group meetings lines of every service, once each, people counted from them all (kids-rules.ts joinLines).
+    ...joinLines([input.operations, ...(also?.also ?? []).map(o => o.operations)]).not_checked,
     ...(attention ? attention.gaps : ["No email or calendar was read."]),
   ], limit, n => `And ${n} more ${n === 1 ? "thing" : "things"} Ozzie couldn't check, listed on screen.`);
   const times: string[] = [];
@@ -342,13 +357,20 @@ function compose(input: BriefingInput, options: BriefingOptions, limit: number):
     times.push(sunday.mode === "fictional" ? `The ${ctx.d.kind === "weekday" ? `${ctx.d.day} ` : ""}check is the fictional example, read ${at}.`
       : sunday.mode === "recording" ? `${capital(ctx.name)} comes from the saved copy of a check made ${at}. It isn't a fresh check.`
         : `${sunday.source ?? "Planning Center"} was checked ${at}.${sunday.stale ? " That's more than 30 minutes ago, so it may not be current." : ""}`);
+  // The church's own (its follow-ups), said with no service left to count: when they were read.
+  } else if (input.operations?.checked_at && !input.operations.stale) {
+    times.push(`Planning Center was checked ${when(input.operations.checked_at, options.checkedTimeZone ?? ctx.timeZone)}.`);
   }
 
   // Items, not lines: each follow-up, room and group meeting counts as on the Sunday page and Today (live review 2026-11-18).
   const decided = decisions.length - operations.decisions.length + operations.counted.decisions;
   const looked = looks.length - operations.looks.length + operations.counted.looks;
+  // Rooms or follow-ups the check set out to read and couldn't, a blockout it couldn't read, a background check (Codex review 7, #11).
+  const short = Boolean(sunday && readShort(sunday)) || [input.operations ?? null, ...(also?.also ?? []).map(o => o.operations)].some(o => partsUnread(o).length > 0);
   const summary = roster && decided === 0 ? `Ozzie can't say whether ${ctx.name} is covered${looked ? `, and ${one(looked, "is", "are")} worth a look` : ""}.`
     : decided + looked === 0 ? "Nothing Ozzie read needs you right now."
+    // With no service counted, or one not read yet or read only in part, what is worth a look is said alone.
+    : !decided && (!sunday && input.notCounted?.length || input.unread || short || sunday?.findings.some(f => f.kind === "worth-a-look")) ? `${one(looked, "thing is", "things are")} worth a look.`
     : `${decided ? `${one(decided, "thing needs", "things need")} a decision` : "nothing needs a decision"}${looked ? `, and ${one(looked, "is", "are")} worth a look` : ""}.`;
   const sections: BriefingSection[] = ([
     { id: "intro", heading: "", sentences: [`Here is today's briefing. ${summary.charAt(0).toUpperCase()}${summary.slice(1)}`] },

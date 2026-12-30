@@ -264,6 +264,20 @@ describe("an item's age on Today across an out-of-date check (FLO-3488 F19, Fabl
     expect(dom.seen()).not.toContain("Nothing on Sunday needs a decision.");
   });
 
+  it("with several services, one whose repeating blockout can't be placed is no full picture (Codex review 5, M2)", async () => {
+    // (`only_repeating`: what the brief says of a repeating blockout, which this case is about; Codex review 7, #11.)
+    const m = await mount(), calm = { ...brief, findings: [], partial: true, only_repeating: true };
+    await m.again({ brief: calm, services: 2 });
+    expect(dom.seen()).toMatch(/isn't a full picture/u);
+    expect(dom.seen()).not.toMatch(/Nothing (?:in your services|on \S+) needs/u);
+    // One service alone says it as its own page does.
+    await m.again({ brief: calm, services: 1 });
+    expect(dom.seen()).not.toMatch(/isn't a full picture/u);
+    // Read short by anything else, one service alone says so too, as its page then does (Codex review 7, #11).
+    await m.again({ brief: { ...brief, findings: [], partial: true }, services: 1 });
+    expect(dom.seen()).toMatch(/isn't a full picture/u);
+  });
+
   it("a check read whole after an out-of-date one, with nothing to decide, is when the card left", async () => {
     const m = await mount(seenMonday());
     await m.again({ brief: outOfDate, now: "2026-11-19T20:40:00Z" });

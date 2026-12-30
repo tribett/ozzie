@@ -154,12 +154,12 @@ describe("B-S4: a question about a person the tools didn't list", () => {
 });
 
 describe("B-S6: label confusion in the question path", () => {
-  it("another plan's position isn't made a role, and the roster name in it is still a label", () => {
+  it("another team's position is a role too, and the roster name in it goes with its label", () => {
     const capture = nov22Capture();
     capture.reads.push({ collection: "team_position_assignments", team_id: "999", offset: 0, checked_at: capture.reads[0]!.checked_at, outcome: "ok",
       body: { data: [], included: [{ type: "TeamPosition", id: "tp9", attributes: { name: "Riley's Class" } }] } });
     const q = prepareAgentQuestion(new HarnessSession(), harnessData({ capture }), "Who is teaching Riley's Class this week?");
-    expect(q.ok && q.question).toMatch(/^Who is teaching \[Person \d+\]'s Class this week\?$/u);
+    expect(q.ok && q.question).toMatch(/^Who is teaching \[Role \d+\] this week\?$/u);
   });
 });
 

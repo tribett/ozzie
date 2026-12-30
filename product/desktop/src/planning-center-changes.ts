@@ -109,6 +109,8 @@ export const changes = Object.freeze({
   undo: (row: string): Promise<Undone> => invoke<Undone>("change_undo", { row }),
   /** This church's records, newest first. */
   history: (limit = 50): Promise<ChangeRecord[]> => invoke<ChangeRecord[]>("change_history", { limit }),
+  /** Every role this Mac's record still names, whichever church it was made for: kept from an AI (App.tsx). */
+  roles: (): Promise<string[]> => invoke<string[]>("change_roles"),
 });
 
 // ---- Words -------------------------------------------------------------------------------------------------------

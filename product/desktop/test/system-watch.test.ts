@@ -6,7 +6,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 
-import { SystemReadFailure, type KeyValueStore, type ProactiveContext, type ProactiveHooks, type SystemWatch } from "../src/proactive.js";
+import { SYSTEM_KEYS, SystemReadFailure, type KeyValueStore, type ProactiveContext, type ProactiveHooks, type SystemWatch } from "../src/proactive.js";
+import { DEFAULT_PREFS, savePrefs, type ProactivePrefs } from "../src/check-compare.js";
 import { createSystemProactive, systemCheck, systemDigest, systemProblem, systemReady } from "../src/system-watch.js";
 import type { SystemConnection } from "../src/church-system.js";
 import type { SystemCapture } from "../../../core/src/church-systems/types.js";
@@ -34,7 +35,7 @@ function memoryStore(): KeyValueStore & { dump: () => string } {
   return { get: k => data.get(k) ?? null, set: (k, v) => { data.set(k, v); }, dump: () => [...data.entries()].map(([k, v]) => `${k}=${v}`).join("\n") };
 }
 
-function harness(start: string, connection: SystemConnection = B1, base: () => SystemCapture = b1Capture, phone?: () => boolean) {
+function harness(start: string, connection: SystemConnection = B1, base: () => SystemCapture = b1Capture, phone?: () => boolean, store = memoryStore()) {
   let now = start;
   let flip = false;
   let shape: (c: SystemCapture) => SystemCapture = c => c;
@@ -48,7 +49,6 @@ function harness(start: string, connection: SystemConnection = B1, base: () => S
   const watch = (): SystemWatch | null => watched ? { connection: watched, read: reads } : null;
   const notify = vi.fn(async (options?: unknown) => { void options; });
   const found = vi.fn();
-  const store = memoryStore();
   const p = createSystemProactive({
     store, now: () => now, timeZone: () => "UTC", notify, found,
     check: (ctx, _s, _t, _source, onTask) => { onTask?.(`task-${reads.mock.calls.length + 1}`); return systemCheck(ctx, w => w.read()); },
@@ -184,6 +184,36 @@ describe("a church on B1 Church or Breeze, kept watch over on a schedule", () =>
     await h.p.tick();
     expect(h.notify).toHaveBeenCalledTimes(1);
     expect(h.p.view().history.find(e => e.kind === "changes")!.notice).toBe("sent-later");
+  });
+
+  /** Greeter at 9:00 and another role at 11:00 in B1 Church, as `needed` of each, and who said yes to Greeter. */
+  const twoRoles = (needed: readonly [number, number], second: string, on: readonly string[] = [], at = "2026-11-22T11:00:00-06:00"): SystemCapture => {
+    const base = b1Capture(), nine = { starts_at: "2026-11-22T09:00:00-06:00", ends_at: "2026-11-22T10:00:00-06:00" };
+    return { ...base, service: { ...base.service!, starts_at: nine.starts_at, ends_at: "2026-11-22T12:00:00-06:00", times: 2 },
+      positions: [{ id: "POS-a", team_id: "GRP-hosp", needed: needed[0], time: nine }, { id: "POS-b", team_id: "GRP-hosp", needed: needed[1], time: { starts_at: at, ends_at: "2026-11-22T12:00:00-06:00" } }],
+      labels: { ...base.labels, "position:POS-a": "Greeter", "position:POS-b": second }, assignments: on.map(id => ({ id, position_id: "POS-a", person_id: "PER-rowan", status: "accepted", asked: true })) } as SystemCapture;
+  };
+  /** Opened at `start` with what 0.18.1 kept of `was` the evening before. */
+  const updated = (start: string, was: SystemCapture, now: SystemCapture, prefs: Partial<ProactivePrefs> = {}) => {
+    const store = memoryStore(), kept = systemDigest(was, { settings, rules, status: null, system: { connection: B1, read: async () => was } }, was.completed_at)!.record;
+    store.set(SYSTEM_KEYS.memory, JSON.stringify({ version: 1, sundays: { [`${kept.organization}:${kept.plan_id}`]: { latest: kept, known: kept } }, found: {}, prints: {}, round: [] }));
+    savePrefs(store, { ...DEFAULT_PREFS, ...prefs });
+    return harness(start, B1, () => now, undefined, store);
+  };
+  it("someone taken off the first service since 0.18.1's last check is told before it starts, quiet hours or not (Codex review 21, #3)", async () => {
+    // 8:30 at the church, quiet until 9:00: Greeter needed two and had one; now it needs one and has no one.
+    const h = updated("2026-11-22T14:30:00Z", twoRoles([2, 1], "Usher", ["ASN-greeter"]), twoRoles([1, 1], "Usher"), { quietStart: "22:00", quietEnd: "15:00", urgentDuringQuiet: true, urgentWithinHours: 1 });
+    await h.launch();
+    expect(h.p.view().history[0]).toMatchObject({ kind: "changes", notice: "sent", changes: [{ id: "confirmed-removed:ASN-greeter", urgency: "urgent", service_starts_at: "2026-11-22T09:00:00-06:00" }] });
+    expect(h.notify).toHaveBeenCalledTimes(1);
+  });
+  it("the first check after 0.18.1 says nothing of two roles of one name that didn't change (Codex review 21, #4)", async () => {
+    for (const at of ["2026-11-22T11:00:00-06:00", "2026-11-22T09:00:00-06:00"]) {
+      const same = twoRoles([1, 1], "Greeter", [], at), h = updated("2026-11-20T18:00:00Z", same, same);
+      await h.launch();
+      expect(h.notify).not.toHaveBeenCalled();
+      expect(h.p.view().history.flatMap(e => e.changes ?? [])).toEqual([]);
+    }
   });
 
   it("compares and tells nothing about a check that ends after a switch or a disconnect", async () => {

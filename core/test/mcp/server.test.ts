@@ -215,6 +215,16 @@ describe("every tool's words, over every kind of check", () => {
     expect(heading(unsure)).toMatch(/^Planning Center Services and Calendar, checked [^;]+$/u);
   });
 
+  it("says a list of open roles too long for the copy was cut, and counts them all (Codex review 16, #5)", async () => {
+    const data = harnessData({ mode: "live" }), one = data.brief!.findings.find(f => f.kind === "needs-people")!;
+    const needs = Array.from({ length: 40 }, (_, i) => ({ ...one, id: `need-${i}`, key: `["need","7${i}","Role ${i}"]`, position: { ...one.position!, id: `p${i}`, team_id: `7${i}`, name: `Role ${i}` } }));
+    const { envelopes, text } = await sharedFor({ ...data, brief: { ...data.brief!, findings: needs } });
+    const left = (envelopes.find(e => e.tool === "sunday.open_needs")!.payload as { left_out_for_length: number }).left_out_for_length;
+    expect(left).toBeGreaterThan(0);
+    const roles = textOf(call(serverOver(() => text), "sunday_readiness")).split("\n## ").find(s => s.includes("Roles that still need people"))!;
+    expect(roles).toContain(`Worth a look: the list was too long to say in full, so ${left} findings were left out of this copy.`);
+  });
+
   it("says an overview too long for the copy was cut, never that Planning Center couldn't be read (review item 6)", async () => {
     const { text } = await sharedFor(crowded());
     const overview = textOf(call(serverOver(() => text), "sunday_readiness")).split("\n## ")[1]!;

@@ -147,7 +147,7 @@ describe("Ask's suggested questions after the person's own marks", () => {
     const dir = new URL("../src/", import.meta.url);
     const imports = readdirSync(dir).filter(f => /\.tsx?$/u.test(f) && /import\s*\{[^}]*\bfilledByAdds\b[^}]*\}\s*from/u.test(readFileSync(new URL(f, dir), "utf8")));
     expect(imports).toEqual(["App.tsx"]);
-    expect(readFileSync(new URL("App.tsx", dir), "utf8")).toContain("filledByAdds(brief, changes.results), ...(merged ? others.flatMap(o => filledByAdds(o.brief, changes.results).map(k => partKey(o.plan_id, k))) : [])");
+    expect(readFileSync(new URL("App.tsx", dir), "utf8")).toContain("[...(brief ? filledByAdds(brief, changes.results) : []), ...(merged ? others.flatMap(o => filledByAdds(o.brief, changes.results).map(k => partKey(o.plan_id, k))) : [])");
   });
 
   it("the Ask panel shows them, and a question tapped is prepared as any other: labels only", async () => {
@@ -215,6 +215,8 @@ describe("Suggested questions across watched services", () => {
     const { readFile } = await import("node:fs/promises");
     const app = await readFile(new URL("../src/App.tsx", import.meta.url), "utf8");
     expect(app).toContain("chipFindings={chipFindings}");
-    expect(app).toContain("settledRoles(merged?.brief ?? brief, merged?.decisions ?? decisions,");
+    // The merged findings, also while the first service has none of its own to show.
+    expect(app).toContain("const read = offPc ? brief : merged?.brief;");
+    expect(app).toContain("settledRoles(read, merged?.decisions ?? decisions,");
   });
 });

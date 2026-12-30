@@ -1469,6 +1469,84 @@ fn assistant_messages_are_only_the_replies_agent_step_returned() {
     assert_eq!(bench.step(early, &names).err(), Some(AgentError::Egress));
 }
 
+/// Names a check learns while a step waits: none for the first `looks`, `roster()` from then on.
+struct LearnedAfter {
+    looks: usize,
+    seen: AtomicUsize,
+}
+impl model::KnownNames for LearnedAfter {
+    fn now(&self) -> NameGuard {
+        if self.seen.fetch_add(1, Ordering::SeqCst) < self.looks {
+            NameGuard::default()
+        } else {
+            roster()
+        }
+    }
+}
+
+/// A check ends after `0` looks (Codex reviews 49 to 51).
+struct ChangedAfter(std::cell::Cell<u32>);
+impl model::KnownNames for ChangedAfter {
+    fn now(&self) -> NameGuard {
+        NameGuard::default()
+    }
+    fn changed(&self) -> bool {
+        let left = self.0.get();
+        self.0.set(left.saturating_sub(1));
+        left == 0
+    }
+}
+#[test]
+fn a_question_waits_for_the_page_when_a_check_has_just_ended() {
+    let config = RouteConfig::managed();
+    // Before anything is spent; then between that and the request going.
+    for (looks, events) in [(0, vec![]), (1, vec!["1", "1 egress"])] {
+        let bench = Bench::new("names-changed");
+        let (known, names) = (NameGuard::default(), ChangedAfter(looks.into()));
+        let env = StepEnv {
+            names: &names,
+            ..bench.env(&config, &known)
+        };
+        let request = parse_request(with_user("Could we use the north hall early?")).unwrap();
+        let said = agent_step_using(&env, &request, &bench.http).err();
+        assert_eq!(said, Some(AgentError::NamesChanged));
+        assert_eq!(bench.sent(), 0);
+        assert_eq!(bench.model_events(TASK), events);
+    }
+    assert_eq!(
+        serde_json::to_string(&AgentError::NamesChanged).unwrap(),
+        r#""names-changed""#
+    );
+}
+
+/// Codex review 48: the names are read again right before the request goes, never only before a wait.
+#[test]
+fn a_name_learned_after_the_checks_and_before_the_send_is_never_sent() {
+    let asked = || parse_request(with_user("Is Riley Fictional serving?")).unwrap();
+    let config = RouteConfig::managed();
+    // Known by the first look after every wait, by the one right before the request goes, or never.
+    for (looks, sent) in [(1, 0), (2, 0), (usize::MAX, 1)] {
+        let bench = Bench::new("learned-late");
+        let names = LearnedAfter {
+            looks,
+            seen: AtomicUsize::new(0),
+        };
+        let known = NameGuard::default();
+        let env = StepEnv {
+            names: &names,
+            ..bench.env(&config, &known)
+        };
+        let said = agent_step_using(&env, &asked(), &bench.http);
+        assert_eq!(bench.sent(), sent);
+        if sent == 0 {
+            assert_eq!(said.err(), Some(AgentError::Egress));
+            // A step taken is closed as refused, so the task can end; at the first look none was.
+            let events = bench.model_events(TASK);
+            assert_eq!(events.iter().any(|e| e.contains("egress")), looks == 2);
+        }
+    }
+}
+
 #[test]
 fn a_remembered_name_anywhere_in_a_step_is_refused_before_any_key_budget_or_request() {
     let names = roster();
@@ -1581,8 +1659,9 @@ fn questions_follow_asks_rules_and_procedures_send_only_the_procedure_prompt() {
     let mut common = roster();
     common.remember(&parity_list("/capitalizedCommonWords/roster"));
     for text in parity_list("/capitalizedCommonWords/notFound") {
+        // (A question is one line: one over two is refused for that.)
         assert!(
-            echoed_step("prose", with_user(&text), &common).is_ok(),
+            text.contains('\n') || echoed_step("prose", with_user(&text), &common).is_ok(),
             "{text:?}"
         );
         assert!(
@@ -1640,8 +1719,9 @@ fn questions_follow_asks_rules_and_procedures_send_only_the_procedure_prompt() {
 fn placeholder_labels_and_ozzies_own_envelopes_pass() {
     let names = roster();
     // The webview's own not-found vectors pass here too (whole words only), except names spelled
-    // out across line breaks or runs of four dots, which the agent path refuses by design.
-    let strict_only = ["R\ni\nl\ne\ny", "R....i....l....e....y"];
+    // out across line breaks or runs of four dots, and one parted by a space where that is no
+    // everyday words (Codex review 25, #1), which the agent path refuses by design.
+    let strict_only = ["R\ni\nl\ne\ny", "R....i....l....e....y", "Is Ri ley free?"];
     for text in parity_list("/names/notFound") {
         if strict_only.contains(&text.as_str()) {
             refused(Bench::new("strict"), with_assistant(&text), &names, &text);
@@ -2009,7 +2089,7 @@ fn a_name_beside_a_tool_not_offered_is_egress_in_either_order() {
         let bench = Bench::new("reply-denied-named").answering(vec![(200, answer)]);
         assert_eq!(
             bench.step(base(), &names).err(),
-            Some(AgentError::Egress),
+            Some(AgentError::ReplyRefused),
             "{why}"
         );
         assert_eq!(bench.model_events(TASK), ["1", "1 egress"], "{why}");
@@ -2293,7 +2373,7 @@ fn replies_are_checked_before_the_webview_sees_them() {
         let bench = Bench::new("reply-egress").answering(vec![(200, answer)]);
         assert_eq!(
             bench.step(base(), &names).err(),
-            Some(AgentError::Egress),
+            Some(AgentError::ReplyRefused),
             "{why}"
         );
         // The call was made and counted, and the step recorded as refused; only the reply was dropped.
@@ -2374,7 +2454,10 @@ fn replies_are_checked_before_the_webview_sees_them() {
         json!({"choices": [{"message": {"content": "Riley is", "provider_metadata": confirmed()}, "finish_reason": "length"}]})
             .to_string();
     let bench = Bench::new("reply-length-name").answering(vec![(200, named_truncation)]);
-    assert_eq!(bench.step(base(), &names).err(), Some(AgentError::Egress));
+    assert_eq!(
+        bench.step(base(), &names).err(),
+        Some(AgentError::ReplyRefused)
+    );
 }
 
 /// Structured answers (review 2026-11-14 section C): a final reply is only the closed answer form,
@@ -2484,7 +2567,7 @@ fn a_final_reply_is_only_a_choice_of_facts_this_request_holds() {
     let bench = Bench::round("answer-escape").answering(vec![(200, text_reply(&escaped))]);
     assert_eq!(
         bench.step(after_tool_round(), &names).err(),
-        Some(AgentError::Egress)
+        Some(AgentError::ReplyRefused)
     );
     // More than max_facts (24) facts.
     let many: Vec<String> = (1..=25).map(|n| format!("f{n}")).collect();
@@ -3151,7 +3234,7 @@ fn a_hosted_reply_is_read_by_the_same_checks_and_a_procedure_step_says_so() {
     };
     assert_eq!(
         agent_step_using(&env, &parse_request(base()).unwrap(), &bench.http).err(),
-        Some(AgentError::Egress)
+        Some(AgentError::ReplyRefused)
     );
     // A procedure task is "procedure".
     let bench = Bench::new("hosted-procedure");

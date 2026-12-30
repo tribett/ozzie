@@ -9,15 +9,17 @@ import {
   pauseSchedule, phoneLaunchSchedule, phoneTickSchedule, releaseHeld, rescheduleFor, resumeSchedule, startManual, tickSchedule,
   type RunTrigger, type ScheduleState,
 } from "../../../core/src/schedule.js";
-import { feedbackOf, routeChanges } from "../../../core/src/finding-feedback.js";
+import { feedbackOf, routeChanges, type RoutedChanges } from "../../../core/src/finding-feedback.js";
 import { checkDigest, type CheckDigest } from "./check-digest.js";
 import { roomsReadComplete, type OperationsOptions } from "../../../core/src/operations-capture.js";
 import type { NoticeOptions } from "./phone-notice.js";
 import { withFormsOn } from "../../../core/src/church-reads/rules.js";
 import {
-  cleanPrefs, compareCheck, historyText, HISTORY_LIMIT, keptChecks, keyOf, keptText, loadPrefs, macOnlyFor, noticeStep, PC_KEYS, readHistory, readJson, savePrefs,
-  scheduleText, stillNotifying as stillNotifyingOf, validSchedule, WAITING_KEY, waitingOf, waitingText, type HistoryEntry, type KeyValueStore, type NoticeFound, type ProactiveKeys, type ProactivePrefs,
+  cleanPrefs, compareCheck, forChurch, historyText, keptChecks, keptSchedule, keyOf, keptText, loadPrefs, macOnlyFor, noticeStep, PC_KEYS, readHistory, readJson, savePrefs,
+  scheduleText, ofChurch, stillNotifying as stillNotifyingOf, validSchedule, WAITING_KEY, waitingChurch, waitingOf, waitingText, withEntry, type Compared, type HistoryEntry, type KeyValueStore, type NoticeFound, type ProactiveKeys, type ProactivePrefs,
 } from "./check-compare.js";
+import { checkDay, checkPassed, dayOver, heldDay as dayOfHeld, planLocalDate, type KeptDay } from "./move-on.js";
+import { localDate } from "../../../core/src/church-time.js";
 import type { NoticeDay } from "./onboarding-bridge.js";
 import type { CheckFound } from "./harness-words.js";
 import type { SystemConnection } from "./church-system.js";
@@ -124,6 +126,10 @@ export interface ProactiveContext {
    * with this one in its place). Only that service's check compares and tells that day's rooms. Absent: always.
    */
   holdsRooms?: (capture: SundayCapture, now: string) => boolean;
+  /** The zone a service's day is in when its check couldn't read the church's (App.tsx `dayZone`). Absent: this Mac's. */
+  dayZone?: () => string;
+  /** What is kept of a watched plan's day, for a check that couldn't read its service times (move-on.ts checkDay). Absent: nothing. */
+  dayKept?: (planId: string) => KeptDay | null;
 }
 /** One more watched service's plan, as a round reads it. */
 export interface AlsoPlan { serviceTypeId: string; planId: string }
@@ -146,6 +152,13 @@ export interface ProactiveHooks<C = SundayCapture> {
   onAlsoFailure?: (planId: string, error: unknown, trigger: RunTrigger) => void;
   /** A check of one of them that ended after it stopped being watched: its saved copy is deleted, nothing else is kept. */
   onAlsoDropped?: (capture: C) => void;
+  /**
+   * Whether the person deleted the saved checks since this one began (deleted-checks.ts): nothing of it is compared, told
+   * or handed on, and App deletes the copy native saved as it ended. `since`: `deletions` as it was before it was read.
+   */
+  deleted?: (capture: C, since: number) => boolean;
+  /** How many times the person has deleted the saved checks (deleted-checks.ts `count`). */
+  deletions?: () => number;
 }
 export type { CheckDigest } from "./check-digest.js";
 /**
@@ -180,7 +193,7 @@ export interface ProactiveDeps<C = SundayCapture> {
   owner?: (ctx: ProactiveContext) => string | undefined;
   /**
    * Whether a check that started with `start` is still of the church watched at `end`. A failed check of a church let go
-   * meanwhile isn't charged to the one watched now (no "couldn't finish", no retry count, no history). Always by default.
+   * meanwhile isn't charged to the one watched now (no "couldn't finish", no retry count, no history). By default, when it is the same `owner`.
    */
   same?: (start: ProactiveContext, end: ProactiveContext) => boolean;
   /** Keeps what a finished check found (closed words) beside its task, for What happened. Best effort. */
@@ -215,6 +228,17 @@ export interface ProactiveView {
   running: boolean;
   /** Entries needing attention since the page was last opened. */
   unseen: number;
+  /** When the page was last opened. */
+  seen_at?: string | null;
+}
+const isUnseen = (e: HistoryEntry, seenAt: string | null | undefined) => worse(e) && (e.unseen === true || !seenAt || e.at > seenAt);
+/**
+ * What the pages show and count while Ozzie uses `church` (Planning Center's organization, or `<system>:<church id>`): only
+ * what is about it, and nothing of how another one's last check went (Codex review 18, C1).
+ */
+export function viewFor(view: ProactiveView, church: string | null | undefined): ProactiveView {
+  const history = view.history.filter(e => Boolean(church) && e.church === church), other = view.schedule.church !== undefined && view.schedule.church !== church;
+  return { ...view, history, unseen: history.filter(e => isUnseen(e, view.seen_at)).length, ...(other ? { schedule: forChurch(view.schedule, [], church || " ").schedule } : {}) };
 }
 export interface ProactiveController<C = SundayCapture> {
   start(hooks: ProactiveHooks<C>): void;
@@ -235,10 +259,10 @@ export interface ProactiveController<C = SundayCapture> {
   setPrefs(prefs: ProactivePrefs): void;
   /**
    * The church watched is let go (a disconnect, a switch of system or church): a notice held for quiet hours is dropped,
-   * so nothing about that church is told afterwards, and what changed and how its last check went are cleared. Its saved
-   * Sundays stay, name-free, as they do for Planning Center.
+   * so nothing about that church is told afterwards, and what changed (`dropped`: everything, unless it says which goes)
+   * and how its last check went are cleared. Its saved Sundays stay, name-free, as they do for Planning Center.
    */
-  letGo(): void;
+  letGo(dropped?: (e: HistoryEntry) => boolean): void;
   /**
    * A service no longer watched (watched-services.ts removeService): what was kept of its plans' checks here (their
    * name-free records and what changed in them) is forgotten. Its saved checks on disk are App's to delete.
@@ -270,20 +294,29 @@ const TICK_MS = 10_000;
 const read = readJson;
 const worse = (e: HistoryEntry) => e.kind === "missed" || e.kind === "failed" || (e.kind === "changes" && Boolean(e.changes?.some(c => c.effect === "worse")));
 
+/** The church's own follow-ups, which are no service's, among what a check found new (finding-feedback.ts rightAwayChanges). */
+/** What a check of a plan whose day has passed tells: `routed`, its new church follow-ups, and nothing of the plan's own. */
+const churchOnly = (c: Compared, routed: RoutedChanges): Pick<Compared, "found" | "listed" | "sunday" | "outcome" | "hand" | "briefing"> => {
+  const listed = c.listed.filter(x => ofChurch(x) && !routed.stopped.includes(x));
+  return { listed, sunday: [], hand: false, briefing: routed.briefing.length > 0, outcome: listed.length || c.outcome !== "changes" ? c.outcome : null,
+    found: { worse: routed.notify.length > 0, urgent: routed.urgent, macOnly: false } };
+};
+
 export function createProactive<C = SundayCapture>(deps: ProactiveDeps<C>): ProactiveController<C> {
   const KEYS = deps.keys ?? KEYS_PC;
   const digestOf = deps.digest ?? (sundayDigest as unknown as NonNullable<ProactiveDeps<C>["digest"]>);
   const readyNow = deps.ready ?? ((ctx: ProactiveContext) => proactiveReadiness(ctx.settings, ctx.status) === "ready");
   const ownerOf = deps.owner ?? ((ctx: ProactiveContext) => ctx.settings.organization);
+  const same = deps.same ?? ((a: ProactiveContext, b: ProactiveContext) => ownerOf(a) === ownerOf(b));
   /** What the store keeps of this schedule, read at start and again by `reload` (from a copy read whole: `strictly`). */
   const fromStore = (store: KeyValueStore = deps.store) => {
-    const loaded = read<ScheduleState>(store, KEYS.schedule);
+    const loaded = read<ScheduleState>(store, KEYS.schedule), kept = keptChecks(store, KEYS.memory);
     // A record of another shape is dropped; the next check for that Sunday becomes a fresh baseline.
     return {
       prefs: loadPrefs(store, KEYS.prefs),
-      schedule: validSchedule(loaded) ? loaded : newSchedule(),
-      history: readHistory(store, KEYS.history),
-      ...keptChecks(store, KEYS.memory),
+      schedule: keptSchedule(validSchedule(loaded) ? loaded : newSchedule(), kept.sundays),
+      history: readHistory(store, KEYS.history, kept.sundays),
+      ...kept,
       seenAt: read<string>(store, KEYS.seen),
       beforeEverything: read<{ paused: boolean }>(store, KEYS.everything),
     };
@@ -378,11 +411,24 @@ export function createProactive<C = SundayCapture>(deps: ProactiveDeps<C>): Proa
     prefs, schedule, history,
     latest: Object.fromEntries(Object.entries(sundays).map(([k, m]) => [k, m.latest])),
     running: inflight !== null || schedule.running !== null,
-    unseen: history.filter(e => worse(e) && (!seenAt || e.at > seenAt)).length,
+    unseen: history.filter(e => isUnseen(e, seenAt)).length, seen_at: seenAt,
   });
   snapshot = build();
   const emit = () => { save(); snapshot = build(); listeners.forEach(l => l()); };
-  const add = (entry: HistoryEntry) => { history = [entry, ...history].slice(0, HISTORY_LIMIT); };
+  /** `church`: the one it is about (none known: not kept, so it is never shown for another). */
+  const add = (entry: HistoryEntry, church: string | undefined) => { if (church) history = withEntry({ ...entry, church }, history); };
+  /** Another church than the schedule was last run for is ready now: what the last one's check left is none of its (forChurch). */
+  const settleChurch = (ctx: ProactiveContext) => {
+    const church = readyNow(ctx) ? ownerOf(ctx) : undefined;
+    if (church && schedule.church !== undefined && schedule.church !== church) checkedDay = null;
+    ({ schedule, history } = forChurch(schedule, history, church));
+  };
+  /** A round of `church` has ended: how it went is no other church's, ready since. */
+  const finish = (church: string | undefined, now: string, result: { ok: true } | { ok: false; problem: string }) => {
+    const { last_run, failures, church: now_of } = schedule;
+    schedule = finishRun(schedule, scheduleSettings(), now, result);
+    if (church && now_of !== undefined && now_of !== church) schedule = { ...schedule, last_run, failures };
+  };
   /**
    * `macOnly`: only background checks brought it, so "A notice on your phone" leaves it on this Mac. The notice names the
    * watched service's day by a closed code, never text. `held`: on a phone, the held notice it releases (when it was
@@ -413,26 +459,35 @@ export function createProactive<C = SundayCapture>(deps: ProactiveDeps<C>): Proa
       rules: ctx.rules, also, holds, several: Boolean(ctx.also?.length), urgentWithinHours: prefs.urgentWithinHours, trigger,
       roomsComplete: () => roomsReadComplete(capture as unknown as SundayCapture, ctx.rules),
     }, now);
-    const { day, about, found, listed, sunday, outcome } = compared;
+    const { day, about } = compared;
+    // A plan whose day has passed: only the church's own follow-ups, which are no service's, are still told (issue 229).
+    // (Another church system's service still counts on its page once its day has passed, so its changes do here.)
+    const zone = digest.brief.time_zone ?? ctx.dayZone?.() ?? deps.timeZone();
+    const passed = !deps.digest && checkPassed(digest.brief, zone, now, ctx.dayKept?.(digest.plan_id));
+    const { found, listed, sunday, outcome, hand, briefing } = passed ? churchOnly(compared, routeChanges(compared.listed.filter(ofChurch), feedbackOf(ctx.rules))) : compared;
+    // Kept with a held notice, which goes out no later than the day it is about.
+    const last = deps.digest ? null : planLocalDate(checkDay(digest.brief, ctx.dayKept?.(digest.plan_id)), zone);
     if (!also) checkedDay = day;
+    // A notice of this plan still waiting goes by its last day as it is now: it was given a later one, or lost it.
+    if (last) history = history.map(e => e.plan_id === digest.plan_id && (e.notice === "held" || e.notice === "handed") ? { ...e, last_day: { date: last, zone } } : e);
     dayByPlan.set(digest.plan_id, day);
     ({ sundays, foundBy, printBy, roomsOfDay } = compared.kept);
     saveMemory();
-    if (compared.first) { add({ at: now, kind: "first-check", ...about, notice: "none" }); return null; }
+    if (compared.first) { add({ at: now, kind: "first-check", ...about, notice: "none" }, digest.owner); return null; }
     if (!listed.length) return outcome;
     let handed: Promise<boolean> | void = undefined;
     // Keep services covered runs over the first service's check: the other services' changes bring their own notice.
-    if (compared.hand) {
+    if (hand) {
       try { handed = hooks?.onChanges?.(sunday, { plan_id: digest.plan_id, notice: found.worse }); } catch { /* the check itself finished */ }
     }
     let notice: HistoryEntry["notice"] = "none";
     if (found.worse && trigger === "manual") notice = "in-app";
     else if (found.worse && handed) { notice = "handed"; void afterHandoff(now, handed, found, digest.plan_id, since); }
     else if (found.worse) notice = await decide(found, now, also ? day : undefined);
-    else if (compared.briefing && trigger !== "manual") notice = "briefing";
+    else if (briefing && trigger !== "manual") notice = "briefing";
     // Its plan forgotten while the notice was decided: nothing of it goes into What changed.
     if ((forgottenAt.get(digest.plan_id) ?? -1) > since) return null;
-    add({ at: now, kind: "changes", ...about, changes: listed, notice });
+    add({ at: now, kind: "changes", ...about, changes: listed, notice, ...(last && (notice === "held" || notice === "handed") ? { last_day: { date: last, zone } } : {}) }, digest.owner);
     return outcome;
   }
   /**
@@ -456,13 +511,15 @@ export function createProactive<C = SundayCapture>(deps: ProactiveDeps<C>): Proa
    * Changes handed to Keep Sunday covered: its run sends the notice, with the notes it prepared. If it
    * doesn't decide one, this check's notice goes out after all, as it would have (quiet hours still hold
    * it), so nothing goes silent. Paused meanwhile: dropped, as a held notice is. Seen in Ozzie meanwhile:
-   * that counts as being told.
+   * that counts as being told. Its plan's last day passed meanwhile (issue 229): nothing of it is left to decide (the
+   * church's own follow-ups are never handed over).
    */
   async function afterHandoff(at: string, handed: Promise<boolean>, found: NoticeFound, planId: string, since: number) {
     const decided = await handed.catch(() => false);
+    const last = history.find(e => e.at === at && e.kind === "changes" && e.notice === "handed" && e.plan_id === planId)?.last_day;
     // (Its plan forgotten since its check began, a Stop watching finished meanwhile: no notice of it after all.)
     const outcome: NonNullable<HistoryEntry["notice"]> = decided ? "responsibility" : schedule.paused ? "none"
-      : (forgottenAt.get(planId) ?? -1) > since ? "none"
+      : (forgottenAt.get(planId) ?? -1) > since || (last && localDate(deps.now(), last.zone) > last.date) ? "none"
       : seenAt && seenAt >= at ? "in-app" : await decide(found, deps.now(), undefined, false);
     history = history.map(e => e.at === at && e.kind === "changes" && e.notice === "handed" ? { ...e, notice: outcome } : e);
     emit();
@@ -478,11 +535,15 @@ export function createProactive<C = SundayCapture>(deps: ProactiveDeps<C>): Proa
     // People forms are church-wide and read with the first service: another service's check doesn't read them again.
     const its: ProactiveContext = { ...ctx, status, settings: { ...ctx.settings, serviceTypeId: plan.serviceTypeId, planId: plan.planId }, rules: withFormsOn(ctx.rules, false) };
     const ledger: { task?: string } = {};
-    const since = forgets;
+    const since = forgets, deletions = hooks?.deletions?.() ?? 0;
     try {
       const capture = await deps.check(its, s => hooks?.onStatus(s), trigger, source, id => { ledger.task = id; });
       await takeFresh();
       alsoFailures.delete(plan.planId);
+      // Deleted while it was read: App deletes the copy native saved as it ended, whatever became of its service meanwhile
+      // (made Settings' own, or no longer watched; Codex review 3, H2), and nothing of it is kept here.
+      const gone = () => Boolean(hooks?.deleted?.(capture, deletions));
+      if (gone()) { if (!hooks?.context().also?.some(p => p.planId === plan.planId && p.serviceTypeId === plan.serviceTypeId)) reading.delete(alsoKey(ctx, plan)); return; }
       // Stopped watching while it was read: nothing of it is kept here, and App deletes the copy native just saved.
       if (!hooks?.context().also?.some(p => p.planId === plan.planId && p.serviceTypeId === plan.serviceTypeId)) {
         reading.delete(alsoKey(ctx, plan));
@@ -491,12 +552,13 @@ export function createProactive<C = SundayCapture>(deps: ProactiveDeps<C>): Proa
       }
       // Its plan forgotten while it was read (watched again since, before it came back): the page isn't handed it either;
       // the next round reads it again.
-      if ((forgottenAt.get(plan.planId) ?? -1) > since) return;
+      const wentWhile = () => (forgottenAt.get(plan.planId) ?? -1) > since || gone();
+      if (wentWhile()) return;
       let found: CheckFound | null = null;
       try { found = await afterCapture(capture, trigger, { ...its, ...pick(hooks?.context()) }, deps.now(), true, since); } catch { /* comparing is best effort */ }
       if (found && ledger.task) try { deps.found?.(ledger.task, found); } catch { /* What happened then shows the check on its own */ }
-      // (Forgotten while its notice went out: not handed on either.)
-      if ((forgottenAt.get(plan.planId) ?? -1) > since) return;
+      // (Forgotten, or deleted, while its notice went out: not handed on either.)
+      if (wentWhile()) return;
       hooks?.onAlsoCapture?.(capture, trigger);
     } catch (error) {
       if (!hooks?.context().also?.some(p => p.planId === plan.planId && p.serviceTypeId === plan.serviceTypeId)) reading.delete(alsoKey(ctx, plan));
@@ -506,7 +568,7 @@ export function createProactive<C = SundayCapture>(deps: ProactiveDeps<C>): Proa
       if ((forgottenAt.get(plan.planId) ?? -1) > since) return;
       const failures = (alsoFailures.get(plan.planId) ?? 0) + 1;
       alsoFailures.set(plan.planId, failures);
-      if (failures === 1) add({ at: deps.now(), kind: "failed", trigger, plan_id: plan.planId, problem: deps.problem(error) });
+      if (failures === 1) add({ at: deps.now(), kind: "failed", trigger, plan_id: plan.planId, problem: deps.problem(error) }, ownerOf(ctx));
       try { hooks?.onAlsoFailure?.(plan.planId, error, trigger); } catch { /* the page's own words only */ }
     }
   }
@@ -521,26 +583,29 @@ export function createProactive<C = SundayCapture>(deps: ProactiveDeps<C>): Proa
     if (deps.keys && deps.keys.memory !== PC_KEYS.memory) return;
     const waiting = waitingOf(deps.store);
     if (!waiting.length || !hooks?.onChanges) return;
-    try { deps.store.set(WAITING_KEY, waitingText([])); } catch { return; }
+    // Another church's wait for it; one that can't be told whose goes, unhanded.
+    const church = ownerOf(hooks.context()), whose = (w: (typeof waiting)[number]) => waitingChurch(w, sundays);
+    try { deps.store.set(WAITING_KEY, waitingText(waiting.filter(w => ![church, null].includes(whose(w))))); } catch { return; }
     // Never one from before a Stop watching forgot its plan this session (left in the list by a read or write that failed
     // then, or brought back by watch.json): it goes with the rest, unhanded. (One from after, of a plan watched again, is.)
     const before = (w: { at: string; plan_id: string }) => { const when = forgottenWhen.get(w.plan_id); return when !== undefined && !(Date.parse(w.at) > Date.parse(when)); };
-    for (const w of waiting.filter(w => !before(w))) {
+    for (const w of waiting.filter(w => whose(w) === church && !before(w))) {
       try { void hooks.onChanges(w.changes, { plan_id: w.plan_id, notice: false, told: w.told })?.catch(() => undefined); } catch { /* the job's own run, best effort */ }
     }
   }
 
   function run(trigger: RunTrigger, source?: "manual" | "automatic"): Promise<C> {
     const ctx = hooks!.context();
-    /** Its plan forgotten after this round began (from before any sign-in or wait): nothing of it reaches the page. */
+    /** Its plan forgotten, or the saved checks deleted, after this round began (from before any sign-in or wait): nothing of it reaches the page. */
     let gone = false;
     reading = plansOf(ctx);
     readingChurch = ctx.settings.organization;
+    const owner = ownerOf(ctx);
     const work = (async () => {
       thisRound = [];
       roundSent = null;
       // Forgets so far: a plan forgotten after this (a Stop watching finished meanwhile) is one this round leaves alone.
-      const since = forgets;
+      const since = forgets, deletions = hooks?.deletions?.() ?? 0;
       try {
         // The check's task in the ledger, so what it found is kept beside it for What happened.
         const ledger: { task?: string } = {};
@@ -549,16 +614,19 @@ export function createProactive<C = SundayCapture>(deps: ProactiveDeps<C>): Proa
         const capture = await deps.check(ctx, s => { status = s; hooks?.onStatus(s); }, trigger, source, id => { ledger.task = id; });
         // A closed run may have ended while this check waited for the turn: compared with what it kept.
         await takeFresh();
-        const wentWhile = () => { const p = (capture as { plan_id?: unknown } | null)?.plan_id; return typeof p === "string" && (forgottenAt.get(p) ?? -1) > since; };
+        const forgottenWhile = () => { const p = (capture as { plan_id?: unknown } | null)?.plan_id; return typeof p === "string" && (forgottenAt.get(p) ?? -1) > since; };
+        const deleted = () => Boolean(hooks?.deleted?.(capture, deletions));
+        const wentWhile = () => forgottenWhile() || deleted();
         const now = deps.now();
         let found: CheckFound | null = null;
         // Compared with what this Mac knows of the church watched when it ends: a church let go meanwhile (a switch, a
         // disconnect) gives no digest, so nothing of it is kept or told.
-        try { found = await afterCapture(capture, trigger, { ...ctx, ...pick(hooks?.context()) }, now, false, since); } catch { /* the check itself finished; comparing is best effort */ }
+        // (Nor of one deleted while it was read: the next check is compared, and tells what is still so.)
+        if (!deleted()) try { found = await afterCapture(capture, trigger, { ...ctx, ...pick(hooks?.context()) }, now, false, since); } catch { /* the check itself finished; comparing is best effort */ }
         if (trigger !== "manual") handWaiting();
         if (found && ledger.task) try { deps.found?.(ledger.task, found); } catch { /* What happened then shows the check on its own */ }
         const others = ctx.also ?? [];
-        if (!others.length) schedule = finishRun(schedule, scheduleSettings(), now, { ok: true });
+        if (!others.length) finish(owner, now, { ok: true });
         // (Its plan forgotten while it was read: the page is never handed it, and whoever asked gets "stopped" once the
         // round ends, never its names.)
         gone = wentWhile();
@@ -566,8 +634,9 @@ export function createProactive<C = SundayCapture>(deps: ProactiveDeps<C>): Proa
         // Then each other service watched, one after another: native paces every read to Planning Center's rate limit.
         for (const plan of others) await alsoCheck(plan, ctx, status, trigger, source);
         // With other services the round ends after the last of them, so nothing (Resume, the timer) starts another on top.
-        if (others.length) schedule = finishRun(schedule, scheduleSettings(), deps.now(), { ok: true });
-        gone ||= wentWhile();
+        if (others.length) finish(owner, deps.now(), { ok: true });
+        // (Not for a deletion after the page was handed it: whoever asked is given it, and App never shows or shares it.)
+        gone ||= forgottenWhile();
         return capture;
       } catch (error) {
         // A closed run may have ended while this check waited or read: its failure is kept on top of what that run kept,
@@ -596,14 +665,14 @@ export function createProactive<C = SundayCapture>(deps: ProactiveDeps<C>): Proa
         }
         const problem = deps.problem(error);
         const end = hooks?.context();
-        if (deps.same && end && !deps.same(ctx, end)) {
+        if (end && !same(ctx, end)) {
           // A check of a church let go of meanwhile: nothing of it is charged to the church watched now.
           schedule = { ...finishRun(schedule, scheduleSettings(), deps.now(), { ok: false, problem }), failures: 0, last_run: schedule.last_run };
           throw error;
         }
-        schedule = finishRun(schedule, scheduleSettings(), deps.now(), { ok: false, problem });
+        finish(owner, deps.now(), { ok: false, problem });
         // Report the first failure in a row; retries continue quietly with backoff.
-        if (schedule.failures === 1) add({ at: deps.now(), kind: "failed", trigger, problem });
+        if (schedule.failures === 1) add({ at: deps.now(), kind: "failed", trigger, problem }, owner);
         try { hooks?.onFailure?.(error, trigger); } catch { /* the page's own words only */ }
         throw error;
       } finally {
@@ -628,7 +697,9 @@ export function createProactive<C = SundayCapture>(deps: ProactiveDeps<C>): Proa
    */
   const stillNotifying = (entry: HistoryEntry): SundayChange[] => {
     const ctx = hooks?.context();
-    return stillNotifyingOf(entry, { sundays, foundBy }, ctx?.rules, ctx ? ownerOf(ctx) : undefined);
+    // One that version 0.18.1 held says no day: it goes by what is kept of its plan (Codex review 4, M10).
+    const day = entry.last_day ?? (!deps.digest && entry.plan_id && ctx?.dayKept ? dayOfHeld(ctx.dayKept(entry.plan_id), ctx.dayZone?.() ?? deps.timeZone()) : null);
+    return stillNotifyingOf(entry, { sundays, foundBy }, ctx?.rules, ctx ? ownerOf(ctx) : undefined, dayOver(day, deps.now()));
   };
 
   /**
@@ -664,7 +735,9 @@ export function createProactive<C = SundayCapture>(deps: ProactiveDeps<C>): Proa
     if (!hooks) return;
     if (aboutToAct()) await takeFresh();
     if (!hooks) return;
-    const now = deps.now();
+    // (A check missed was due for the church the schedule was run for until now.)
+    const now = deps.now(), dueFor = schedule.church;
+    settleChurch(hooks.context());
     const released = releaseHeld(schedule, inQuietHours(quiet(), now, deps.timeZone()));
     // On a phone, the held notice released, by when it was held: native code shows it once (`deliver`).
     const heldSince = released.deliver && deps.phone?.() ? schedule.held?.since : undefined;
@@ -672,14 +745,15 @@ export function createProactive<C = SundayCapture>(deps: ProactiveDeps<C>): Proa
     const ctx = hooks.context();
     const step = deps.phone?.() ? phoneTickSchedule(schedule, now, readyNow(ctx), scheduleSettings()) : tickSchedule(schedule, now, readyNow(ctx));
     schedule = step.state;
-    if (step.missed) add({ at: now, kind: "missed", scheduled_for: step.missed });
+    if (step.missed) add({ at: now, kind: "missed", scheduled_for: step.missed }, dueFor ?? ownerOf(ctx));
     const running = step.start ? run(step.start) : inflight;
     if (released.deliver) {
       // One notice for whatever is still so; a held entry that no longer is says no notice was needed.
       const still = new Map(history.filter(e => e.notice === "held").map(e => [e, stillNotifying(e)] as const).filter(([, c]) => c.length > 0));
-      const relevant = new Set(still.keys());
-      const outcome = relevant.size ? await deliver(macOnlyFor([...still.values()].flat()), heldDay([...relevant], ctx), heldSince) : null;
-      history = history.map(e => e.notice !== "held" ? e : { ...e, notice: !relevant.has(e) ? "none" : outcome === "sent" ? "sent-later" : "unavailable" });
+      // (By which it is: a check ending meanwhile may give one its plan's last day as it is now.)
+      const which = (e: HistoryEntry) => `${e.at} ${e.plan_id ?? ""}`, relevant = new Set([...still.keys()].map(which));
+      const outcome = relevant.size ? await deliver(macOnlyFor([...still.values()].flat()), heldDay([...still.keys()], ctx), heldSince) : null;
+      history = history.map(e => e.notice !== "held" ? e : { ...e, notice: !relevant.has(which(e)) ? "none" : outcome === "sent" ? "sent-later" : "unavailable" });
     }
     emit();
     await running?.catch(() => undefined);
@@ -708,6 +782,7 @@ export function createProactive<C = SundayCapture>(deps: ProactiveDeps<C>): Proa
     }
     if (inflight) return inflight;
     if (!hooks) return Promise.reject("not-connected");
+    settleChurch(hooks.context());
     // Who started it, as the task ledger records it: a person unless Ozzie's own caller says "automatic".
     const step = startManual(schedule, deps.now(), source === "automatic" ? "ozzie" : "person");
     if (!step.start) return Promise.reject("busy");
@@ -746,8 +821,10 @@ export function createProactive<C = SundayCapture>(deps: ProactiveDeps<C>): Proa
         const now = deps.now();
         const step = (deps.phone?.() ? phoneLaunchSchedule : launchSchedule)(schedule, scheduleSettings(), now);
         schedule = step.state;
-        if (step.interrupted) add({ at: now, kind: "interrupted", trigger: step.interrupted.trigger, scheduled_for: step.interrupted.started_at });
-        if (step.missed) add({ at: now, kind: "missed", scheduled_for: step.missed });
+        // (The church the schedule was last run for, whichever is in use as Ozzie opens.)
+        const church = schedule.church ?? ownerOf(h.context());
+        if (step.interrupted) add({ at: now, kind: "interrupted", trigger: step.interrupted.trigger, scheduled_for: step.interrupted.started_at }, church);
+        if (step.missed) add({ at: now, kind: "missed", scheduled_for: step.missed }, church);
         // Ozzie closed while Keep Sunday covered had changes this check handed it: its notice waits like a
         // held one and goes out at the next tick outside quiet hours, so nothing goes silent.
         const handed = history.filter(e => e.notice === "handed");
@@ -815,16 +892,20 @@ export function createProactive<C = SundayCapture>(deps: ProactiveDeps<C>): Proa
       }
       emit();
     },
-    letGo() {
+    letGo(dropped = () => true) {
       checkedDay = null;
       reading.clear();
       // What changed and how the last check went were that church's: Keeping watch starts afresh for the next one.
       schedule = { ...schedule, held: null, failures: 0, last_run: null };
-      history = [];
+      history = history.filter(e => !dropped(e)).map(e => e.notice === "held" || e.notice === "handed" ? { ...e, notice: "none" } : e);
       emit();
     },
     markSeen() {
       // Seeing the changes in the app counts as being told; a held notice isn't needed any more.
+      // (Another church's aren't on the list shown: new still, once it is back.)
+      const church = hooks ? ownerOf(hooks.context()) : undefined, before = seenAt;
+      history = history.map(e => e.church === church ? { ...e, unseen: undefined } : isUnseen(e, before) ? { ...e, unseen: true } : e)
+        .map(({ unseen, ...e }) => unseen ? { ...e, unseen } : e);
       seenAt = deps.now();
       deps.store.set(KEYS.seen, JSON.stringify(seenAt));
       if (schedule.held) {

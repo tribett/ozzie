@@ -31,6 +31,17 @@ export function plainIssues(issues: readonly Pick<CoverageIssue, "code" | "messa
   return [...new Set(issues.map(i => plainIssue(i, i.position_id ? roleOf(i.position_id) : null, system)))];
 }
 
+/** One open question as the page says it, with the role it is about (neither: the check as a whole). */
+export interface RoleGap { team_id?: string; name?: string; line: string }
+/** Each open question with its role, so an answer about a kids team knows what of it couldn't be counted (Codex review 10, #H6). */
+export function roleGaps(issues: readonly Pick<CoverageIssue, "code" | "message" | "position_id">[],
+  roleAt: (id: string) => { team_id: string; name: string } | undefined, system: string): RoleGap[] {
+  return issues.map(i => {
+    const at = i.position_id ? roleAt(i.position_id) : undefined;
+    return { ...(at ? { team_id: at.team_id, name: at.name } : {}), line: plainIssue(i, at?.name ?? null, system) };
+  });
+}
+
 /** The open questions that are facts about one role as the system lists it: its time, its number, who answered. */
 const ROLE_FACTS: ReadonlySet<string> = new Set(["time-unverified", "need-unverified", "assignment-unverified"]);
 /**

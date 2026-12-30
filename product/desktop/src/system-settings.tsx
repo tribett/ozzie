@@ -201,8 +201,10 @@ export function OtherSystems({ state, onSwitch, genesis, cards = 0 }: {
 }
 
 /** Genesis, read beside the main system: connect, the zone its events need, read now, and what was read (counts only). */
-export function GenesisAlsoRead({ cards = 0, also, onAlso, bridge = defaultBridge }: {
+export function GenesisAlsoRead({ cards = 0, also, onAlso, onRead, bridge = defaultBridge }: {
   cards?: number; also: AlsoRead | null; onAlso: (next: AlsoRead | null) => void; bridge?: Bridge;
+  /** What was just read, null once its key is let go: App keeps its names in (never sent to an AI). */
+  onRead?: (capture: SystemCapture | null) => void;
 }) {
   const [connecting, setConnecting] = useState(false);
   const [capture, setCapture] = useState<SystemCapture | null>(null);
@@ -213,7 +215,7 @@ export function GenesisAlsoRead({ cards = 0, also, onAlso, bridge = defaultBridg
     setWorking(true); setProblem(null);
     void bridge.check("genesis", a.church_id, null, a.zone).then(r => {
       const parsed = r.capture ? parseSystemCaptureText(r.capture) : null;
-      if (r.outcome === "ok" && parsed?.ok) setCapture(parsed.capture);
+      if (r.outcome === "ok" && parsed?.ok) { onRead?.(parsed.capture); setCapture(parsed.capture); }
       else setProblem(readProblemText("genesis", r.outcome === "ok" ? "invalid-response" : r.outcome));
     }).finally(() => setWorking(false));
   };
@@ -235,7 +237,7 @@ export function GenesisAlsoRead({ cards = 0, also, onAlso, bridge = defaultBridg
     <div className="row form-actions">
       {also.zone && <button type="button" className="btn btn-secondary" disabled={working} onClick={() => read(also)}>{working ? "Reading Genesis…" : "Read Genesis now"}</button>}
       <DisconnectWithCards cards={cards} className="btn btn-quiet" working={working} onDisconnect={() => {
-        void bridge.forget("genesis", also.church_id).then(word => { if (word === "forgotten") { setCapture(null); onAlso(null); } else setProblem(onDevice("This Mac didn't let Ozzie remove the Genesis key just now. Unlock this Mac, then try again.", REMOVE_GENESIS_KEY_PHONE)); });
+        void bridge.forget("genesis", also.church_id).then(word => { if (word === "forgotten") { setCapture(null); onRead?.(null); onAlso(null); } else setProblem(onDevice("This Mac didn't let Ozzie remove the Genesis key just now. Unlock this Mac, then try again.", REMOVE_GENESIS_KEY_PHONE)); });
       }} label="Stop reading Genesis and forget its key" />
     </div>
     {asking && <p className="small" role="status">{keychainAsking("Genesis")}</p>}

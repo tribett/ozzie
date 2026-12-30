@@ -245,7 +245,8 @@ export function runText(run: RunRow, now?: string, report?: NoticedItem | null):
   if (run.outcome === "failed") return `${at}, ${RUN_WHY[run.trigger]}. Couldn't finish: ${problemText(run.code)}.`;
   const own = reportOf(run, report);
   const labeled = own ? foundText(own) : "";
-  const found = labeled || (!own && run.noticed ? count(run.noticed, "finding", "findings") : own?.unnumbered ? "nothing new to tell you" : "nothing new needs a decision");
+  // With its report gone, what it couldn't read went with it: never "nothing new needs a decision" (Codex review 7, #12).
+  const found = labeled || (!own && run.noticed ? count(run.noticed, "finding", "findings") : !own || own.unnumbered || own.unread ? "nothing new to tell you" : "nothing new needs a decision");
   return `${at}, ${RUN_WHY[run.trigger]}. Finished: ${found}${run.drafts ? `; ${count(run.drafts, "note", "notes")} ready to review` : ""}.`;
 }
 // ---- A job's write-up (audit item 6) -------------------------------------------------------------------
@@ -365,7 +366,7 @@ function noticedPlain(item: NoticedItem, now: string | undefined, d: DayWords): 
       if (item.looks && !parts.length) parts.push(`${count(item.looks, "thing is", "things are")} worth a look`);
       return `${title}: ${parts.length ? list(parts) : "something changed"}.`;
     }
-    case "clear": return item.unnumbered ? `${title}: checked at ${AT_TIME(item.at, now)}. Nothing new to tell you.`
+    case "clear": return item.unnumbered || item.unread ? `${title}: checked at ${AT_TIME(item.at, now)}. Nothing new to tell you.`
       : `${title}: checked at ${AT_TIME(item.at, now)}. Nothing new needs a decision.`;
     case "briefing": {
       const n = item.overnight_count ?? 0;

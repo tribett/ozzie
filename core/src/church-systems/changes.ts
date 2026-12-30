@@ -42,6 +42,7 @@ function steadyFinding(f: Finding): Finding {
     ...(f.confirmed ? { confirmed: [...f.confirmed].sort(byText) } : {}),
     ...(f.serving ? { serving: [...f.serving].sort((a, b) => byText(JSON.stringify([a.team_id, a.name, a.status]), JSON.stringify([b.team_id, b.name, b.status]))) } : {}),
     ...(f.unread ? { unread: [...f.unread].sort(byText) } : {}),
+    ...(f.role_gaps ? { role_gaps: [...f.role_gaps].sort((a, b) => byText(JSON.stringify(a), JSON.stringify(b))) } : {}),
   };
 }
 /**

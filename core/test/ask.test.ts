@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
-  acceptAskReply, ASK_MAX_TOKENS, ASK_SYSTEM, AskSession, buildAskContext, containsNameWord, hasContactDetail, MAX_USER_CHARS, prepareAsk,
+  acceptAskReply, ASK_MAX_TOKENS, ASK_SYSTEM, AskSession, buildAskContext, containsNameWord, hasContactDetail, MAX_USER_CHARS, placeSpans, prepareAsk,
   dayPage, onDayPage, REFUSALS, restoreAnswer, suggestedQuestions, type AskContext, type AskedQuestion,
 } from "../src/ask.js";
 import { wednesdayCapture, wednesdayWithChecks, wednesdayWords } from "./fixtures/service-days/wednesday.js";
 import { SUNDAY_WORDS, dayWords } from "../src/service-day.js";
-import { containsName, fold } from "../src/draft-request.js";
+import { acceptModelReply, buildRewordRequest, containsName, fold, templateDraft } from "../src/draft-request.js";
+import { heldMatches, thingMatches, thingNamed } from "../src/service-names.js";
+import { localNames, prepareAgentQuestion, type HarnessData } from "../src/harness/index.js";
+import { HarnessSession } from "../src/harness/session.js";
+import { COMMON_WORDS } from "../src/harness/fixed.js";
 import { buildSundayBrief, type SundayBrief } from "../src/sunday-brief.js";
 import { LATER, nov22Capture, nov22LaterCapture, PEOPLE, SERVICE, TEAMS } from "../src/fictional-sunday.js";
 import { decide } from "../src/sunday-decisions.js";
@@ -506,6 +510,13 @@ describe("suggested questions", () => {
     for (const chip of chips) expect(prepareAsk(new AskSession(), contextFor(new AskSession()), chip).ok, chip).toBe(true);
     expect(suggestedQuestions(null)).toEqual([]);
   });
+  it("a missing lead settled doesn't settle the role it is placed beside (Codex review 19, #5)", () => {
+    const capture = nov22Capture(), brief = buildSundayBrief(capture, { sundayLeads: [{ team_id: TEAMS.nursery, lead_position: "Nursery Lead" }], checkInAfterSundaysInARow: 3 }, capture.completed_at, true);
+    const lead = brief.findings.find(f => f.kind === "lead-missing")!, nursery = brief.findings.filter(f => f.position?.name === lead.position!.name), chips = suggestedQuestions({ ...brief, findings: nursery });
+    const other = { ...nursery.find(f => f.kind === "needs-people")!, key: "other", position: { ...lead.position!, team_id: "9009", name: "Usher" } };
+    expect(chips[0]).toBe(`Who could cover ${lead.position!.name}?`);
+    expect(suggestedQuestions({ ...brief, findings: [...nursery, other] }, undefined, new Set([lead.key]))).toEqual(chips);
+  });
   it("send odd position names as the same [Role N] label the facts use (review L4)", () => {
     for (const role of ["Samwise  Room", "Kids  (Riley’s group)", "Ri ley Kids", "Thornbury\tKids", "Pastor Dave's Class", "Greeter 555/123/4567"]) {
       const brief = synthetic([role], ["n1"]);
@@ -738,5 +749,222 @@ describe("review regressions in answers (coordinator decisions 2026-11-13)", () 
     const sam = asked("Draft a note to Sam about Greeter", sharedSession, contextFor(sharedSession, fictional(), shared));
     expect(sam.sent).toBe("Draft a note to [a team member] about [Role 1]");
     expect(restoreAnswer(acceptAskReply("Draft note: Hi [a team member], could you help? [Your name]", sam), "Pat").draft).toBe("Hi there, could you help? Pat");
+  });
+});
+
+/** The services a question asked of the AI is about. One that names a background check is answered on this Mac, about every service (Codex review 31). */
+const askedAbout = (q: ReturnType<typeof prepareAsk>) => q.ok ? [...q.asked.services.values()] : q.refusal;
+
+describe("service, place and role matching regressions (Codex review 8)", () => {
+  it("selects the exact signed service name when two differ only in conjunction, and handles digits beside names (Codex review 8, #1, #2, #5)", () => {
+    const session = new AskSession(), context = contextFor(session);
+    const services = {
+      names: ["🎸 Youth & Family", "🎸 Youth and Family", "🎸 Saturday & Sunday & Monday", "Lantern Night", "Service 2"],
+      label: (name: string) => `[Service ${services.names.indexOf(name) + 1}]`,
+    };
+    // Finding 5: exact signed spelling wins over watch order.
+    const bg = prepareAsk(session, context, "What still needs a decision at 🎸 Youth and Family? Any background checks missing?", { services });
+    expect(bg).toEqual({ ok: false, refusal: REFUSALS.background, service: "named" });
+    const askedExact = prepareAsk(session, context, "Is 🎸 Youth and Family covered?", { services });
+    expect(askedExact.ok && askedExact.asked.sent).toBe("Is [Service 2] covered?");
+    expect(askedExact.ok && [...askedExact.asked.services.values()]).toEqual(["🎸 Youth and Family"]);
+    // Finding 1: service name beside a digit or kana is labelled; a trailing digit is not split.
+    const digit = prepareAsk(session, context, "Who is serving at Lantern Night2?", { services });
+    expect(digit.ok && digit.asked.sent).toBe("Who is serving at [Service 4] 2?");
+    const notSplit = prepareAsk(session, context, "Is Service 21 covered?", { services });
+    expect(notSplit.ok && notSplit.asked.sent).toBe("Is Service 21 covered?");
+    // Finding 2: mixed conjunctions on a signed service are labelled.
+    const mixed = prepareAsk(session, context, "is 🎸 saturday and sunday & monday covered?", { services });
+    expect(mixed.ok && mixed.asked.sent).toBe("is [Service 3] covered?");
+    // Sibling: role ending in a digit must not match a longer number in plainRoles.
+    const numBrief = synthetic(["Stage 2"], [PEOPLE.riley]);
+    const numSession = new AskSession(), numCtx = contextFor(numSession, numBrief);
+    const stage21 = prepareAsk(numSession, numCtx, "Is Stage 21 covered?");
+    expect(stage21.ok && stage21.asked.sent).toBe("Is Stage 21 covered?");
+    // Sibling: kept role vs kept thing on the same span prefers the exact spelling.
+    const kept = {
+      names: ["Copper & Loft"],
+      things: [{ id: "group:1", name: "Copper and Loft", written: false }],
+      label: (name: string) => name === "Copper & Loft" ? "[Role 9]" : "[Event 9]",
+    };
+    const exactKept = prepareAsk(session, context, "Is Copper and Loft covered?", { kept });
+    expect(exactKept.ok && exactKept.asked.sent).toBe("Is [Event 9] covered?");
+  });
+});
+
+describe("service and digit-boundary regressions (Codex review 9)", () => {
+  it("labels consecutive-joiner and edge-and services, distinguishes compact vs spaced keys, labels a numbered one in lower case, and keeps mixed-script digit boundaries (Codex review 9, H1, M1, M2, L1)", () => {
+    const session = new AskSession(), context = contextFor(session);
+    // H1: consecutive joiners and leading "and" are labelled before reaching the AI.
+    const h1Names = ["55+ and Up", "And Beyond", "Weekend Worship"];
+    const h1 = { names: h1Names, label: (name: string) => `[Service ${h1Names.indexOf(name) + 1}]` };
+    const q55 = prepareAsk(session, context, "Who is serving at 55+ and Up?", { services: h1, common: COMMON_WORDS });
+    expect(q55.ok && q55.asked.sent).toBe("Who is serving at [Service 1]?");
+    const qAnd = prepareAsk(session, context, "Who is serving at And Beyond?", { services: h1, common: COMMON_WORDS });
+    expect(qAnd.ok && qAnd.asked.sent).toBe("Who is serving at [Service 2]?");
+    // M1: exact spelling wins between Service2 and Service 2.
+    const m1Names = ["Service2", "Service 2"];
+    const m1 = { names: m1Names, label: (name: string) => `[Service ${m1Names.indexOf(name) + 1}]` };
+    const bg = prepareAsk(session, context, "What still needs a decision at Service 2? Any background checks missing?", { services: m1, common: COMMON_WORDS });
+    expect(bg).toEqual({ ok: false, refusal: REFUSALS.background, service: "named" });
+    expect(askedAbout(prepareAsk(session, context, "What still needs a decision at Service 2?", { services: m1, common: COMMON_WORDS }))).toEqual(["Service 2"]);
+    const qS2 = prepareAsk(session, context, "Is Service 2 covered?", { services: m1, common: COMMON_WORDS });
+    expect(qS2.ok && qS2.asked.sent).toBe("Is [Service 2] covered?");
+    // M2: a name with a number in it counts in lower case too (owner's rule, Codex review 16, #3); the same words without the name stay a question.
+    const m2 = { names: ["Service2", "Weekend Service"], unread: ["Service2"], waiting: new Map([["Service2", "Service2 is waiting for its next plan."]]), label: (n: string) => n === "Service2" ? "[Service 1]" : "[Service 2]" };
+    expect(prepareAsk(session, context, "is service 2 covered?", { services: m2, common: COMMON_WORDS })).toEqual({ ok: false, refusal: "Service2 is waiting for its next plan." });
+    const qOrd = prepareAsk(session, context, "We have 2 services a week, are both covered?", { services: m2, common: COMMON_WORDS });
+    expect(qOrd.ok && qOrd.asked.sent).toBe("We have 2 services a week, are both covered?");
+    // L1: passed mixed-script service ending in a digit does not match a longer number.
+    const l1 = { names: ["主日 2", "Weekend Service"], unread: ["主日 2"], waiting: new Map([["主日 2", "主日 2 is waiting for its next plan."]]), label: (n: string) => n === "主日 2" ? "[Service 1]" : "[Service 2]" };
+    const q21 = prepareAsk(session, context, "Is 主日 21 covered?", { services: l1, common: COMMON_WORDS });
+    expect(q21.ok && q21.asked.sent).toBe("Is 主日 21 covered?");
+    // L1 sibling: role and person name with unspaced script + trailing digit in plainRoles / hits.
+    const roleBrief = synthetic(["主日 2"], [PEOPLE.riley]);
+    const rSession = new AskSession(), rCtx = contextFor(rSession, roleBrief, { [PEOPLE.riley]: "主日3" });
+    const qRole = prepareAsk(rSession, rCtx, "Is 主日 21 and 主日31 covered?");
+    expect(qRole.ok && qRole.asked.sent).toBe("Is 主日 21 and 主日31 covered?");
+  });
+});
+
+describe("NFKC service/place names, edge marks and script digits (Codex review 10, #H1, #H2, #H4, #L1)", () => {
+  it("labels NFKC service, role, room and thing names, selects Worship + over Worship, and respects Thai/Lao/Khmer/Myanmar/Arabic-Indic/Devanagari digit boundaries (Codex review 10, #H1, #H2, #H4, #L1)", () => {
+    const session = new AskSession(), context = contextFor(session);
+    // H1 exact repro: YTH™ watched alongside Weekend Worship; question with YTH™, YTH TM or YTHTM is labelled and never leaks YTH TM.
+    const h1Names = ["YTH™", "Weekend Worship"];
+    const h1 = { names: h1Names, label: (n: string) => `[Service ${h1Names.indexOf(n) + 1}]` };
+    for (const q of ["Who is serving at YTH™?", "Who is serving at YTH TM?", "Who is serving at YTHTM?"]) {
+      const res = prepareAsk(session, context, q, { services: h1, common: COMMON_WORDS });
+      expect(res.ok, q).toBe(true);
+      expect(res.ok && res.asked.sent, q).toBe("Who is serving at [Service 1]?");
+    }
+    // H1/H2 siblings: NFKC symbols in services, rooms (placeSpans) and roles.
+    const nfkcNames = ["Kids²", "YTH℠", "½ Hour", "① Youth", "Ⅳ Worship", "ﬁre Night", "5㎏", "20℃", "Weekend Worship"];
+    const nfkcSvcs = { names: nfkcNames, label: (n: string) => `[Service ${nfkcNames.indexOf(n) + 1}]` };
+    for (const q of ["Who is serving at Kids²?", "Who is serving at Kids2?", "Who is serving at Kids 2?", "Who is serving at YTH℠?",
+      "Who is serving at ½ Hour?", "Who is serving at ① Youth?", "Who is serving at Ⅳ Worship?", "Who is serving at ﬁre Night?",
+      "Who is serving at 5㎏?", "Who is serving at 20℃?"]) {
+      const res = prepareAsk(session, context, q, { services: nfkcSvcs, common: COMMON_WORDS });
+      expect(res.ok && res.asked.sent, q).toMatch(/^Who is serving at \[Service \d+\]\?$/u);
+    }
+    // H1 sibling: room named Loft™ protected and matched by placeSpans.
+    const loftRes = prepareAsk(session, context, "Is Loft™ free?", { protect: ["Loft™"], common: COMMON_WORDS });
+    expect(loftRes.ok && loftRes.asked.sent).toBe("Is Loft TM free?");
+    // H4 exact repro: Worship vs Worship +.
+    const h4Names = ["Worship", "Worship +"];
+    const h4 = { names: h4Names, label: (n: string) => `[Service ${h4Names.indexOf(n) + 1}]` };
+    for (const at of ["Worship +", "Worship"]) {
+      expect(prepareAsk(session, context, `What still needs a decision at ${at}? Any background checks missing?`, { services: h4, common: COMMON_WORDS }), at).toEqual({ ok: false, refusal: REFUSALS.background, service: "named" });
+      expect(askedAbout(prepareAsk(session, context, `What still needs a decision at ${at}?`, { services: h4, common: COMMON_WORDS })), at).toEqual([at]);
+    }
+    for (const [q, expected] of [
+      ["Is Worship + covered?", "Is [Service 2] covered?"],
+      ["Is Worship covered?", "Is [Service 1] covered?"],
+      ["Is (Worship) covered?", "Is ([Service 1]) covered?"],
+      ["Is Worship? covered?", "Is [Service 1]? covered?"],
+      ["Is Worship, covered?", "Is [Service 1], covered?"],
+    ] as const) {
+      const res = prepareAsk(session, context, q, { services: h4, common: COMMON_WORDS });
+      expect(res.ok && res.asked.sent, q).toBe(expected);
+    }
+    // L1 exact repro + siblings: passed Thai/Lao/Khmer/Myanmar/Arabic-Indic/Devanagari digit services do not match longer numbers.
+    const l1 = {
+      names: ["รอบ ๒", "ຮອບ ໒", "វេន ២", "အစီအစဉ် ၂", "خدمة ٢", "सेवा २", "Weekend Worship"],
+      unread: ["รอบ ๒", "ຮອບ ໒", "វេន ២", "အစီအစဉ် ၂", "خدمة ٢", "सेवा २"],
+      waiting: new Map([["รอบ ๒", "รอบ ๒ is waiting."]]),
+      label: (n: string) => `[Service ${n}]`,
+    };
+    for (const q of ["Is รอบ ๒๑ covered?", "Is ຮອບ ໒໑ covered?", "Is វេន ២១ covered?", "Is အစီအစဉ် ၂၁ covered?", "Is خدمة ٢١ covered?", "Is सेवा २१ covered?"]) {
+      const res = prepareAsk(session, context, q, { services: l1, common: COMMON_WORDS });
+      expect(res.ok && res.asked.sent, q).toBe(q);
+    }
+    // L1 sibling: Thai digit in role and person name.
+    const thaiBrief = synthetic(["รอบ ๒"], [PEOPLE.riley]);
+    const tSession = new AskSession(), tCtx = contextFor(tSession, thaiBrief, { [PEOPLE.riley]: "รอบ๓" });
+    const qThai = prepareAsk(tSession, tCtx, "Is รอบ ๒๑ and รอบ๓๑ covered?");
+    expect(qThai.ok && qThai.asked.sent).toBe("Is รอบ ๒๑ and รอบ๓๑ covered?");
+  });
+});
+
+describe("equivalent NFKC spellings, calendar held names, trailing combining marks and symbol-number signs (Codex review 11, #H1, #H3)", () => {
+  it("unifies ｶﾞｲﾄﾞ/ガイド, keeps month-named rooms/things ordinary in Ask, masks trailing combining marks whole, and masks ❶/Sunday + (Codex review 11, #H1, #H3)", () => {
+    const session = new AskSession(), context = contextFor(session);
+    // H1: ｶﾞｲﾄﾞ and ガイド unify to one service label.
+    const h1 = { names: ["ガイド", "ｶﾞｲﾄﾞ"], label: (n: string) => n === "ガイド" ? "[Service 1]" : "[Service 2]" };
+    expect(prepareAsk(session, context, "What still needs a decision at ｶﾞｲﾄﾞ? Any background checks missing?", { services: h1, common: COMMON_WORDS })).toEqual({ ok: false, refusal: REFUSALS.background, service: "named" });
+    expect(askedAbout(prepareAsk(session, context, "What still needs a decision at ｶﾞｲﾄﾞ?", { services: h1, common: COMMON_WORDS }))).toEqual(["ガイド"]);
+    // H3: month/weekday-named rooms and things stay ordinary in Ask.
+    const octThing = thingNamed("group:1", "October", COMMON_WORDS)!;
+    const askOct = prepareAsk(session, context, "Is anything open in October?", { kept: { names: ["October"], things: [octThing], label: () => "[Event 1]" }, common: COMMON_WORDS });
+    expect(askOct.ok && askOct.asked.sent).toBe("Is anything open in October?");
+    // Trailing combining marks (Thai vowels/tones, Devanagari matras, Arabic vowels, non-composing Latin marks) stay inside [Person]/[Role].
+    for (const [name, qText] of [["สมศรี", "Is สมศรี free?"], ["วันอาทิตย์", "Is วันอาทิตย์ free?"], ["พี่", "Is พี่ free?"], ["Sam\u0308", "Is Sam\u0308 free?"], ["نور\u064e", "Is نور\u064e free?"]] as const) {
+      const s = new AskSession(), c = contextFor(s, undefined, { [PEOPLE.riley]: name });
+      const res = prepareAsk(s, c, qText, { common: COMMON_WORDS });
+      expect(res.ok && res.asked.sent, name).toBe("Is [Person 1] free?");
+    }
+    for (const role of ["สมศรี", "พี่", "क\u093f", "Sam\u0308"]) {
+      const res = prepareAsk(session, context, `Is ${role} open?`, { roles: new Map([["[Role 9]", role]]), common: COMMON_WORDS });
+      expect(res.ok && res.asked.sent, role).toBe("Is [Role 9] open?");
+    }
+    // Non-ASCII non-decimal number signs ("❶") and calendar+mark ("Sunday +") mask cleanly in Ask.
+    const symSvcs = { names: ["❶", "Sunday +", "Weekend Worship"], label: (n: string) => `[Service ${n === "❶" ? 1 : n === "Sunday +" ? 2 : 3}]` };
+    const qSym = prepareAsk(session, context, "Is ❶ covered?", { services: symSvcs, common: COMMON_WORDS });
+    expect(qSym.ok && qSym.asked.sent).toBe("Is [Service 1] covered?");
+    const qPlus = prepareAsk(session, context, "Is Sunday + covered?", { services: symSvcs, common: COMMON_WORDS });
+    expect(qPlus.ok && qPlus.asked.sent).toBe("Is [Service 2] covered?");
+    const qSun = prepareAsk(session, context, "Is Sunday covered?", { services: symSvcs, common: COMMON_WORDS });
+    expect(qSun.ok && qSun.asked.sent).toBe("Is Sunday covered?");
+  });
+});
+
+describe("day, month, date, time or number-only held names stay ordinary in Ask across every matcher (Codex review 12, #M1)", () => {
+  it("keeps Check-Ins locations, rooms, follow-ups, forms, signups, events and groups ordinary in placeSpans, heldMatches, thingMatches and prepareAgentQuestion, while masking them in roles/notes and keeping richer names masked (Codex review 12, #M1)", () => {
+    const ordinaryNames = ["Sunday", "November", "October 12", "Nov 29, 2026", "December 6th", "9:30 AM", "9:30 a.m.", "7", "42", "101", "11/22"];
+    for (const name of ordinaryNames) {
+      // Three-digit numbers ("101") count as typed across every matcher (Codex review 13, #H2); day/date/time/1-2 digit names stay ordinary.
+      const want = name === "101" ? ["101"] : [];
+      expect(placeSpans(`Is anything open on ${name}?`, [name]).map(m => m.name), `placeSpans ${name}`).toEqual(want);
+      expect(heldMatches(`Is anything open on ${name}?`, [name]).map(m => m.name), `heldMatches ${name}`).toEqual(want);
+      const th = thingNamed("group:1", name, COMMON_WORDS)!;
+      expect(thingMatches(`Is anything open on ${name}?`, [th]).map(m => m.name), `thingMatches ${name}`).toEqual(want);
+    }
+    // Exact M1 repro and every kind: Check-Ins location, Calendar room, follow-up workflow/step, form, signup, Check-Ins event, group, event.
+    const kinds = ["checkins_location:650", "room:7001", "workflow:7002", "step:7003", "form:7004", "signup:7005", "checkins_event:7006", "group:7007", "event:7008"] as const;
+    for (const key of kinds) {
+      for (const name of ["Sunday", "November", "October 12", "9:30 AM", "7"]) {
+        const cap = { ...capture, labels: { ...capture.labels, [key]: name } };
+        const brief = buildSundayBrief(cap, rules, "2026-11-20T15:05:00Z");
+        const masked = localNames([{ capture: cap, brief, operations: null, rules }]);
+        const data: HarnessData = { capture: cap, brief, operations: null, decisions: [], rules, attention: null, granted: ["services"], mode: "live", connected: true, masked };
+        const q = `Is anything open on ${name}?`;
+        const prep = prepareAgentQuestion(new HarnessSession(), data, q);
+        expect(prep.ok, `${key}=${name}`).toBe(true);
+        expect(prep.ok && prep.question, `${key}=${name}`).toBe(q);
+        // In a role's name and in a note (outside its own date), it still counts.
+        const finding = brief.findings[0]!;
+        const role = `${name} Host`;
+        const base = { finding: { ...finding, position: { ...finding.position!, name: role, interval: null } }, person_id: PEOPLE.riley, sunday: "2026-10-14" };
+        expect(templateDraft(base, cap.names, masked).role.sent, `role ${key}=${name}`).toBe("[Role]");
+        const plain = templateDraft({ ...base, finding: { ...base.finding, position: { ...base.finding.position!, name: "Greeter" } } }, cap.names, masked);
+        const leaked = acceptModelReply(`Hi [Volunteer A],\n\nCould you cover ${name} next week?\n\nThank you,\n[Your name]`, plain, cap.names);
+        expect(() => buildRewordRequest(leaked, "shorter", cap.names, masked), `note ${key}=${name}`).toThrow("A name was present in the draft request, so nothing was sent.");
+      }
+    }
+    // Sibling: a Check-Ins location named "June" must not protect a person's name "June Carter" in Ask.
+    const juneCap = { ...capture, names: { ...capture.names, "9901": "June Carter" }, labels: { ...capture.labels, "checkins_location:650": "June" } };
+    const juneBrief = buildSundayBrief(juneCap, rules, "2026-11-20T15:05:00Z");
+    const juneData: HarnessData = { capture: juneCap, brief: juneBrief, operations: null, decisions: [], rules, attention: null, granted: ["services"], mode: "live", connected: true };
+    const junePrep = prepareAgentQuestion(new HarnessSession(), juneData, "Is June Carter free in June?");
+    expect(junePrep.ok && junePrep.question).toMatch(/^Is \[Person \d+\] free in June\?$/u);
+    // Names with anything more ("Sunday Room", "Room 7", "Sunday +", "Sunday 晨光", "❶ Sunday") are still masked in Ask.
+    for (const real of ["Sunday Room", "Room 7", "Sunday +", "Sunday 晨光", "❶ Sunday"]) {
+      expect(placeSpans(`Is ${real} open?`, [real]).map(m => m.name), `placeSpans real ${real}`).toEqual([real]);
+      const cap = { ...capture, labels: { ...capture.labels, "checkins_location:650": real } };
+      const brief = buildSundayBrief(cap, rules, "2026-11-20T15:05:00Z");
+      const data: HarnessData = { capture: cap, brief, operations: null, decisions: [], rules, attention: null, granted: ["services"], mode: "live", connected: true };
+      const prep = prepareAgentQuestion(new HarnessSession(), data, `Is ${real} open?`);
+      expect(prep.ok && prep.question, `ask real ${real}`).toBe("Is [Room 1] open?");
+    }
   });
 });

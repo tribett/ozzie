@@ -5,7 +5,7 @@
 // Kept on this Mac only; the reason a person types is never sent anywhere.
 import { isTimeZone, localDate } from "./church-time.js";
 import type { ServingInterval } from "./coverage.js";
-import type { Finding, SundayBrief } from "./sunday-brief.js";
+import { cardKeys, everyCard, plainKey, savedCard, settledKey, type Finding, type LeadTime, type SundayBrief } from "./sunday-brief.js";
 
 export type DecisionChoice = "covered-outside" | "not-needed" | "lead-expected";
 export type DecidableKind = "needs-people" | "lead-missing";
@@ -18,7 +18,9 @@ export const REASON_MAX = 160;
 const MAX_DECISIONS = 200, MAX_EARLIER = 20;
 
 /** The source facts a decision was made against. Person ids only. */
-export interface DecisionFacts { remaining?: number; confirmed?: string[]; suggestions?: string[]; pending_leads?: string[] }
+export interface DecisionFacts { remaining?: number; confirmed?: string[]; suggestions?: string[]; pending_leads?: string[];
+  /** `pending_leads` are those at the decided time alone; in decisions saved before, everyone waiting to lead the team. */
+  timed?: true }
 export interface EarlierDecision { choice: DecisionChoice; reason: string; decided_at: string }
 export interface SundayDecision {
   key: string; kind: DecidableKind;
@@ -52,7 +54,7 @@ export function factsOf(finding: Finding): DecisionFacts {
     remaining: finding.remaining ?? 0, confirmed: sorted(finding.confirmed),
     suggestions: sorted(finding.people?.suggestions.map(p => p.person_id)),
   };
-  if (finding.kind === "lead-missing") return { pending_leads: sorted(finding.pending_leads) };
+  if (finding.kind === "lead-missing") return { pending_leads: sorted(finding.pending_leads), timed: true };
   return {};
 }
 
@@ -62,7 +64,7 @@ export function decide(finding: Finding, choice: DecisionChoice, reason: string,
   const text = reason.trim().replace(/\s+/g, " ");
   if (!text) throw new Error("Add a short reason first.");
   if (text.length > REASON_MAX) throw new Error(`Keep the reason shorter (${REASON_MAX} characters at most).`);
-  const earlier = previous && previous.key === finding.key
+  const earlier = previous && plainKey(previous.key) === plainKey(finding.key)
     ? [...previous.earlier, { choice: previous.choice, reason: previous.reason, decided_at: previous.decided_at }].slice(-MAX_EARLIER) : [];
   return {
     key: finding.key, kind: finding.kind,
@@ -88,33 +90,61 @@ export function changesSince(before: DecisionFacts, now: DecisionFacts): Change[
   return changes;
 }
 
+/** The same instant, or neither has one. */
+const sameTime = (a: ServingInterval | null | undefined, b: ServingInterval | null | undefined) =>
+  a && b ? Date.parse(a.starts_at) === Date.parse(b.starts_at) : !a && !b;
+/** Whether what a saved decision says is so of this card: its kind, at its time. One made while the time wasn't known says none. */
+const fits = (d: SundayDecision, kind: string, at: ServingInterval | null | undefined) => d.kind === kind && (!d.subject.interval || sameTime(d.subject.interval, at));
+/**
+ * The decision about a finding: one opening's, by its service, team, role (a lead is the team's) and time (Codex review 14,
+ * #5), told apart among the cards alone, never a filled role (review 15, #6; sunday-brief.ts savedCard).
+ * `couldBe`: whether a card can be the one it was made of. Where 0.18.1's key is another role's there too, filled now, the one
+ * left open is taken for it only while it reads as it did when it was decided (review 17, #4).
+ */
+const couldBe = (brief: SundayBrief, d: SundayDecision) => {
+  const mine = (k: string) => cardKeys(k).includes(d.key), is = (x: Finding) => fits(d, x.kind, x.position?.interval);
+  const filled = d.kind === "needs-people" && new Set(rolesOf(brief, d).filter(mine)).size > 1 && everyCard(brief).filter(c => mine(c.key) && is(c)).length === 1;
+  return (x: Finding) => is(x) && (!filled || !changesSince(d.facts, factsOf(x)).length && !changesSince(factsOf(x), d.facts).length);
+};
+/** Every role and lead there at a decision's time, by key, a filled one too. */
+const rolesOf = (brief: SundayBrief, d: SundayDecision) =>
+  [...brief.positions, ...(brief.leads ?? [])].flatMap(x => x.key && (!d.subject.interval || sameTime(x.interval, d.subject.interval)) ? [x.key] : []);
+function decisionFor(brief: SundayBrief, f: Finding, decisions: readonly SundayDecision[]): SundayDecision | null {
+  const theirs = decisions.filter(d => savedCard(everyCard(brief), d.key, couldBe(brief, d)) === f);
+  return theirs.find(d => d.key === f.key) ?? theirs.at(-1) ?? null;
+}
+
 function historyOf(brief: SundayBrief, d: SundayDecision): DecisionHistory | null {
   const team = brief.positions.filter(p => p.team_id === d.subject.team_id);
   const sourceIncomplete = brief.stale || brief.sources.failed.some(f => f.collection === "needed_positions" || f.collection === "team_members");
   const entry = (status: DecisionHistory["status"]): DecisionHistory => ({ decision: d, status, checked_at: brief.checked_at });
   if (d.kind === "lead-missing") {
-    if (team.some(p => p.lead === "confirmed")) return entry("source-confirmed");
+    // Its own time's lead, never another's (Codex review 14, #3; review 16); one that says no time is the team's.
+    const own = (brief.leads ?? []).filter(l => plainKey(l.key) === plainKey(d.key) && (!d.subject.interval || sameTime(l.interval, d.subject.interval)));
+    if (brief.leads ? own.length > 0 && own.every((l: LeadTime) => l.state === "covered") : team.some(p => p.lead === "confirmed")) return entry("source-confirmed");
     if (team.length && team.every(p => p.lead === "not-required")) return null; // the Church rule is off; nothing to show
     return entry(team.length || sourceIncomplete ? "couldnt-recheck" : "not-listed");
   }
-  const position = team.find(p => p.name === d.subject.name);
-  if (!position) return entry(sourceIncomplete ? "couldnt-recheck" : "not-listed");
+  // (Planning Center's roles say no time, so its one of the name is meant; another system's, only at the decided time.)
+  const named = team.filter(p => p.name === d.subject.name), at = named.filter(p => p.interval === undefined || !d.subject.interval || sameTime(p.interval, d.subject.interval));
+  const position = at.find(p => p.key === d.key) ?? at.find(p => p.remaining !== 0) ?? at[0];
+  if (!position) return entry(sourceIncomplete || named.length ? "couldnt-recheck" : "not-listed");
   if (position.remaining === 0) return entry(position.pending === 0 ? "source-confirmed" : "filled-pending");
   return entry("couldnt-recheck");
 }
 
 /** Lay the person's decisions over the latest check. */
 export function applyDecisions(brief: SundayBrief, decisions: readonly SundayDecision[]): DecidedBrief {
-  const byKey = new Map(decisions.map(d => [d.key, d]));
-  const seen = new Set<string>();
+  const seen = new Set<SundayDecision>();
   const items = brief.findings.map((finding): DecidedItem => {
-    const decision = byKey.get(finding.key);
-    if (!decision || decision.kind !== finding.kind) return { finding, state: "open", decision: null, changes: [] };
-    seen.add(decision.key);
-    const changes = changesSince(decision.facts, factsOf(finding));
+    const decision = decisionFor(brief, finding, decisions);
+    if (!decision) return { finding, state: "open", decision: null, changes: [] };
+    seen.add(decision);
+    // (A lead's decision saved before this update compares with everyone waiting to lead the team, as it was made.)
+    const changes = changesSince(decision.facts, { ...factsOf(finding), ...(!decision.facts.timed && finding.was?.pending_leads ? { pending_leads: sorted(finding.was.pending_leads) } : {}) });
     return { finding, state: changes.length ? "reopened" : "resolved", decision, changes };
   });
-  const history = decisions.filter(d => !seen.has(d.key)).flatMap(d => historyOf(brief, d) ?? []);
+  const history = decisions.filter(d => !seen.has(d)).flatMap(d => historyOf(brief, d) ?? []);
   return { items, history };
 }
 
@@ -127,8 +157,28 @@ export function openCount(view: DecidedBrief) {
   };
 }
 
-export const withDecision = (list: readonly SundayDecision[], d: SundayDecision) => [...list.filter(x => x.key !== d.key), d];
-export const withoutDecision = (list: readonly SundayDecision[], key: string) => list.filter(x => x.key !== key);
+/** The decisions as kept after this check, each under its card's own key (sunday-brief.ts settledKey); the same list when none changed. */
+export function settleDecisions(brief: SundayBrief, decisions: SundayDecision[]): SundayDecision[] {
+  const next = decisions.map(d => {
+    const key = settledKey(brief, d.key, couldBe(brief, d), rolesOf(brief, d));
+    return key === null || key === d.key ? d : { ...d, key };
+  });
+  return next.some((d, i) => d !== decisions[i]) ? next : decisions;
+}
+
+/** Every record but those of one card as it is now, whatever version kept them: none is left to take over from the one replaced or undone (Codex review 16, #9). */
+const without = (list: readonly SundayDecision[], key: string, kind: string, at: ServingInterval | null | undefined) =>
+  list.filter(x => !(cardKeys(key).includes(x.key) && fits(x, kind, at)));
+/** One kept under the same key that the card no longer fits (its role moved to another time) goes too, its reasons with the new one (review 18, #1). */
+export const withDecision = (list: readonly SundayDecision[], d: SundayDecision) => {
+  const rest = without(list, d.key, d.kind, d.subject.interval), moved = rest.filter(x => x.key === d.key);
+  const said = moved.flatMap(x => x.kind === d.kind ? [...x.earlier, { choice: x.choice, reason: x.reason, decided_at: x.decided_at }] : []);
+  const more = said.filter((e, i) => ![...d.earlier, ...said.slice(0, i)].some(x => x.decided_at === e.decided_at && x.reason === e.reason));
+  return [...rest.filter(x => x.key !== d.key), more.length ? { ...d, earlier: [...d.earlier, ...more].sort((a, b) => Date.parse(a.decided_at) - Date.parse(b.decided_at)).slice(-MAX_EARLIER) } : d];
+};
+/** `card`: the card it is taken off, which then comes back; without one, that record alone (a card no longer there). */
+export const withoutDecision = (list: readonly SundayDecision[], key: string, card?: Finding) =>
+  card ? without(list.filter(x => x.key !== key || !fits(x, card.kind, card.position?.interval)), card.key, card.kind, card.position?.interval) : list.filter(x => x.key !== key);
 
 const listOf = (ids: string[], nameOf: (id: string) => string) => {
   const names = ids.map(nameOf);

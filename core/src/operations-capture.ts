@@ -10,6 +10,7 @@ import { churchZone, localDate, localDay, planDate } from "./church-time.js";
 import { canonical } from "./operations-findings/rows.js";
 import type { Interval, OperationsResult, PairResolution, RequiredScope, SourceScope, WorkflowCard } from "./operations-findings/index.js";
 import { evaluateOperationsSources, type OperationsSources } from "./operations-source-integration.js";
+import { countedLine, type CountedLine } from "./kids-rules.js";
 import { isSourceInstant } from "./read-result.js";
 import { isOperationsRead, LIVE_CHECK_VALID_MS, type RoomRuleSetting, type SundayCapture, type SundayRead, type SundayRules } from "./sunday-capture.js";
 import {
@@ -30,6 +31,16 @@ export interface OperationsOptions {
    * that day's room bookings are the earlier service's and are left out here altogether. Default: included.
    */
   rooms?: boolean;
+  /**
+   * `false` for the church's follow-ups alone, of a check of a service that has passed: with none of its Groups reads
+   * given, its lines name no group meetings either. Default: included.
+   */
+  groups?: boolean;
+  /**
+   * The whole check `capture` is given a part of: the part goes out of date with it, by the earliest read of them all, as
+   * the page that shows the whole check says. Default: `capture` itself.
+   */
+  whole?: SundayCapture;
 }
 /** Someone scheduled on this plan whose group meets while they serve. A schedule fact, "Worth a look". */
 export interface GroupMeeting {
@@ -48,6 +59,8 @@ export interface SundayOperations {
   group_meetings: GroupMeeting[];
   /** The "What I didn't check" lines for rooms, follow-ups and group meetings. */
   not_checked: string[];
+  /** Those that count people, with whom: several services' are counted together (kids-rules.ts joinLines). */
+  counted?: CountedLine[];
   /** A live check older than LIVE_CHECK_VALID_MS: nothing about rooms, follow-ups or group meetings is shown. */
   stale: boolean;
   /**
@@ -60,6 +73,8 @@ export interface SundayOperations {
   checked_at: string | null;
   /** Findings the person's Church rules set aside, by kind and stable key, and which entry did. Absent when none. */
   hidden?: { kind: string; key: string; entry: StopEntry | CorrectionEntry }[];
+  /** The group meetings among those, so a kids team's answer can tell whose they are (compose.ts). Local only. Absent when none. */
+  meetings_aside?: GroupMeeting[];
 }
 
 /**
@@ -424,7 +439,7 @@ function followUpsPart(ctx: Context): Part {
   return part({ lines, evaluations, read: all.filter(answered), complete: !lines.length });
 }
 
-function groupsPart(ctx: Context): { meetings: GroupMeeting[]; lines: string[]; off: boolean; absent: boolean } {
+function groupsPart(ctx: Context): { meetings: GroupMeeting[]; lines: string[]; counted?: CountedLine[]; off: boolean; absent: boolean; whole?: boolean; missing?: ReadonlySet<string> } {
   const memberships = ctx.reads("groups_person_memberships"), events = ctx.reads("groups_group_events");
   if (![...memberships, ...events].length) return { meetings: [], lines: [], off: false, absent: true };
   if ([...memberships, ...events].every(r => r.outcome === "not-requested")) return { meetings: [], lines: [], off: true, absent: false };
@@ -432,33 +447,41 @@ function groupsPart(ctx: Context): { meetings: GroupMeeting[]; lines: string[]; 
   if (!ctx.zone) return { meetings: [], lines: [], off: false, absent: false };
   const { day } = ctx;
   const serviceReads = (collection: string) => ctx.capture.reads.filter(r => r.collection === collection && r.outcome === "ok");
-  const times = new Map<string, Interval>();
+  const times = new Map<string, Interval>(), notService = new Set<string>();
   for (const row of bodyRows(serviceReads("plan_times"))) {
     const id = rowId(row, "PlanTime"), starts_at = instant(attr(row, "starts_at")), ends_at = instant(attr(row, "ends_at"));
     if (id && starts_at && ends_at && ms(starts_at) < ms(ends_at)) times.set(id, { starts_at, ends_at });
+    if (id && ["rehearsal", "other"].includes(String(attr(row, "time_type")))) notService.add(id);
   }
   const problems = new Map<string, Set<string>>();
-  const problem = (reason: string, person: string) => problems.set(reason, (problems.get(reason) ?? new Set()).add(person));
+  // `missing`: the teams of each serving whose meetings aren't known, never the person's others at a time that was read (Codex review 27, #1).
+  const missing = new Set<string>(), teamsOf = new Map<string, Set<string>>();
+  const problem = (reason: string, person: string, teams: Iterable<string> = teamsOf.get(person) ?? []) => { problems.set(reason, (problems.get(reason) ?? new Set()).add(person)); for (const t of teams) missing.add(t); };
   // People confirmed or pending on this plan, with their serving times on the church-local Sunday.
   const serving = new Map<string, GroupMeeting["serving"]>();
   for (const row of bodyRows(serviceReads("team_members"))) {
     const person = link(row, "person"), status = attr(row, "status");
     const confirmed = status === "C" || status === "Confirmed", pending = status === "U" || status === "Unconfirmed";
     if (row.type !== "PlanPerson" || !isId(person) || (!confirmed && !pending)) continue;
-    const ids = links(row, "times");
+    const ids = links(row, "times"), team = link(row, "team") ?? "";
     const intervals = ids?.map(id => times.get(id)) ?? [];
-    if (!ids?.length || intervals.some(i => !i) || !day) { problem(day ? "their serving time couldn't be confirmed" : REASON.missing, person); continue; }
+    if (!ids?.length || intervals.some(i => !i) || !day) { problem(day ? "their serving time couldn't be confirmed" : REASON.missing, person, [team]); continue; }
     const today = (intervals as Interval[]).filter(i => intersects(i, day));
+    // Serving a service on another day of the plan (a rehearsal or set-up is none): only its own day's meetings are read, so theirs aren't known (Codex review 6, M8).
+    if (ids.some((id, n) => !notService.has(id) && !intersects((intervals as Interval[])[n]!, day))) missing.add(team);
     if (!today.length) continue;
+    teamsOf.set(person, (teamsOf.get(person) ?? new Set()).add(team));
     const position = typeof attr(row, "team_position_name") === "string" ? attr(row, "team_position_name") as string : null;
     serving.set(person, [...(serving.get(person) ?? []), ...today.map(interval => ({ position, status: confirmed ? "confirmed" as const : "pending" as const, interval }))]);
   }
+  const read = day !== null && stateOf(ctx.reads("team_members")) === "ok" && stateOf(ctx.reads("plan_times")) === "ok";
   const meetings: GroupMeeting[] = [];
   for (const [person, assignments] of serving) {
     const mine = memberships.filter(r => r.groups_person_id === person);
     // A memberships read that came back refused, partial or failed is named by the brief
     // ("Groups for N people: ..."); one never made is named here.
     if (stateOf(mine) === "missing") problem(REASON.missing, person);
+    else if (stateOf(mine) !== "ok") teamsOf.get(person)!.forEach(t => missing.add(t));
     const groups = unique(bodyRows(mine).filter(r => { const who = link(r, "person"); return r.type === "Membership" && (who === undefined || who === person); })
       .map(r => link(r, "group")).filter(isId));
     const found: Interval[] = [], used: SundayRead[] = [...mine];
@@ -478,8 +501,8 @@ function groupsPart(ctx: Context): { meetings: GroupMeeting[]; lines: string[]; 
     meetings.push({ person_id: person, serving: assignments.filter(a => found.some(m => intersects(a.interval, m))),
       meetings: found.sort((a, b) => ms(a.starts_at) - ms(b.starts_at)), checked_at: earliest([...used, ...serviceReads("team_members"), ...serviceReads("plan_times")]) ?? ctx.evaluated_at });
   }
-  const lines = [...problems].map(([reason, people]) => `Group meetings for ${plural(people.size, "person", "people")}: ${reason}.`);
-  return { meetings: meetings.sort((a, b) => a.person_id < b.person_id ? -1 : 1), lines, off: false, absent: false };
+  const counted = [...problems].map(([reason, people]) => countedLine("Group meetings for ", people, "person", "people", `: ${reason}.`)), lines = counted.map(c => c.line);
+  return { meetings: meetings.sort((a, b) => a.person_id < b.person_id ? -1 : 1), lines, counted, off: false, absent: false, whole: read && !missing.size, ...(read ? { missing } : {}) };
 }
 
 function merge(results: OperationsResult[]): OperationsResult | null {
@@ -518,6 +541,10 @@ const PARTS_READ = new WeakMap<SundayOperations, readonly OperationsPart[]>();
  * out of date), found something or not: the only parts whose absence of findings means none (desktop Today, FLO-3488 F3).
  */
 export const partsReadWhole = (ops: SundayOperations | null): readonly OperationsPart[] => (ops && PARTS_READ.get(ops)) ?? [];
+/** Each evaluated check whose own day's group meetings were read in full for everyone serving. Never part of the result. */
+const GROUPS_READ = new WeakMap<SundayOperations, true>();
+/** Whether this check read the group meetings of everyone serving in full, and isn't out of date: only then does finding none mean there are none. */
+export const groupsReadWhole = (ops: SundayOperations | null): boolean => ops !== null && GROUPS_READ.has(ops);
 /** Each check's parts that were part of it (not left out, off or never requested) but not read and evaluated in full. */
 const PARTS_UNREAD = new WeakMap<SundayOperations, readonly OperationsPart[]>();
 /**
@@ -527,6 +554,15 @@ const PARTS_UNREAD = new WeakMap<SundayOperations, readonly OperationsPart[]>();
  */
 export const partsUnread = (ops: SundayOperations | null): readonly OperationsPart[] => (ops && PARTS_UNREAD.get(ops)) ?? [];
 const unreadOf = (out: SundayOperations, parts: readonly OperationsPart[]) => { PARTS_UNREAD.set(out, parts); return out; };
+/** Each check whose group meetings were part of it and weren't read for everyone serving, and on which teams (null: not known). Never part of the result. */
+const GROUPS_UNREAD = new WeakMap<SundayOperations, ReadonlySet<string> | null>();
+/** Whether this check set out to read group meetings and couldn't read them all, or all of those while `teams` serve (as partsUnread, for groups). */
+export const groupsUnread = (ops: SundayOperations | null, teams?: ReadonlySet<string>): boolean => {
+  const of = ops && GROUPS_UNREAD.get(ops);
+  return of !== undefined && of !== null && teams ? [...of].some(t => teams.has(t)) : ops !== null && GROUPS_UNREAD.has(ops);
+};
+/** Whether a check set out to read group meetings at all. */
+export const groupsTried = (capture: SundayCapture) => capture.reads.some(r => r.collection.startsWith("groups_") && r.outcome !== "not-requested");
 /**
  * Whether this check read its plan's church-local day of room bookings in full and checked them (no part off, refused,
  * partial, unreadable or unevaluated), judged as of the check itself.
@@ -550,11 +586,15 @@ export function sundayOperations(capture: SundayCapture, rules: SundayRules, opt
   if (!capture.reads.some(isOperationsRead)) return null;
   const withRooms = options.rooms !== false, withFollowUps = options.followUps !== false;
   // What this check holds, in the words its lines say them: all three, as always, unless a part is left out (options).
-  const held = partsText([...(withRooms ? ["rooms"] : []), ...(withFollowUps ? ["follow-ups"] : []), "group meetings"]);
+  const held = partsText([...(withRooms ? ["rooms"] : []), ...(withFollowUps ? ["follow-ups"] : []), ...(options.groups !== false ? ["group meetings"] : [])]);
   const empty = { result: null, labels: {}, group_meetings: [], stale: false, clear: [], checked_at: null };
   const evaluated_at = capture.kind === "recording" ? capture.completed_at : options.now ?? capture.completed_at;
-  if (!instant(evaluated_at)) return unreadOf({ ...empty, not_checked: [`${held} couldn't be checked, so nothing about them is shown.`] },
-    [...(withRooms ? ["rooms" as const] : []), ...(withFollowUps ? ["follow-ups" as const] : [])]);
+  if (!instant(evaluated_at)) {
+    const none = unreadOf({ ...empty, not_checked: [`${held} couldn't be checked, so nothing about them is shown.`] },
+      [...(withRooms ? ["rooms" as const] : []), ...(withFollowUps ? ["follow-ups" as const] : [])]);
+    if (groupsTried(capture)) GROUPS_UNREAD.set(none, null);
+    return none;
+  }
   // The church's own zone decides its local Sunday: Services' plan sort_date is local wall-clock time, so its date is that Sunday.
   const church = churchZone(capture);
   const zone = church.zone;
@@ -574,7 +614,7 @@ export function sundayOperations(capture: SundayCapture, rules: SundayRules, opt
   const rooms = withRooms ? roomsPart(ctx, roomRules(rules)) : left;
   const followUps = withFollowUps ? followUpsPart(ctx) : left;
   const groups = groupsPart(ctx);
-  const opsTimes = capture.reads.filter(r => isOperationsRead(r) && r.outcome !== "not-requested");
+  const opsTimes = (options.whole ?? capture).reads.filter(r => isOperationsRead(r) && r.outcome !== "not-requested");
   const first = earliest(opsTimes);
   const stale = capture.kind === "live" && !!first && ms(evaluated_at) >= ms(first) + LIVE_CHECK_VALID_MS;
   const attempted = ([["rooms", rooms], ["follow-ups", followUps]] as const).filter(([, p]) => !p.off && !p.absent).map(([k]) => k);
@@ -589,8 +629,12 @@ export function sundayOperations(capture: SundayCapture, rules: SundayRules, opt
   // An out-of-date check shows its out-of-date state only: no results, no meetings, nothing clear.
   // Another service's part says it without "check … out of date", which only the first service's own whole sentence may
   // carry past the background-check wording guard (fixed/background-wording.json ozzies_own).
-  if (stale) return unreadOf({ ...empty, stale, not_checked: unique([...lines, withRooms && withFollowUps
-    ? "Rooms, follow-ups and group meetings: this check is out of date, so they aren't shown." : `${held} aren't shown: they were read more than 30 minutes ago.`]) }, attempted);
+  if (stale) {
+    const old = unreadOf({ ...empty, stale, not_checked: unique([...lines, withRooms && withFollowUps
+      ? "Rooms, follow-ups and group meetings: this check is out of date, so they aren't shown." : `${held} aren't shown: they were read more than 30 minutes ago.`]) }, attempted);
+    if (!groups.off && !groups.absent) GROUPS_UNREAD.set(old, null);
+    return old;
+  }
   const needZone = [...(!rooms.off && !rooms.absent ? ["room bookings"] : []), ...(!groups.off && !groups.absent ? ["group meetings"] : [])];
   if (church.problem && needZone.length) lines.push(`${ZONE[church.problem]}, so ${needZone.join(" and ")} weren't checked.`);
 
@@ -627,11 +671,13 @@ export function sundayOperations(capture: SundayCapture, rules: SundayRules, opt
   const groupReads = withRooms && withFollowUps ? [] : ["groups_person_memberships", "groups_group_events"].flatMap(ctx.reads).filter(answered);
   const out: SundayOperations = {
     result: result && kept.hidden.length ? { ...result, findings: kept.shown } : result, labels: ctx.labels, group_meetings: meetings.shown,
-    not_checked: unique(lines), stale: false,
+    not_checked: unique(lines), stale: false, ...(groups.counted?.length ? { counted: groups.counted } : {}),
     clear: complete && !found ? checked : [], checked_at: earliest([...rooms.read, ...followUps.read, ...groupReads]),
-    ...(hidden.length ? { hidden } : {}),
+    ...(hidden.length ? { hidden } : {}), ...(meetings.hidden.length ? { meetings_aside: meetings.hidden.map(h => h.item) } : {}),
   };
   if (withRooms && checked.includes("rooms")) ROOMS_READ.set(out, true);
+  if (groups.whole) GROUPS_READ.set(out, true);
+  else if (!groups.off && !groups.absent) GROUPS_UNREAD.set(out, groups.missing ?? null);
   PARTS_READ.set(out, checked);
   PARTS_UNREAD.set(out, attempted.filter(k => !checked.includes(k)));
   return out;

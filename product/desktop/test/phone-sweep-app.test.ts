@@ -155,6 +155,9 @@ let unmount: (() => Promise<void>) | null = null;
 beforeEach(() => {
   vi.resetModules();
   vi.useFakeTimers({ shouldAdvanceTime: true });
+  // Before the fictional church's Sunday (one whose day has passed counts nowhere, issue 229), its reads two hours old, so
+  // out of date as on any later day: no number on the Today tab.
+  vi.setSystemTime(new Date("2026-11-20T17:05:00Z"));
   kept.clear(); native.saved.clear(); native.sent = []; native.status = null; native.helpPages = []; native.helpFails = false;
   back.handler = null; back.registered = 0; native.changesOn = false; native.jobs = [];
 });

@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(() => new Promise(() => {})) }));
 import { buildSundayBrief } from "../../../core/src/sunday-brief.js";
 import { decide } from "../../../core/src/sunday-decisions.js";
-import { nov22Capture } from "../../../core/src/fictional-sunday.js";
+import { nov22Capture, TEAMS } from "../../../core/src/fictional-sunday.js";
 import { withFictionalOperations } from "../../../core/src/fictional-operations.js";
 import { sundayOperations } from "../../../core/src/operations-capture.js";
 import { buildSystemBrief } from "../../../core/src/church-systems/brief.js";
@@ -135,6 +135,21 @@ describe("the people on the plans", () => {
     expect(people[1]!.target).toEqual({ to: "card", key: input.services[0]!.brief.findings.find(f => f.position?.name === "Nursery" && f.kind === "needs-people")!.key });
     // A role finds the people on it.
     expect(titlesIn(input, "nursery", "people")).toEqual(["Blake Ashgrove"]);
+  });
+
+  it("a missing lead is of the lead's own role, never of the role it is placed beside (Codex review 19, #5)", () => {
+    const capture = nov22Capture(), led = { ...rules, sundayLeads: [{ team_id: TEAMS.nursery, lead_position: "Nursery Lead" }] };
+    const target = (role: string) => {
+      const c = { ...capture, reads: capture.reads.map(r => r.collection === "team_members" ? { ...r, body: { ...r.body!, data: (r.body!.data as { attributes: Record<string, unknown> }[]).map(m =>
+        m.attributes.team_position_name === "Nursery" ? { ...m, attributes: { ...m.attributes, team_position_name: role, status: role === "Nursery" ? "C" : "U" } } : m) } } : r) };
+      const brief = buildSundayBrief(c, led, c.completed_at, true), lead = brief.findings.find(f => f.kind === "lead-missing")!;
+      expect(lead.position!.name).toBe("Nursery");
+      const items = findItems(base({ services: [{ ...pcService(null, c), brief: { ...brief, findings: [lead] } }] }));
+      return [items.find(i => i.group === "people" && i.other.includes(role))!.target, { to: "card", key: lead.key }];
+    };
+    expect(target("Nursery")[0]).toEqual({ to: "page", page: "sunday" });
+    const [to, card] = target("Nursery Lead");
+    expect(to).toEqual(card);
   });
 
   it("are in one fixed order, not ranked: on a role with something to decide first, then A to Z, whatever matched better", () => {

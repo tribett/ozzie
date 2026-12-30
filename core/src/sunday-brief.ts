@@ -1,10 +1,10 @@
 // Builds the Sunday readiness brief shown to a ministry leader. Pure and name-free:
 // findings carry person ids; the desktop view resolves names locally at render time.
-import { evaluateCoverage, type CandidateAssessment, type CoverageResult, type PositionAssessment, type ServingInterval } from "./coverage.js";
+import { covering, evaluateCoverage, type CandidateAssessment, type CoverageIssue, type CoverageResult, type PositionAssessment, type ServingInterval } from "./coverage.js";
 import { churchTimeZone, planDate, planStart } from "./church-time.js";
-import { plainIssues, roleFacts } from "./coverage-words.js";
+import { plainIssues, roleFacts, roleGaps, type RoleGap } from "./coverage-words.js";
 import { applyFeedback, briefTarget, feedbackOf, type CorrectionEntry, type StopEntry } from "./finding-feedback.js";
-import { kidsFindings, unique } from "./kids-rules.js";
+import { countedLine, kidsFindings, unique, type CountedLine } from "./kids-rules.js";
 import { captureToCoverage, isChurchRead, isKidsRead, isOperationsRead, LIVE_CHECK_VALID_MS, ORGANIZATION_COLLECTION, servingStreaks, type SundayCapture, type SundayRead, type SundayRules } from "./sunday-capture.js";
 import type { DecidedBrief } from "./sunday-decisions.js";
 import type { SundayOperations } from "./operations-capture.js";
@@ -30,10 +30,26 @@ export interface Finding {
   confirmed?: string[];
   /** People scheduled to lead who haven't accepted yet (lead-missing). */
   pending_leads?: string[];
+  /**
+   * What a card kept before this update was kept by, where that isn't what it is now (asBefore; Codex review 14): every one
+   * of the team's unanswered leads, whatever their time; and the opening's time an unanswered request was put at. On this
+   * Mac only: never a fact, and never to a model.
+   */
+  was?: { pending_leads?: string[]; interval?: ServingInterval | null };
+  /** Every service time it is open at, where that is more than one, so its position names none (or only the first; mayBeAt). */
+  covers?: ServingInterval[];
+  /** Its team's lead is judged at more than one time, so a line that names no time says which (leadTime). Never a fact. */
+  several?: true;
+  /** No one is down to lead then, but someone is at another of its team's times, confirmed or not: never said as no one without the hour (Codex review 25, #4). */
+  led_elsewhere?: true;
   /** Team leaders Planning Center lists for this team: oversight, not a Sunday assignment. Absent when that read didn't complete. */
   leaders?: string[];
+  /** `why` as this check alone has it, where another service's check took a line from it (kids-rules.ts anyoneAcross): no new fact, so no print takes it (ownWords). */
+  why_alone?: string[];
   /** Each part of Planning Center that wasn't fully read, in plain words (worth-a-look). */
   unread?: string[];
+  /** A part of the check: each thing it couldn't count, with its role, on this Mac only (compose.ts kidsAnswer). */
+  role_gaps?: RoleGap[];
   /**
    * worth-a-look, when its only reasons are facts about roles as the system lists them (a role not tied to a service time,
    * no number needed, an answer that can't be read) and no read failed, nothing is unread and the check is current: how
@@ -132,7 +148,22 @@ export const unnumberedRoster = (brief: Pick<SundayBrief, "roster"> | null | und
 export const rosterNeedsYou = (roster: Roster): RosterRole[] =>
   roster.roles.filter(r => r.waiting.length > 0 || (r.yes.length === 0 && r.unknown.length === 0));
 /** One scheduled position as read, so a filled gap can be told apart from a person's decision. */
-export interface PositionStatus { team_id: string; name: string; remaining: number | null; pending: number; lead: PositionAssessment["lead"] }
+export interface PositionStatus { team_id: string; name: string; remaining: number | null; pending: number; lead: PositionAssessment["lead"];
+  /** Its opening's key (needKey) and its one service time, where the system gives each role an id of its own (Codex review 14, #5): never on Planning Center. */
+  key?: string; interval?: ServingInterval | null;
+  /** On Planning Center: when the time its card says starts, for what was said of it while it was open (finding-feedback.ts settleCorrections). */
+  at?: string | null;
+  /** The ids of its own findings, where it is on the plan only because its team's lead is scheduled in it: 0.18.1 had no such role (Codex review 23, #4). */
+  lead_only?: string[] }
+/**
+ * One team's scheduled lead at one service time it serves, where its Church rules ask for one (coverage.ts LeadAssessment):
+ * what every surface reads for who leads when (Codex review 14). `role`: the lead position's own name; `beside`: the role
+ * its card is said beside; `pending`: who is scheduled to lead then and hasn't accepted, by id.
+ */
+export interface LeadTime {
+  key: string; team_id: string; role: string; beside: string; interval: ServingInterval | null;
+  state: "covered" | "uncovered" | "unknown"; pending: string[];
+}
 /**
  * What left a check read in part when each of it stands from check to check, so checking again won't clear it (owner
  * decisions 2026-12-09, issues 76 and 96), by Planning Center person id only, never a name, each list sorted. A phone
@@ -146,6 +177,36 @@ export interface StandingGaps {
   blockouts_other: string[];
   /** People on a kids team whose background check is a gap that stands (kids-rules.ts `standing`). */
   background_checks: string[];
+}
+/**
+ * Read in part by more than repeating blockouts, which alone leave a headline as it was (owner decision): a blockout whose
+ * times couldn't be read, or a background check, so "nothing needs a decision" is never said plainly (Codex review 7, #11).
+ */
+export const readShort = (b: Pick<SundayBrief, "partial" | "only_repeating">): boolean => b.partial === true && !b.only_repeating;
+/**
+ * What a check can have none of: an open role, a missing lead, an unanswered request, a check-in. `answers` are the requests
+ * and the scheduled leads who haven't accepted, each of which is a count of its own (Codex review 14, #10).
+ */
+export type NoneOf = "needs" | "leads" | "answers" | "weeks" | "requests" | "lead-answers";
+/**
+ * Whether the check itself leaves it unknown that there is none of `kind` among the findings `of` picks: held back, an
+ * answer it couldn't read, one set aside on this Mac, or a role it couldn't count. The one place every sentence that says
+ * there is none asks (Codex review 13, #M1 to #M3); its reads are the caller's to judge (the page says "in what was read",
+ * Ask asks tools.ts coveredBy). What a leader settled with a decision isn't set aside: it is settled.
+ */
+export function leftUnknown(brief: Pick<SundayBrief, "held" | "hidden" | "uncarded" | "findings" | "positions" | "leads"> & { answers_unread?: true | undefined; weeks_unread?: true | undefined },
+  kind: NoneOf, of: (f: Finding) => boolean = () => true): boolean {
+  if (brief.held || brief.answers_unread || kind === "weeks" && brief.weeks_unread) return true;
+  const aside = [...(brief.hidden ?? []).map(h => h.finding), ...brief.uncarded?.aside ?? []].filter(of);
+  // A lead set aside leaves its time unknown only while no one confirmed covers it (Codex review 14, #8).
+  const covered = new Set((brief.leads ?? []).filter(l => l.state === "covered").map(l => l.key));
+  const request = (f: Finding) => f.kind === "pending", waiting = (f: Finding) => f.kind === "lead-missing" && !!f.pending_leads?.length;
+  const set: Record<NoneOf, (f: Finding) => boolean> = { needs: f => f.kind === "needs-people",
+    leads: f => f.kind === "lead-missing" && !covered.has(f.key) || f.kind === "lead-unverified",
+    answers: f => request(f) || waiting(f), requests: request, "lead-answers": waiting, weeks: f => f.kind === "streak" };
+  return aside.some(set[kind]) || kind === "leads" && brief.findings.some(f => f.kind === "lead-unverified" && of(f))
+    || kind === "needs" && (brief.positions.some(p => p.remaining === null)
+      || brief.findings.some(f => f.kind === "worth-a-look" && !f.stale && !!f.role_gaps?.length && of(f)));
 }
 export interface SundayBrief {
   mode: SundayCapture["kind"] | "fictional";
@@ -184,6 +245,10 @@ export interface SundayBrief {
    * (a phone forgets a skipped finding only after a check without this, phone-skips.ts). Absent on a whole check.
    */
   partial?: true;
+  /** Someone's answer on this service couldn't be read, so no request, open role or lead is said to be none (leftUnknown). */
+  answers_unread?: true;
+  /** An answer in a confirmed person's other schedules couldn't be read, so nobody is said to have not reached the weeks. */
+  weeks_unread?: true;
   /**
    * Of `partial`, a People background-check read for someone scheduled on a kids team was made and didn't finish: it took
    * too long, was cut short, or Planning Center failed or was busy (kids-rules.ts `unfinished`). Those reads aren't
@@ -195,6 +260,13 @@ export interface SundayBrief {
    */
   background_checks_unfinished?: true;
   /**
+   * With background checks on: this check's kids teams don't bear out "no current background checks for anyone on your kids
+   * teams", so several services' checks together never say it (kids-rules.ts anyoneAcross). Never reaches a model.
+   */
+  kids_checks_not_all_missing?: true;
+  /** Of `partial`, when all that wasn't read whole is repeating blockouts (readShort). */
+  only_repeating?: true;
+  /**
    * Of `partial`, when every part not read whole is a gap that stands from check to check (StandingGaps): a scheduled
    * person's blockouts that couldn't be checked, a background check that stands (kids-rules.ts `standing`). Absent while
    * anything else left the check read in part (a read that failed, a background-check read that may finish next time or
@@ -203,12 +275,20 @@ export interface SundayBrief {
    * (kids-rules.ts `forModels`).
    */
   standing_gaps?: StandingGaps;
-  sources: { reads: number; failed: { collection: string; outcome: string }[] };
+  sources: { reads: number; failed: FailedRead[] };
   findings: Finding[];
   /** Findings the person's Church rules set aside ("Stop flagging this", "This isn't right"), and which entry did. Absent when none. */
   hidden?: { finding: Finding; entry: StopEntry | CorrectionEntry }[];
+  /** Requests with no answer that no card shows. Absent when every one has its card. */
+  uncarded?: Uncarded;
+  /** The whole check waits on something (a church system's time zone), so nothing is counted from it: no count of none. */
+  held?: true;
   positions: PositionStatus[];
+  /** Each team's lead at each service time, where Church rules ask for one. Absent when none does. */
+  leads?: LeadTime[];
   not_checked: string[];
+  /** The `not_checked` lines that count people or teams, with whom: several services' are counted together (kids-rules.ts joinLines). */
+  counted?: CountedLine[];
   /** A church system's service, role by role (Roster); absent for Planning Center. */
   roster?: Roster;
   /**
@@ -218,8 +298,97 @@ export interface SundayBrief {
   not_checked_more?: string[];
 }
 
-export const needKey = (team_id: string, name: string) => JSON.stringify(["need", team_id, name]);
-export const leadKey = (team_id: string) => JSON.stringify(["lead", team_id]);
+/**
+ * A read that didn't complete, by its fixed name, and whose it was where a sentence rests on that alone (Codex review 12,
+ * #M6, #M7): `team_id`, the team whose list it was; `confirmed: false`, the other schedules of someone not confirmed here,
+ * which no check-in rests on. On this Mac only: never to a model, a shared copy, Siri or a saved file.
+ */
+export interface FailedRead { collection: string; outcome: string; team_id?: string; confirmed?: false }
+/**
+ * Requests Planning Center holds with no answer that no card shows, because the check is out of date or read in part, or
+ * another lead has accepted: Ask and its copies count and list them all the same (Codex review 12, #M3, #M5). `aside`:
+ * those a Church rule sets aside, counted and never listed. Ids only.
+ */
+export interface Uncarded { listed: Finding[]; aside: Finding[] }
+
+/**
+ * Whether a role's team list didn't come through, so nothing is said of who else is on it (Codex review 12, #M6): that
+ * team's own read, or any of the kind where whose isn't known (another system's group members).
+ */
+export const teamUnlisted = (brief: Pick<SundayBrief, "sources">, f: { position?: { team_id?: string | undefined } | null | undefined }): boolean =>
+  brief.sources.failed.some(x => (x.collection === "team_position_assignments" || x.collection === "b1.group_members")
+    && (x.team_id === undefined || x.team_id === f.position?.team_id));
+
+/** `id`: the system's own id for the role, wherever it gives one: a team can have two roles of one name (Codex review 14, #5). */
+export const needKey = (team_id: string, name: string, id?: string) => JSON.stringify(["need", team_id, name, ...(id === undefined ? [] : [id])]);
+/** `at`: when the time it is for starts, always in a card's own key, so another time coming or going, or a later end, changes none (Codex review 15, #5; 18, #3). */
+export const leadKey = (team_id: string, at?: Pick<ServingInterval, "starts_at"> | null) => JSON.stringify(["lead", team_id, ...timePart(at)]);
+const timePart = (at: Pick<ServingInterval, "starts_at"> | null | undefined) => at === undefined ? [] : [at?.starts_at ?? null];
+/** The time a lead's card is for, where its team has more than one, so a line that names no time can say which (Codex review 14, #3). */
+export const leadTime = (f: Finding): ServingInterval | null => f.several ? f.position?.interval ?? null : null;
+/** Whether someone is scheduled to lead then and hasn't accepted: never said as no one scheduled (Codex review 14, #9). */
+export const leadWaiting = (f: Finding): boolean => f.kind === "lead-missing" && !!f.pending_leads?.length;
+/** The role a finding is of: a lead's is its lead's own, never the role its card is placed beside (Codex review 19, #5). */
+export const roleOfFinding = (brief: Pick<SundayBrief, "leads">, f: Finding): string | undefined =>
+  (f.kind === "lead-missing" || f.kind === "lead-unverified" ? brief.leads?.find(l => l.team_id === f.position?.team_id)?.role : undefined) ?? f.position?.name;
+/** How many parts of a key say what it is of: the rest say which of several openings (needKey, leadKey). */
+const KEY_PARTS: Readonly<Record<string, number>> = { need: 3, lead: 2, "lead-unverified": 2 };
+/** A finding's key as it was before a role's own id and a lead's time were in it (needKey, leadKey). */
+export function plainKey(key: string): string {
+  try {
+    const parts: unknown = JSON.parse(key);
+    if (!Array.isArray(parts)) return key;
+    if (parts[0] === "service" && parts.length === 3 && typeof parts[2] === "string") return JSON.stringify([parts[0], parts[1], plainKey(parts[2])]);
+    const n = typeof parts[0] === "string" && Object.hasOwn(KEY_PARTS, parts[0]) ? KEY_PARTS[parts[0]]! : parts.length;
+    return parts.length > n ? JSON.stringify(parts.slice(0, n)) : key;
+  } catch { return key; }
+}
+/**
+ * Every key a card may be kept under, its own first: the one function that a saved choice, a shown number, a badge, a kept
+ * check and a held notice are all looked up, replaced and removed by (Codex review 16, #8 to #10).
+ */
+export const cardKeys = (key: string): string[] => [...new Set([key, plainKey(key)])];
+/**
+ * A finding as the app before this update had it (Finding `was`), for a print of its facts (phone-skips.ts, check-digest.ts):
+ * a card kept then still prints the same, so it stays as the person left it.
+ */
+export function asBefore(f: Finding): Finding {
+  const { was = {}, ...rest } = f;
+  delete rest.covers; delete rest.several; delete rest.led_elsewhere;
+  return { ...rest, key: plainKey(f.key), ...(was.pending_leads ? { pending_leads: was.pending_leads } : {}),
+    ...(was.interval !== undefined && f.position ? { position: { ...f.position, interval: was.interval } } : {}) };
+}
+
+/**
+ * The one card a saved choice is of (Codex review 15, #4 to #6): the card of its own key; else, for one kept by an earlier
+ * version's key, which says neither the role's own id nor a lead's time, the only card that what it says (`fits`) is so of.
+ * Where two are, neither: which it was made for isn't known. `cards`: all the person could have seen (everyCard).
+ */
+export function savedCard<T extends { key: string }>(cards: readonly T[], key: string, fits: (card: T) => boolean): T | undefined {
+  const own = cards.filter(c => cardKeys(c.key).includes(key) && fits(c));
+  return own.find(c => c.key === key) ?? (own.length === 1 ? own[0] : undefined);
+}
+/** A check's cards, those Church rules set aside among them. */
+export const everyCard = (b: Pick<SundayBrief, "findings" | "hidden">): Finding[] => [...b.findings, ...(b.hidden ?? []).map(h => h.finding)];
+/** An issue that leaves some of the plan's coverage untold, for its Worth a look card: not one of who could help, or of a lead, which has its own. */
+export const isGap = (i: CoverageIssue): boolean => i.person_id === null && i.code !== "observation-unverified" && i.code !== "lead-unverified";
+const CARD_READS = /^(?:plan_times|needed_positions|team_members|b1\.(?:plans|times|positions|assignments)|breeze\.(?:events|roles|volunteers))$/u;
+/** Whether this check read every role and who is on it, so one it doesn't have is gone from the plan. */
+export const rolesRead = (b: Pick<SundayBrief, "sources">): boolean => !b.sources.failed.some(f => CARD_READS.test(f.collection));
+/**
+ * The key a saved choice is kept under once a live check read every role and who is on it (Codex review 16): one an earlier version kept
+ * takes the key of the one card it can be of, so it is never taken as said of another like it that comes later. Where two
+ * fit or none does, it gets a key no card has, for good. `gone`: with no card of its own there now, the roles or leads it can be
+ * of, a filled one too, so it waits for its own and is never lost for another's that is open (Codex review 17, #4).
+ * `older`: what it says shows an earlier version kept it, where the key alone doesn't (Planning Center's roles have no longer one).
+ * Null: nothing to settle, or not by this check.
+ */
+export function settledKey(b: SundayBrief, key: string, fits: (card: Finding) => boolean, gone: readonly string[] = [], older = false): string | null {
+  const kind = /^\["(need|lead|lead-unverified)",/u.exec(key)?.[1];
+  if (!kind || plainKey(key) !== key || b.mode !== "live" || !rolesRead(b) || kind === "need" && !older && !b.positions.some(p => p.key)) return null;
+  const mine = (k: string) => cardKeys(k).includes(key), cards = everyCard(b).filter(c => mine(c.key) && fits(c)).map(c => c.key), of = cards.length ? cards : [...new Set(gone.filter(mine))];
+  return of.length === 1 ? of[0]! : JSON.stringify([...JSON.parse(key) as unknown[], ""]);
+}
 
 const plural = (n: number, one: string, many = one + "s") => `${n} ${n === 1 ? one : many}`;
 const andList = (items: readonly string[]) => items.length <= 1 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)!}`;
@@ -321,17 +490,18 @@ export function teamLeaders(capture: SundayCapture): Record<string, string[] | n
   return Object.fromEntries(out);
 }
 
-const PARTS = new Map<string, (n: number) => string>([
-  ["plan", () => "The plan details"], ["plan_times", () => "Service times"], ["needed_positions", () => "Open positions"],
-  ["team_members", () => "Who is scheduled"], ["team_position_assignments", n => `Team members for ${plural(n, "team")}`],
-  ["team_leaders", n => `Team leaders for ${plural(n, "team")}`],
-  ["person_schedules", n => `Other schedules for ${plural(n, "person", "people")}`],
-  ["person_blockouts", n => `Blockouts for ${plural(n, "person", "people")}`],
+/** Each part of the check by the words that name it; a list is one that counts: its words, then what one and many are called. */
+const PARTS = new Map<string, string | [string, string, string]>([
+  ["plan", "The plan details"], ["plan_times", "Service times"], ["needed_positions", "Open positions"],
+  ["team_members", "Who is scheduled"], ["team_position_assignments", ["Team members for ", "team", "teams"]],
+  ["team_leaders", ["Team leaders for ", "team", "teams"]],
+  ["person_schedules", ["Other schedules for ", "person", "people"]],
+  ["person_blockouts", ["Blockouts for ", "person", "people"]],
 ]);
 const outcomeText = (o: string) => o === "truncated" ? "only partly read" : o === "timeout" ? "took too long"
   : o === "denied" || o === "source_denied" ? "Planning Center didn't allow it" : "couldn't be read";
-/** "Blockouts for 2 people: took too long." One line per part and outcome, in read order. */
-function unreadParts(reads: SundayRead[]): string[] {
+/** "Blockouts for 2 people: took too long." One line per part and outcome, in read order, with whom it counts. */
+function unreadParts(reads: SundayRead[]): { line: string; counted?: CountedLine }[] {
   const groups = new Map<string, { collection: string; outcome: string; subjects: Set<string> }>();
   for (const r of reads) {
     if (r.outcome === "ok") continue;
@@ -340,21 +510,26 @@ function unreadParts(reads: SundayRead[]): string[] {
     g.subjects.add(r.person_id ?? r.team_id ?? r.collection);
     groups.set(k, g);
   }
-  return [...groups.values()].map(g => `${(PARTS.get(g.collection) ?? (() => "Another part of the check"))(g.subjects.size)}: ${outcomeText(g.outcome)}.`);
+  return [...groups.values()].map(g => {
+    const part = PARTS.get(g.collection) ?? "Another part of the check", tail = `: ${outcomeText(g.outcome)}.`;
+    if (typeof part === "string") return { line: `${part}${tail}` };
+    const counted = countedLine(part[0], g.subjects, part[1], part[2], tail);
+    return { line: counted.line, counted };
+  });
 }
 /**
  * "Groups for 3 people: Planning Center didn't allow it." Whose groups couldn't be read, so their
  * group meetings weren't checked, whether that was some of the plan's people or all of them.
  * Turned off in Settings is the operations check's own line, not a gap here.
  */
-function unreadGroups(reads: SundayRead[]): string[] {
+function unreadGroups(reads: SundayRead[]): CountedLine[] {
   const groups = new Map<string, Set<string>>();
   for (const r of reads) {
     if (r.collection !== "groups_person_memberships" || r.outcome === "ok" || r.outcome === "not-requested") continue;
     const text = outcomeText(r.outcome);
     groups.set(text, (groups.get(text) ?? new Set()).add(r.groups_person_id ?? ""));
   }
-  return [...groups].map(([text, people]) => `Groups for ${plural(people.size, "person", "people")}: ${text}.`);
+  return [...groups].map(([text, people]) => countedLine("Groups for ", people, "person", "people", `: ${text}.`));
 }
 const CORE = ["plan_times", "needed_positions", "team_members"];
 
@@ -387,15 +562,71 @@ export function buildSundayBrief(capture: SundayCapture, rules: SundayRules, now
     const l = Object.hasOwn(leaders, team) ? leaders[team] : undefined;
     return l === null || l === undefined ? {} : { leaders: l };
   };
-  const leadRule = (team: string) => rules.sundayLeads.find(l => l.team_id === team)?.lead_position;
-  const failed = services.filter(r => r.outcome !== "ok").map(r => ({ collection: r.collection, outcome: r.outcome }));
+  const confirmed = new Set(members.filter(m => statusOf(m.attributes?.status) === "C").flatMap(m => relIds(m, "person")));
+  const failed: FailedRead[] = services.filter(r => r.outcome !== "ok").map(r => ({ collection: r.collection, outcome: r.outcome,
+    ...(r.collection === "team_position_assignments" && r.team_id ? { team_id: r.team_id } : {}),
+    ...(r.collection === "person_schedules" && r.person_id && !confirmed.has(r.person_id) ? { confirmed: false as const } : {}) }));
   const coreFailed = failed.some(f => CORE.includes(f.collection));
-  const leadTeams = new Set<string>();
   const toldPending = new Set<string>();
+  const positionOf = (id: string) => { const pos = label(id); return { id: pos.position_id, team_id: pos.team_id, name: pos.name, interval: pos.interval }; };
+  /** One request with no answer, named for its row's own role. */
+  const requestOf = (position: ReturnType<typeof positionOf>, assignment: string): Finding => {
+    const a = pendingByAssignment.get(assignment);
+    const person = personOf.get(assignment);
+    const row = members.find(m => m.id === assignment);
+    const own = typeof row?.attributes?.team_position_name === "string" ? row.attributes.team_position_name : position.name;
+    // Their own serving time, never an opening's or the first position's of their team (Codex review 14, #4): one service's,
+    // a rehearsal beside it left out. A row with no time to read serves at the plan's only one, when it has only one, never another role's setup (Codex review 23, #2).
+    const at = a?.intervals ?? [], theirs = at.some(mapped.service) ? at.filter(mapped.service) : at;
+    const interval = theirs.length === 1 ? { ...theirs[0]! } : !theirs.length && times.length === 1 && (own === position.name || position.interval && mapped.service(position.interval)) ? position.interval : null;
+    const before = own !== position.name && at.length === 1 ? { ...at[0]! } : position.interval;
+    return {
+      id: `pending:${assignment}`, key: JSON.stringify(["pending", assignment]), kind: "pending", tone: "look", position: { ...position, name: own, interval },
+      ...covering(theirs),
+      ...(before?.starts_at !== interval?.starts_at || before?.ends_at !== interval?.ends_at ? { was: { interval: before } } : {}),
+      ...(person ? { person_id: person } : {}), notification: a?.notification === "sent" ? "sent" : "unsent",
+      why: [
+        "Planning Center shows this assignment as pending (not yet accepted).",
+        a?.notification === "sent" ? "Planning Center records that the request was sent." :
+          "Planning Center shows no request was sent yet. Pending is not the same as asked.",
+      ],
+    };
+  };
+
+  // Each team's lead at each service time, and the card of each time that has none or whose lead couldn't be confirmed
+  // (Codex review 14): beside the team's first position at that time, else as the lead's own role.
+  const assessed = result.leads ?? [], several = new Set(assessed.filter((l, i) => assessed.findIndex(x => x.team_id === l.team_id) !== i).map(l => l.team_id));
+  const hostOf = (i: number) => mapped.leadBeside[i] ?? mapped.positions.find(p => p.team_id === assessed[i]!.team_id)!.position_id;
+  const leads: LeadTime[] = assessed.map((l, i) => ({ key: leadKey(l.team_id, l.interval), team_id: l.team_id, role: l.role,
+    beside: mapped.leadBeside[i] ? label(mapped.leadBeside[i]!).name : l.role, interval: l.interval, state: l.state,
+    pending: [...new Set(l.pending_ids.flatMap(id => personOf.get(id) ?? []))].sort() }));
+  const leadCards = leads.flatMap((l, i): { host: string; finding: Finding }[] => {
+    // A role with no time to read waits for the same lead as the times its team does have, while one of those still does.
+    if (l.state === "covered" || !l.interval && leads.some(x => x.team_id === l.team_id && x.interval && x.state !== "covered")
+      || l.state === "unknown" && (stale || coreFailed)) return [];
+    const host = hostOf(i), missing = l.state === "uncovered", kind = missing ? "lead-missing" as const : "lead-unverified" as const;
+    const own = mapped.leadBeside[i] !== null && label(host).interval?.starts_at === l.interval?.starts_at;
+    const down = leads.some(x => x !== l && x.team_id === l.team_id && (x.state !== "uncovered" || x.pending.length));
+    const team = leadersOf(l.team_id), everyone = peopleIn(l.team_id, l.role, "U");
+    return [{ host, finding: {
+      id: `${missing ? "lead" : kind}:${host}${own ? "" : `:${l.interval?.starts_at ?? ""}`}`,
+      key: missing ? l.key : JSON.stringify([kind, ...(JSON.parse(l.key) as unknown[]).slice(1)]), kind, tone: "look",
+      position: { id: host, team_id: l.team_id, name: l.beside, interval: l.interval },
+      ...(missing ? { pending_leads: l.pending, ...(everyone.join() === l.pending.join() ? {} : { was: { pending_leads: everyone } }) } : {}), ...team, ...(several.has(l.team_id) ? { several: true as const } : {}),
+      ...(missing && down ? { led_elsewhere: true as const } : {}),
+      why: [
+        `Your Church rules ask for a scheduled ${dayLead} on this team (position "${l.role}").`,
+        ...(missing ? ["No confirmed lead covers this service time in Planning Center.",
+          ...(team.leaders?.length ? [`Planning Center lists ${plural(team.leaders.length, "team leader")} for this team. Leading the team isn't the same as being scheduled to lead ${day.thisOne}.`]
+            : team.leaders ? ["Planning Center doesn't list a team leader for this team."] : ["The team's leaders couldn't be read."])]
+          : ["Planning Center has a lead scheduled, but their answer or serving time couldn't be confirmed, so Ozzie doesn't count it as covered."]),
+      ],
+    } }];
+  });
 
   for (const p of result.positions) {
     const pos = label(p.position_id);
-    const position = { id: pos.position_id, team_id: pos.team_id, name: pos.name, interval: pos.interval };
+    const position = positionOf(p.position_id);
     if ((p.remaining_need ?? 0) > 0) {
       findings.push({
         id: `need:${pos.position_id}`, key: needKey(pos.team_id, pos.name), kind: "needs-people", tone: "decision", position, remaining: p.remaining_need!,
@@ -411,58 +642,40 @@ export function buildSundayBrief(capture: SundayCapture, rules: SundayRules, now
         ],
       });
     }
-    const leadPosition = leadRule(pos.team_id);
-    if (leadPosition && !leadTeams.has(pos.team_id) && p.lead === "missing") {
-      leadTeams.add(pos.team_id);
-      const team = leadersOf(pos.team_id);
-      findings.push({
-        id: `lead:${pos.position_id}`, key: leadKey(pos.team_id), kind: "lead-missing", tone: "look", position,
-        pending_leads: peopleIn(pos.team_id, leadPosition, "U"), ...team,
-        why: [
-          `Your Church rules ask for a scheduled ${dayLead} on this team (position "${leadPosition}").`,
-          "No confirmed lead covers this service time in Planning Center.",
-          ...(team.leaders?.length ? [`Planning Center lists ${plural(team.leaders.length, "team leader")} for this team. Leading the team isn't the same as being scheduled to lead ${day.thisOne}.`]
-            : team.leaders ? ["Planning Center doesn't list a team leader for this team."] : ["The team's leaders couldn't be read."]),
-        ],
-      });
-    }
-    if (leadPosition && !leadTeams.has(pos.team_id) && p.lead === "unverified" && !stale && !coreFailed) {
-      leadTeams.add(pos.team_id);
-      findings.push({
-        id: `lead-unverified:${pos.position_id}`, key: JSON.stringify(["lead-unverified", pos.team_id]), kind: "lead-unverified", tone: "look", position,
-        ...leadersOf(pos.team_id),
-        why: [
-          `Your Church rules ask for a scheduled ${dayLead} on this team (position "${leadPosition}").`,
-          "Planning Center has a lead scheduled, but their answer or serving time couldn't be confirmed, so Ozzie doesn't count it as covered.",
-        ],
-      });
-    }
+    findings.push(...leadCards.filter(c => c.host === p.position_id).map(c => c.finding));
     for (const assignment of p.pending_assignment_ids) {
       // A scheduled lead's row is checked with each position of their team: one finding per assignment, named for the
       // row's own role, as the blockout finding below is (B-1).
       if (toldPending.has(assignment)) continue;
       toldPending.add(assignment);
-      const a = pendingByAssignment.get(assignment);
-      const person = personOf.get(assignment);
-      const row = members.find(m => m.id === assignment);
-      const own = typeof row?.attributes?.team_position_name === "string" ? row.attributes.team_position_name : pos.name;
-      // A lead's own serving time, when it has one, rather than the first position's of their team.
-      const interval = own !== pos.name && a?.intervals.length === 1 ? { ...a.intervals[0]! } : position.interval;
-      findings.push({
-        id: `pending:${assignment}`, key: JSON.stringify(["pending", assignment]), kind: "pending", tone: "look", position: { ...position, name: own, interval },
-        ...(person ? { person_id: person } : {}), notification: a?.notification === "sent" ? "sent" : "unsent",
-        why: [
-          "Planning Center shows this assignment as pending (not yet accepted).",
-          a?.notification === "sent" ? "Planning Center records that the request was sent." :
-            "Planning Center shows no request was sent yet. Pending is not the same as asked.",
-        ],
-      });
+      findings.push(requestOf(position, assignment));
     }
+  }
+  // Every other unanswered row the check holds, whatever coverage made of it (Uncarded).
+  const uncarded: Finding[] = [];
+  for (const p of mapped.input.positions) for (const a of p.assignments.value) {
+    if (a.status !== "U" || toldPending.has(a.assignment_id)) continue;
+    toldPending.add(a.assignment_id);
+    uncarded.push(requestOf(positionOf(p.position_id), a.assignment_id));
+  }
+  // Every lead who hasn't answered and is on no lead's card: at their own time, or with the time that isn't known of theirs.
+  for (const team of new Set(leads.map(l => l.team_id))) {
+    const told = new Set(leadCards.filter(c => c.finding.position!.team_id === team).flatMap(c => c.finding.pending_leads ?? []));
+    const row = (i: number, waiting: string[]) => {
+      if (!waiting.length) return;
+      waiting.forEach(p => told.add(p));
+      const l = leads[i]!, at = hostOf(i);
+      uncarded.push({ id: `lead:${at}${several.has(team) ? `:${l.interval?.starts_at ?? ""}` : ""}`, key: l.key, kind: "lead-missing", tone: "look",
+        position: { id: at, team_id: team, name: l.beside, interval: l.interval }, pending_leads: waiting, why: [] });
+    };
+    const theirs = leads.flatMap((l, i) => l.team_id === team ? [i] : []);
+    for (const i of theirs) row(i, leads[i]!.pending.filter(p => !told.has(p)));
+    row(theirs.find(i => leads[i]!.state === "unknown") ?? theirs[0]!, peopleIn(team, leads[theirs[0]!]!.role, "U").filter(p => !told.has(p)));
   }
   // Someone confirmed or pending whose own blockout overlaps their serving time: Worth a look, once per person, naming
   // every role it overlaps (someone on two roles at once is told once). Planning Center still counts them, so no role
   // reads as open and no count changes.
-  const blocked = new Map<string, { position_id: string; serving: NonNullable<Finding["serving"]> }>();
+  const blocked = new Map<string, { position_id: string; serving: NonNullable<Finding["serving"]>; covers: ServingInterval[] }>();
   const told = new Set<string>();
   for (const p of result.positions) for (const b of p.scheduled_blockouts) {
     // A scheduled lead is checked with each position of their team: once is enough.
@@ -470,17 +683,18 @@ export function buildSundayBrief(capture: SundayCapture, rules: SundayRules, now
     told.add(b.assignment_id);
     const row = members.find(m => m.id === b.assignment_id);
     const name = typeof row?.attributes?.team_position_name === "string" ? row.attributes.team_position_name : label(p.position_id).name;
-    const seen = blocked.get(b.person_id) ?? { position_id: p.position_id, serving: [] };
+    const seen = blocked.get(b.person_id) ?? { position_id: p.position_id, serving: [], covers: [] };
+    seen.covers.push(...b.every ?? [b.interval]);
     seen.serving.push({ name, team_id: (row && relIds(row, "team")[0]) ?? p.team_id,
       status: pendingByAssignment.get(b.assignment_id)?.status === "U" ? "pending" : "confirmed", interval: b.interval });
     blocked.set(b.person_id, seen);
   }
-  for (const [person, { position_id, serving }] of blocked) {
+  for (const [person, { position_id, serving, covers }] of blocked) {
     const first = serving[0]!;
     const times = new Set(serving.map(s => JSON.stringify(s.interval))).size;
     findings.push({
       id: `blockout:${person}`, key: JSON.stringify(["blockout", person]), kind: "blockout", tone: "look",
-      position: { id: position_id, team_id: first.team_id, name: first.name, interval: first.interval }, person_id: person, serving,
+      position: { id: position_id, team_id: first.team_id, name: first.name, interval: first.interval }, person_id: person, serving, ...covering(covers),
       why: [
         ...new Set(serving.map(s => `Planning Center Services has them ${s.status} for ${s.name}.`)),
         `Planning Center has a blockout for them that overlaps ${times > 1 ? "those times" : "that time"}. A blockout is when someone has told Planning Center they'll be away.`,
@@ -510,14 +724,17 @@ export function buildSundayBrief(capture: SundayCapture, rules: SundayRules, now
   for (const p of mapped.positions) teamNames.set(p.team_id, teamNames.has(p.team_id) ? `${teamNames.get(p.team_id)!}, ${p.name}` : p.name);
   const kids = kidsFindings(capture, rules, { teamNames, sundayDate: planDate(mapped.plan.sort_date), zone: time_zone, words: day });
   findings.push(...kids.findings);
-  const unread = unreadParts(services);
-  const scopeIssues = result.issues.filter(i => i.person_id === null && i.code !== "observation-unverified" && i.code !== "lead-unverified");
+  const unread = unreadParts(services), groupless = unreadGroups(capture.reads);
+  const blockoutLine = uncheckedBlockouts ? countedLine("Blockouts for ", [...blockoutGaps].map(String), "scheduled person", "scheduled people", " couldn't be checked for this service time.") : null;
+  const counted = [...groupless, ...kids.counted ?? [], ...(blockoutLine ? [blockoutLine] : []), ...unread.flatMap(u => u.counted ?? [])];
+  const scopeIssues = result.issues.filter(isGap);
   const roleOf = (id: string) => mapped.positions.find(p => p.position_id === id)?.name ?? null;
   // Only facts about roles as Planning Center lists them, with every read complete and current: said as roles, not a failed read.
   const roles = !failed.length && !stale && !unread.length ? roleFacts(scopeIssues, roleOf, "Planning Center") : null;
   if (scopeIssues.length || failed.length || stale) findings.push({
     id: "worth-a-look:scope", key: JSON.stringify(["worth-a-look"]), kind: "worth-a-look", tone: "look",
-    ...(unread.length ? { unread } : {}), ...(stale ? { stale } : {}), ...(roles ? { role_facts: roles } : {}),
+    ...(unread.length ? { unread: unread.map(u => u.line) } : {}), ...(stale ? { stale } : {}), ...(roles ? { role_facts: roles } : {}),
+    ...(scopeIssues.length ? { role_gaps: roleGaps(scopeIssues, id => mapped.positions.find(p => p.position_id === id), "Planning Center") } : {}),
     why: [
       ...(stale ? ["This check was read more than 30 minutes ago, so Ozzie doesn't treat it as current."] : []),
       ...(failed.length ? [`${plural(failed.length, "Planning Center read")} didn't complete, so this check isn't a full picture.`] : []),
@@ -526,6 +743,7 @@ export function buildSundayBrief(capture: SundayCapture, rules: SundayRules, now
   });
   // What the person said on earlier cards, applied to this check. A check that couldn't be completed always shows.
   const kept = applyFeedback(findings, f => briefTarget(f, capture.plan_id, mapped.plan.dates), feedbackOf(rules));
+  const more = applyFeedback(uncarded, f => briefTarget(f, capture.plan_id, mapped.plan.dates), feedbackOf(rules));
   const partial = failed.length > 0 || kids.unread === true || uncheckedBlockouts > 0;
   // Read in part only by gaps that stand: no read failed, and every background check not read whole stands.
   const standing_gaps: StandingGaps | null = partial && !failed.length && (!kids.unread || kids.standing) ? {
@@ -538,26 +756,34 @@ export function buildSundayBrief(capture: SundayCapture, rules: SundayRules, now
     plan: { id: capture.plan_id, ...mapped.plan, date: planDate(mapped.plan.sort_date), starts_at: planStart(mapped.plan.sort_date, time_zone) },
     time_zone, times, day, checked_at, completed_at: capture.completed_at, status: result.status, stale,
     ...(partial ? { partial: true as const } : {}),
+    ...(members.some(m => statusOf(m.attributes?.status) === "?") ? { answers_unread: true as const } : {}),
+    ...(rules.checkInAfterSundaysInARow > 0 && capture.reads.some(r => r.collection === "person_schedules" && !!r.person_id && confirmed.has(r.person_id)
+      && !!r.body && rows(r.body.data).some(m => statusOf(m.attributes?.status) === "?")) ? { weeks_unread: true as const } : {}),
     ...(kids.unfinished ? { background_checks_unfinished: true as const } : {}),
+    ...(kids.notAllMissing ? { kids_checks_not_all_missing: true as const } : {}),
     ...(standing_gaps ? { standing_gaps } : {}),
+    ...(partial && !failed.length && !kids.unread && [...blockoutGaps].every(id => id !== null && repeats.has(id)) ? { only_repeating: true as const } : {}),
     sources: { reads: services.length, failed },
     findings: kept.shown,
     ...(kept.hidden.length ? { hidden: kept.hidden.map(h => ({ finding: h.item, entry: h.entry })) } : {}),
+    ...(uncarded.length ? { uncarded: { listed: more.shown, aside: more.hidden.map(h => h.item) } } : {}),
     positions: result.positions.map(p => {
       const pos = label(p.position_id);
-      return { team_id: pos.team_id, name: pos.name, remaining: p.remaining_need, pending: inSlot(pos.team_id, pos.name, "U").length, lead: p.lead };
+      return { team_id: pos.team_id, name: pos.name, remaining: p.remaining_need, pending: inSlot(pos.team_id, pos.name, "U").length, lead: p.lead, at: pos.interval?.starts_at ?? null, ...(pos.lead_only ? { lead_only: kept.shown.filter(f => f.position?.id === p.position_id).map(f => f.id) } : {}) };
     }),
+    ...(leads.length ? { leads } : {}),
     not_checked: [
       // A capture with Groups reads has its group meetings reported by the operations check.
       ...(capture.reads.some(r => r.collection.startsWith("groups_")) ? [] : ["Group events weren't part of this check."]),
-      ...unreadGroups(capture.reads),
+      ...groupless.map(c => c.line),
       "Whether someone is willing to serve isn't something Planning Center records.",
       ...kids.not_checked,
-      ...(uncheckedBlockouts ? [`Blockouts for ${plural(uncheckedBlockouts, "scheduled person", "scheduled people")} couldn't be checked for this service time.`] : []),
-      ...unread,
+      ...(blockoutLine ? [blockoutLine.line] : []),
+      ...unread.map(u => u.line),
       ...(failed.length ? ["Some Planning Center reads didn't complete; see What happened."] : []),
       ...(stale ? ["Anything changed in Planning Center since this check isn't shown. Check again before relying on it."] : []),
     ],
+    ...(counted.length ? { counted } : {}),
   };
 }
 
@@ -577,6 +803,14 @@ export const roleReasons = (f: Pick<Finding, "role_facts">): string =>
 export function findingTime(f: Pick<Finding, "kind" | "serving" | "position">): string | null {
   if (f.kind === "worth-a-look" || f.kind === "streak") return null;
   return (f.kind === "blockout" ? blockoutTime(f) : f.position?.interval ?? null)?.starts_at ?? null;
+}
+/**
+ * Whether a finding may be about that service time, so nothing may say there is nothing open then (Codex review 15, #3): any
+ * of the times it covers, or any at all where its role's time isn't known.
+ */
+export function mayBeAt(f: Finding, at: string): boolean {
+  if (f.kind === "worth-a-look" || f.kind === "streak") return false;
+  return (f.covers ?? [f.position?.interval ?? null]).some(t => !t || Date.parse(t.starts_at) === Date.parse(at));
 }
 /** One service time's part of the page: its start (null for what names no single time), its heading and its items. */
 export interface TimeGroup<T> { at: string | null; label: string; items: T[] }

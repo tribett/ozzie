@@ -1017,6 +1017,26 @@ describe("a Breeze service, as the live test church showed it (round 4)", () => 
     expect(dom.seen()).not.toContain("couldn't be checked");
     await app.unmount();
   });
+
+  it("the first result never calls covered a check read in part with nothing to show for it (Codex review 7, sweep)", async () => {
+    // As with a blockout whose times can't be read: the check is read in part, with no Worth a look finding and no failed read.
+    const whole = resultOf(capture, null), shown = { ...whole, counts: { decisions: 0, looks: 0 }, lines: [], brief: { ...whole.brief, findings: [], roster: undefined, sources: { ...whole.brief.sources, failed: [] } } };
+    const said = async (partial: boolean) => {
+      const app = await mount(React.createElement(SystemService, {
+        connection: { ...BREEZE, church_id: "perlandera", service_id: "90001" }, onConnection: none, nowMs: Date.parse(NOW), aiOffered: true, onNext: none,
+        list: async () => ({ outcome: "ok", choices: [{ id: "90001", day: "2026-11-22", name: "Event Location limit", shared: null }] }),
+        read: async () => "ok", result: { ...shown, brief: { ...shown.brief, ...(partial ? { partial: true as const } : { partial: undefined }) } } as never, day: dayWords(null, null),
+      }));
+      await new Promise(r => setTimeout(r, 0));
+      const seen = dom.seen();
+      await app.unmount();
+      return seen;
+    };
+    expect(await said(false)).toContain("Everything Ozzie checks is covered");
+    const part = await said(true);
+    expect(part).toContain("Nothing in what Ozzie could read needs a decision");
+    expect(part).not.toContain("Everything Ozzie checks is covered");
+  });
 });
 
 describe("Also read, redesigned for every system (round 4)", () => {

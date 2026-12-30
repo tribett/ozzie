@@ -302,3 +302,35 @@ describe("the same order on every device", () => {
     expect(unnamed).toEqual([]);
   });
 });
+
+describe("what changed goes by 0.18.1's own rules (Codex review 24)", () => {
+  const EARLY = "2026-11-22T13:30:00Z", SERVICE = "2026-11-22T14:30:00Z", LATE = "2026-11-22T16:30:00Z";
+  const time = (id: string, starts_at: string, ends_at: string, time_type = "service"): Row => ({ type: "PlanTime", id, attributes: { starts_at, ends_at, time_type }, relationships: {} });
+  /** The plan with these times, a change made to it. */
+  const plan = (times: Row[], change: (c: SundayCapture) => void = () => {}): SundayCapture => {
+    const c = nov22Capture();
+    readOf(c, "plan_times").body!.data = times;
+    change(c);
+    return c;
+  };
+  const told = (a: SundayCapture, b: SundayCapture, now: string, urgentWithinHours: number) => { const was = record(a, now); return compareSundayCheck({ latest: was, known: was }, record(b, now), { now, urgentWithinHours }).changes; };
+
+  it("someone taken off the service and put on its setup is still told as lost, urgent with the opening they left (Codex review 24, #1)", () => {
+    const times = [time("9001", SERVICE, "2026-11-22T15:30:00Z"), time("9009", EARLY, "2026-11-22T14:00:00Z", "other")];
+    const next = plan(times, c => {
+      Object.assign(member(c, "401"), { id: "499", relationships: { ...member(c, "401").relationships, times: { data: [{ type: "PlanTime", id: "9009" }] } } });
+      need(c, "Greeter")!.attributes.quantity = 2;
+    });
+    const at6 = (c: SundayCapture) => shift(c, 47 * 60 - 5); // (Both read that morning, half an hour ahead.)
+    expect(told(at6(plan(times)), at6(next), "2026-11-22T14:00:00Z", 1).filter(c => c.position).map(c => [c.id, c.urgency])).toEqual([["confirmed-removed:401", "urgent"], [`need-increased:${JSON.stringify(["need", TEAMS.greeter, "Greeter"])}:2`, "urgent"]]);
+  });
+  it("a check is kept, and its lines told, in 0.18.1's shape: no service's time, no former one, and nothing to say one is a setup's (Codex review 24, #3)", () => {
+    const setup = (c: SundayCapture) => { const own = need(c, "Greeter")!; rowsOf(readOf(c, "needed_positions")).push({ ...own, id: "309", attributes: { ...own.attributes, team_position_name: "Setup" }, relationships: { ...own.relationships, time: { data: { type: "PlanTime", id: "9009" } } } }); };
+    const before = plan([time("9001", SERVICE, "2026-11-22T15:30:00Z"), time("9002", LATE, "2026-11-22T17:30:00Z")]);
+    const after = plan([time("9001", "2026-11-22T15:00:00Z", "2026-11-22T16:00:00Z"), time("9002", LATE, "2026-11-22T17:30:00Z"), time("9009", SERVICE, "2026-11-22T14:45:00Z", "other")], setup);
+    const [line] = told(before, after, NOW, 48).filter(c => c.position === "Setup");
+    expect(line).toEqual({ id: line!.id, kind: "need-opened", effect: "worse", urgency: "attention", position: "Setup", team_id: TEAMS.greeter, from: 0, to: 1, service_starts_at: SERVICE });
+    expect(Object.keys(record(after))).toEqual(["version", "organization", "plan_id", "plan_dates", "plan_starts_at", "completed_at", "status", "fully_read", "failed_reads", "decisions", "positions", "leads", "serving"]);
+    for (const f of record(after).serving!) expect(Object.keys(f)).toEqual(["assignment_id", "team_id", "position", "person_id", "status"]);
+  });
+});

@@ -10,13 +10,16 @@ import { wednesdayCapture, wednesdayWords, WEDNESDAY_TITLE } from "../../../core
 import { twoTimes } from "../../../core/test/fixtures/service-days/two-times.js";
 import { RulesPage } from "../src/rules-page.js";
 import { sundayReadyLine } from "../src/sunday-ready.js";
-import { buildSundayBrief, teamLeaders, type SundayBrief } from "../../../core/src/sunday-brief.js";
+import { buildSundayBrief, findingTime, teamLeaders, teamUnlisted, type SundayBrief } from "../../../core/src/sunday-brief.js";
+import { briefTarget, type FeedbackEntry } from "../../../core/src/finding-feedback.js";
+import { decisionLines } from "../src/today-groups.js";
 import type { SundayCapture, SundayRules } from "../../../core/src/sunday-capture.js";
 import { FICTIONAL_ZONE, nov22Capture, nov22LaterCapture, PEOPLE, TEAMS, withFictionalBackgroundChecks } from "../../../core/src/fictional-sunday.js";
 import { inZone, onZone } from "./zone.js";
 import { fictionalOperations, withFictionalOperations } from "../../../core/src/fictional-operations.js";
 import { sundayOperations, type SundayOperations } from "../../../core/src/operations-capture.js";
-import { decide, type SundayDecision } from "../../../core/src/sunday-decisions.js";
+import { applyDecisions, decide, type SundayDecision } from "../../../core/src/sunday-decisions.js";
+import { buildSpokenBriefing } from "../../../core/src/spoken-briefing.js";
 import { refusedRead, sundayProblem } from "../src/sunday-source.js";
 import { checkFailure } from "../src/harness-bridge.js";
 import { FAILURE_REASONS } from "../src/harness-words.js";
@@ -222,6 +225,41 @@ describe("Sunday page", () => {
     expect(t).not.toContain("Recorded availability couldn't be verified.");
   });
 
+  it("after you resolve the last one, never says nothing needs a decision when the follow-ups or the background checks weren't read (Codex review 7, #11)", () => {
+    const capture = nov22Capture();
+    for (const r of capture.reads) if (r.collection === "needed_positions") r.body = { ...r.body!, data: (r.body!.data as { attributes: { team_position_name: string } }[]).filter(n => n.attributes.team_position_name === "Nursery") };
+    const b = brief(capture), decided = [nurseryDecision(b)];
+    const added = withFictionalOperations(capture);
+    const ops = (workflows: "ok" | "timeout") => sundayOperations({ ...added, reads: added.reads.map(r => r.collection === "people_workflows" && workflows !== "ok" ? { ...r, outcome: workflows }
+      : r.collection === "people_workflow_ready_cards" ? { ...r, body: { ...r.body!, data: [] } } : r) }, rules);
+    const lede = (html: string) => text(/<p class="lede">([\s\S]*?)<\/p>/u.exec(html)![1]!).trim();
+    const phone = <T,>(run: () => T): T => {
+      markPhone({ classList: { add: () => undefined } }, { userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X)", maxTouchPoints: 5 });
+      try { return run(); } finally { markPhone({ classList: { add: () => undefined } }, { userAgent: "Mozilla/5.0 (Macintosh)", maxTouchPoints: 0 }); }
+    };
+    for (const shown of [lede(page(b, decided, ops("timeout"))), phone(() => lede(page(b, decided, ops("timeout"))))]) {
+      expect(shown).toMatch(/^Nothing in what was read needs a decision.*You resolved 1 yourself\.$/u);
+    }
+    // Everything read: said, as before.
+    expect(lede(page(b, decided, ops("ok")))).toMatch(/^Nothing needs a decision.*You resolved 1 yourself\.$/u);
+    // Nor, with every role filled and nothing else found, "covered", of a check whose follow-ups weren't read.
+    const full = nov22Capture();
+    for (const r of full.reads) if (r.collection === "needed_positions") r.body = { ...r.body!, data: [] };
+    const clear = { ...brief(full), status: "checked-scope-clear" as const, findings: [] };
+    expect(text(page(clear))).toContain("Everything Ozzie checked is covered.");
+    const none = Object.assign(ops("timeout")!, { group_meetings: [] });
+    none.result!.findings = [];
+    expect(text(page(clear, [], none))).not.toContain("Everything Ozzie checked is covered.");
+    // The spoken briefing: what is worth a look is said alone, never after "nothing needs a decision".
+    const intro = (workflows: "ok" | "timeout") => buildSpokenBriefing({ attention: null, sunday: b, decided: applyDecisions(b, decided), operations: ops(workflows), ignoredInstructions: 0, quietCount: 0 },
+      { timeZone: "America/New_York" }).sections[0]!.sentences.join(" ");
+    expect(intro("ok")).toMatch(/Nothing needs a decision, and /u);
+    expect(intro("timeout")).not.toMatch(/nothing needs a decision/iu);
+    // A background check that didn't finish isn't a read of Services', so only the brief's own mark says it.
+    const unfinished = { ...b, partial: true as const, background_checks_unfinished: true as const };
+    expect(lede(page(unfinished, decided, ops("ok")))).toMatch(/^Nothing in what was read needs a decision/u);
+  });
+
   it("never says nothing needs a decision when the check is incomplete", () => {
     const capture = nov22Capture();
     capture.reads.find(r => r.collection === "needed_positions")!.outcome = "timeout";
@@ -396,6 +434,10 @@ describe("one count for what the page shows, and what it is showing", () => {
     };
     const quiet = { ...rules, checkInAfterSundaysInARow: 0 };
     expect(text(page(brief(covered(), quiet)))).toContain("Everything Ozzie checked is covered.");
+    // Never above a follow-up no one has taken, which the page counts too (Codex review 2, M4).
+    const beside = text(page(brief(covered(), quiet), [], fictionalOperations()));
+    expect(beside).not.toContain("Everything Ozzie checked is covered.");
+    expect(beside).toMatch(/[1-9]\d* things? needs? a decision/u);
     const c = covered();
     c.reads.find(r => r.collection === "person_blockouts" && r.person_id === PEOPLE.greeterConfirmed)!.body = {
       data: [{ type: "Blockout", id: "b1", attributes: { starts_at: "2026-11-22T05:00:00Z", ends_at: "2026-11-23T04:59:59Z", repeat_frequency: "no_repeat" } }], meta: { count: 1, total_count: 1 } };
@@ -591,8 +633,28 @@ describe("one service with two service times: each time is its own section (owne
   it("one service time: no time headings, the page as before", () => {
     expect(page(brief())).not.toContain("service-time-");
   });
+  it("says nothing open of a service time only where nothing there was set aside (Codex review 13, #M1)", () => {
+    const first = two.times![0]!, theirs = two.findings.filter(f => findingTime(f) === first);
+    const feedback: FeedbackEntry[] = theirs.map((f, i) => {
+      const t = briefTarget(f, two.plan.id, two.plan.dates);
+      return { type: "correction", what: "finding", id: `c${i}`, kind: f.kind, at: two.completed_at, key: t.key, occurrence: two.plan.id, facts: t.facts, scope: t.scope, labels: {}, note: "" };
+    });
+    const aside = brief(twoTimes(), { ...rules, feedback });
+    expect(aside.findings.filter(f => findingTime(f) === first)).toEqual([]);
+    const shown = text(inZone(aside.time_zone!, () => page(aside)));
+    expect(shown).toContain("9:30 AM service");
+    expect(shown).not.toContain("Nothing open for this service time");
+    // Nor of all of it, with no card at all, while a row is unanswered or a part of the check leaves a need unknown.
+    const bare = { ...two, findings: [] }, pending = two.findings.find(f => f.kind === "pending")!;
+    for (const b of [{ ...bare, uncarded: { listed: [pending], aside: [] } }, { ...bare, answers_unread: true as const }]) {
+      expect(text(page(b))).not.toContain("No open needs, pending requests");
+    }
+    expect(text(page(bare))).toContain("No open needs, pending requests or Church-rule check-ins in what was read.");
+    // With nothing set aside there, and nothing there, it is still said.
+    const clear = { ...two, findings: two.findings.filter(f => findingTime(f) !== first) };
+    expect(text(inZone(two.time_zone!, () => page(clear)))).toContain("Nothing open for this service time in what was read.");
+  });
 });
-
 
 describe("several services' cards say every role's time the same way (coordinator's live read of 0.5.0)", () => {
   const wed = buildSundayBrief(wednesdayCapture(), rules, wednesdayCapture().completed_at);
@@ -625,5 +687,29 @@ describe("several services' cards say every role's time the same way (coordinato
     expect(show({ ...untimed, times: [...wed.times!, "2026-11-25T16:30:00Z"] }, true)).toContain(`${role} · Wednesday, November 25 `);
     expect(show({ ...untimed, times: [...wed.times!, "2026-11-25T16:30:00Z"] }, true)).not.toContain(`${role} · Wednesday, November 25 at`);
     expect(show(untimed, false)).toContain(`${role} · this Wednesday`);
+  });
+});
+
+describe("a team whose list wasn't read is never \"no one else\" (Codex review 12)", () => {
+  const short = () => {
+    const capture = nov22Capture();
+    capture.reads = capture.reads.map(r => r.collection === "team_position_assignments" && r.team_id === TEAMS.nursery ? { ...r, outcome: "timeout" as const } : r);
+    return buildSundayBrief(capture, { sundayLeads: [], checkInAfterSundaysInARow: 3 }, capture.completed_at, true);
+  };
+
+  it("not on its card, in the spoken briefing or in Today's line (Codex review 12, #6)", () => {
+    const brief = short(), need = brief.findings.find(f => f.kind === "needs-people" && f.position!.team_id === TEAMS.nursery)!;
+    expect(teamUnlisted(brief, need)).toBe(true);
+    expect(need.people).toEqual({ suggestions: [], conflicts: [], unverified: [], left_out: [] });
+    const shown = page(brief);
+    expect(shown).toContain("Nursery still needs one more person.");
+    expect(shown).not.toContain("No one else on this team is clear");
+    expect(buildSpokenBriefing({ attention: null, sunday: brief }, { timeZone: "America/New_York" }).text).not.toContain("No one else on this team is clear");
+    const lines = decisionLines(applyDecisions(brief, []).items, { rooms: 0, followUps: 0 }, "America/New_York", undefined, undefined, undefined, Infinity, f => teamUnlisted(brief, f));
+    expect(lines.named.map(l => l.text).join(" ")).toContain("Nursery: 1 more person needed, Sun 9:30 AM.");
+    expect(lines.named.map(l => l.text).join(" ")).not.toContain("No one else on the team is clear");
+    // Another team's list not read takes nothing from the nursery's.
+    const other = { ...brief, sources: { ...brief.sources, failed: [{ collection: "team_position_assignments", outcome: "timeout", team_id: TEAMS.greeter }] } };
+    expect(page(other)).toContain("No one else on this team is clear");
   });
 });

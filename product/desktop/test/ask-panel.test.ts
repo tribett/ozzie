@@ -509,5 +509,10 @@ describe("Ask with nothing checked says what is true of the connection (0.3.0 li
     expect(connected).toContain("Nothing has been checked yet. Check Planning Center on");
     expect(connected).not.toContain("Connect Planning Center");
   });
+  it("says Ozzie is waiting once every service watched has passed, never that nothing was checked (issue 229)", () => {
+    const waiting = text(panel({ brief: null, connection: "connected", waiting: "Ozzie is waiting for the next plan in Planning Center." }));
+    expect(waiting).toContain("Ozzie is waiting for the next plan in Planning Center. You can open the fictional example on");
+    expect(waiting).not.toContain("Nothing has been checked yet");
+  });
 });
 

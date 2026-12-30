@@ -6,6 +6,7 @@
 // display text for this Mac only. Pure apart from the store it is handed.
 import { KEEP_SUNDAYS } from "../../../core/src/sunday-decisions.js";
 import type { KeyValueStore } from "./proactive.js";
+import { keptSince, keptTimes } from "./watched-day.js";
 
 /** At most this many services are watched at once, the one in Settings included. */
 export const MAX_WATCHED = 4;
@@ -30,6 +31,8 @@ export interface AlsoWatched {
   times: string[];
   /** The church's zone as last read, for placing the plan's day. */
   zone: string | null;
+  /** When its plan was given this day in the place of one that was over (move-on.ts KeptDay). */
+  since?: string;
   /** Earlier plans of this service Ozzie watched (newest first), whose saved checks go with it when it is removed. */
   past: string[];
 }
@@ -42,8 +45,8 @@ function clean(v: unknown): AlsoWatched | null {
   if (!o || typeof o !== "object" || typeof o.serviceTypeId !== "string" || !ID.test(o.serviceTypeId) || typeof o.planId !== "string" || !ID.test(o.planId)) return null;
   return {
     serviceTypeId: o.serviceTypeId, planId: o.planId, name: text(o.name, 120), sort_date: text(o.sort_date, 40),
-    times: Array.isArray(o.times) ? o.times.filter((t): t is string => typeof t === "string" && Number.isFinite(Date.parse(t))).slice(0, 12) : [],
-    zone: text(o.zone, 64), past: ids(o.past).filter(p => p !== o.planId).slice(0, PAST_KEPT),
+    times: Array.isArray(o.times) ? keptTimes(o.times.filter((t): t is string => typeof t === "string" && Number.isFinite(Date.parse(t)))) : [],
+    zone: text(o.zone, 64), past: ids(o.past).filter(p => p !== o.planId).slice(0, PAST_KEPT), ...keptSince(o.since),
   };
 }
 
@@ -131,10 +134,18 @@ export function removeService(list: readonly AlsoWatched[], serviceTypeId: strin
   const gone = list.find(s => s.serviceTypeId === serviceTypeId);
   return { list: list.filter(s => s.serviceTypeId !== serviceTypeId), plans: gone ? [gone.planId, ...gone.past] : [] };
 }
-/** Moving one on to its next plan (move-on.ts), keeping the passed plan among its past ones. */
-export function movedOn(list: readonly AlsoWatched[], serviceTypeId: string, fromPlan: string, plan: { id: string; sort_date: string; times: string[] }, zone: string | null): AlsoWatched[] {
-  return list.map(s => s.serviceTypeId === serviceTypeId && s.planId === fromPlan
-    ? { ...s, planId: plan.id, sort_date: plan.sort_date, times: [...plan.times], zone, past: [fromPlan, ...s.past.filter(p => p !== fromPlan && p !== plan.id)].slice(0, PAST_KEPT) } : s);
+/**
+ * Moving one on to its next plan (move-on.ts), keeping the passed plan among its past ones. `since`: the same plan, given
+ * a later day (`rescheduled`), and the moment every check of it until then is of the day that is over.
+ */
+export function movedOn(list: readonly AlsoWatched[], serviceTypeId: string, fromPlan: string, plan: { id: string; sort_date: string; times: string[] }, zone: string | null, since?: string): AlsoWatched[] {
+  return list.map(s => {
+    if (s.serviceTypeId !== serviceTypeId || s.planId !== fromPlan) return s;
+    const { since: _was, ...rest } = s;
+    void _was;
+    return { ...rest, planId: plan.id, sort_date: plan.sort_date, times: [...plan.times], zone, ...keptSince(since),
+      past: [fromPlan, ...s.past].filter((p, i, all) => p !== plan.id && all.indexOf(p) === i).slice(0, PAST_KEPT) };
+  });
 }
 /**
  * What a check of one of them read of its plan's day: kept so the page names its day before the next check. The same list
@@ -144,12 +155,15 @@ export function readDay(list: AlsoWatched[], planId: string, read: string | null
   let changed = false;
   const next = list.map(s => {
     if (s.planId !== planId) return s;
-    // A read that couldn't place the plan (its plan read failed) never forgets what was known of its day.
-    const sort_date = read ?? s.sort_date, times = readTimes.length ? readTimes : s.times, zone = readZone ?? s.zone;
-    const same = s.sort_date === sort_date && s.zone === zone && s.times.length === times.length && s.times.every((t, i) => t === times[i]);
+    // A read that couldn't place the plan (its plan read failed) never forgets what was known of its day; one that did
+    // hands the times the plan has now (move-on.ts checkDay), none when none is left on it.
+    const sort_date = read ?? s.sort_date, times = read || readTimes.length ? keptTimes(readTimes) : s.times, zone = readZone ?? s.zone;
+    const same = s.since === undefined && s.sort_date === sort_date && s.zone === zone && s.times.length === times.length && s.times.every((t, i) => t === times[i]);
     if (same) return s;
     changed = true;
-    return { ...s, sort_date, times: times.slice(0, 12), zone };
+    const { since: _was, ...rest } = s;
+    void _was;
+    return { ...rest, sort_date, times, zone };
   });
   return changed ? next : list;
 }

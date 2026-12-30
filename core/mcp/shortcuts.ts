@@ -15,7 +15,7 @@
 // (Breeze's older volunteers page gives none: the copy's `role_numbers`), the answer never says no role needs people or
 // that the service is covered; it says Ozzie can't say, in the words Ask and the spoken briefing use. A church on
 // Genesis, which shares no volunteer schedules, has native's fixed GENESIS_COPY and hears GENESIS. Planning Center's
-// answers are word for word as before.
+// answers are word for word as before, but for a check with a part that couldn't be verified, which says so.
 import { isoMillis } from "../src/harness/fixed.js";
 import type { ToolEnvelope } from "../src/harness/contract.js";
 import { LIVE_CHECK_VALID_MS } from "../src/sunday-capture.js";
@@ -66,9 +66,11 @@ const record = (v: unknown): v is Record<string, unknown> => typeof v === "objec
 interface Day { y: number; m: number; d: number; weekday: number }
 const dayNumber = (day: Day) => Date.UTC(day.y, day.m - 1, day.d) / 86_400_000;
 
-/** A plan date ("2026-11-22") as a Day, or null. */
+/** A plan's day to its last second where the church is ("2026-11-22T23:59:59-08:00"; desktop move-on.ts throughDay). */
+const THROUGH = /^\d{4}-\d{2}-\d{2}T23:59:59[+-]\d{2}:\d{2}$/u;
+/** A plan date ("2026-11-22"), alone or through its end at the church, as a Day, or null. */
 function planDay(text: unknown): Day | null {
-  const match = typeof text === "string" ? /^(\d{4})-(\d{2})-(\d{2})$/u.exec(text) : null;
+  const match = typeof text === "string" ? /^(\d{4})-(\d{2})-(\d{2})$/u.exec(THROUGH.test(text) ? text.slice(0, 10) : text) : null;
   if (!match) return null;
   const [y, m, d] = [Number(match[1]), Number(match[2]), Number(match[3])];
   const date = new Date(Date.UTC(y, m - 1, d));
@@ -111,6 +113,10 @@ interface Overview {
   /** Findings left out to fit the result's length: every count is then a least. */
   leftOut: boolean;
   sunday: Day | null;
+  /** The counts are of several services, or one plan's, not all on one day; `sunday` is then the first of their days still to come. */
+  several: boolean;
+  /** When that day ends at the church, by any clock; null when the copy gives its date alone. */
+  ends: number | null;
   keptOnThisMac: boolean;
   /** Distinct roles that still need people, and their open spots (null when Planning Center's count isn't known for one). */
   roles: number;
@@ -134,8 +140,10 @@ interface Overview {
    */
   rooms: number;
   followUps: number;
-  /** A part of the check Ozzie couldn't verify (the overview's worth-a-look row for it): said for another system only. */
+  /** A part of the check Ozzie couldn't verify (the overview's worth-a-look row for it). */
   unsure: boolean;
+  /** The overview lists no open role and says that isn't "none" (tools.ts noneUnknown; Codex review 13, #M1). */
+  unsaid: boolean;
 }
 const MODES: ReadonlySet<string> = new Set(["live", "recording", "fictional"]);
 const UNSURE = "worth a look";
@@ -149,6 +157,11 @@ function overviewOf(envelope: ToolEnvelope): Overview | null {
   const handled = findings.filter(f => typeof f["decision"] === "string" && f["changed_since_decision"] !== true);
   const open = findings.filter(f => !handled.includes(f));
   const roles = (keep: (f: Record<string, unknown>) => boolean) => new Set(open.filter(keep).map(f => f["role"])).size;
+  // As 0.18.1 counts them, a team once (tools.ts #leadRole): with an answer or time that couldn't be read among its leads it can't be told; else
+  // it is without a confirmed lead at a time with no one, or with only someone who hasn't accepted (Codex review 26, #3).
+  const teams = (keep: (f: Record<string, unknown>) => boolean) => new Set(open.filter(keep).map(f => f["lead_role"] ?? f["role"]));
+  const unsureLeads = teams(f => f["kind"] === "lead couldn't be confirmed" && !f["scheduled_to_lead_not_accepted"]);
+  const sureLeads = [...teams(f => f["kind"] === "no scheduled lead" || !!f["scheduled_to_lead_not_accepted"])].filter(r => !unsureLeads.has(r));
   const needs = open.filter(f => f["kind"] === "needs people");
   const remaining = needs.map(f => count(f["remaining"]));
   const pending = open.filter(f => f["kind"] === "pending");
@@ -161,18 +174,21 @@ function overviewOf(envelope: ToolEnvelope): Overview | null {
   const blocked = open.filter(f => f["kind"] === "scheduled with a blockout at this time");
   const blockedOut = new Set(blocked.map((f, i) => typeof f["person"] === "string" && f["person"].startsWith("[") ? f["person"] : `row ${i}`));
   const leftOut = (count(p["left_out_for_length"]) ?? 0) > 0;
+  // Several services on different days, each one's: the counts are of them all, and the first to pass ends them.
+  const first: unknown = Array.isArray(p["sunday"]) ? p["sunday"][0] : p["sunday"];
   return {
     mode: p["mode"] as Overview["mode"],
     stale: envelope.completeness === "stale" || findings.some(f => f["too_old_to_treat_as_current"] === true),
     // "partial" also marks a result cut for length (tools.ts fit), which is said apart from reads that didn't complete.
     unread: (count(p["reads_not_completed"]) ?? 0) > 0 || (envelope.completeness === "partial" && !leftOut),
     leftOut,
-    sunday: planDay(p["sunday"]),
+    sunday: planDay(first), several: Array.isArray(p["sunday"]),
+    ends: typeof first === "string" && THROUGH.test(first) ? isoMillis(first) : null,
     keptOnThisMac: typeof p["kept_on_this_mac"] === "string",
     roles: roles(f => f["kind"] === "needs people"),
     spots: remaining.every(n => n !== null) ? remaining.reduce<number>((a, n) => a + (n ?? 0), 0) : null,
-    leads: roles(f => f["kind"] === "no scheduled lead"),
-    leadsUnsure: roles(f => f["kind"] === "lead couldn't be confirmed"),
+    leads: sureLeads.length,
+    leadsUnsure: unsureLeads.size,
     kids: sureKids.size,
     kidsUnsure: unsureKids.size,
     pendingPeople: people.size,
@@ -182,7 +198,9 @@ function overviewOf(envelope: ToolEnvelope): Overview | null {
     handled: handled.length,
     rooms: open.filter(f => f["kind"] === "room use needs review" && f["tone"] === "needs a decision").length,
     followUps: open.filter(f => f["kind"] === "needs an owner").length,
-    unsure: open.some(f => f["kind"] === "part of the check couldn't be verified"),
+    // (Marked handled or not: what couldn't be verified stays unverified.)
+    unsure: findings.some(f => f["kind"] === "part of the check couldn't be verified"),
+    unsaid: p["status"] === "not fully checked",
   };
 }
 
@@ -207,7 +225,7 @@ export const KIDS_UNITS = Object.freeze({ b1: "team", breeze: "role" } as const)
  * length every count is "at least". Who is pending is said in the Sunday page's words (sunday-page.tsx "pending").
  */
 function factLines(o: Overview, past: boolean, where: Where = PLANNING_CENTER): string[] {
-  const day = o.sunday ? dayWords(o.sunday) : "the chosen Sunday";
+  const day = o.several ? "your services" : o.sunday ? dayWords(o.sunday) : "the chosen Sunday", has = o.several ? "have" : "has";
   const n = (k: number, one: string, many?: string) => `${o.leftOut ? "at least " : ""}${plural(k, one, many)}`;
   /** The verb for a count, present or past: "has"/"have"/"had". */
   const verb = (k: number, one: string, many: string, then: string) => past ? then : k === 1 ? one : many;
@@ -217,11 +235,11 @@ function factLines(o: Overview, past: boolean, where: Where = PLANNING_CENTER): 
     const need = past ? "still needed" : "still need";
     // A system that gave no number for any role: Ozzie can't say whether it is covered (spoken-briefing.ts, compose.ts).
     if (where.numbers === "none") {
-      lines.push(past ? `${name} didn't share how many people each role needed, so Ozzie couldn't say whether ${day} was covered.`
-        : `${name} doesn't share how many people each role needs, so Ozzie can't say whether ${day} is covered.`);
-    } else lines.push(o.leftOut || where.numbers === "some" ? `None of the roles Ozzie could count for ${day} ${need} people.` : capital(`no roles for ${day} ${need} people.`));
-  } else if (o.spots !== null && o.spots > 0) lines.push(capital(`${day} ${past ? "had" : "has"} ${n(o.spots, "open spot")} across ${n(o.roles, "role")}.`));
-  else lines.push(capital(`${day} ${past ? "had" : "has"} ${n(o.roles, "role")} that ${verb(o.roles, "still needs", "still need", "still needed")} people.`));
+      lines.push(past ? `${name} didn't share how many people each role needed, so Ozzie couldn't say whether ${day} ${o.several ? "were" : "was"} covered.`
+        : `${name} doesn't share how many people each role needs, so Ozzie can't say whether ${day} ${o.several ? "are" : "is"} covered.`);
+    } else lines.push(o.leftOut || o.unread || o.unsure || o.unsaid || where.numbers === "some" ? `None of the roles Ozzie could count for ${day} ${need} people.` : capital(`no roles for ${day} ${need} people.`));
+  } else if (o.spots !== null && o.spots > 0) lines.push(capital(`${day} ${past ? "had" : has} ${n(o.spots, "open spot")} across ${n(o.roles, "role")}.`));
+  else lines.push(capital(`${day} ${past ? "had" : has} ${n(o.roles, "role")} that ${verb(o.roles, "still needs", "still need", "still needed")} people.`));
   // Only some roles numbered: the count is of those, and the others can't be called full (compose.ts limitFor).
   if (where.numbers === "some" || (where.numbers === "none" && o.roles)) {
     lines.push(past ? `${name} didn't share how many people some roles needed, so Ozzie couldn't say whether they were full.`
@@ -252,8 +270,9 @@ function factLines(o: Overview, past: boolean, where: Where = PLANNING_CENTER): 
   if (o.handled) lines.push(`You marked ${o.leftOut ? "at least " : ""}${o.handled} as handled yourself.`);
   if (o.keptOnThisMac) lines.push("Some findings are shown only in Ozzie.");
   if (o.unread) lines.push("Worth a look: part of the check couldn't be read, so this may be incomplete.");
-  // Another system's check with a part Ozzie couldn't verify (an answer it couldn't read): never left unsaid there.
-  else if (where.other && o.unsure) lines.push("Worth a look: part of the check couldn't be verified, so this may be incomplete.");
+  // A part Ozzie couldn't verify (a role it couldn't count, an answer it couldn't read): never left unsaid. A saved copy's
+  // "out of date" takes the place of its "partial", so only that row tells it there (Codex review 7, #8).
+  else if (o.unsure) lines.push("Worth a look: part of the check couldn't be verified, so this may be incomplete.");
   if (o.leftOut) lines.push("Worth a look: the list was too long to say in full, so there may be more than this.");
   return lines;
 }
@@ -281,17 +300,18 @@ function sundayAnswer(text: string | null, nowMs: number, zone: string): string 
     return `The time on Ozzie's last check is later than this Mac's clock, so Ozzie can't tell how current it is. ${checked} Open Ozzie to check again.`;
   }
   const today = local(nowMs, zone).day;
-  if (o.sunday && dayNumber(o.sunday) < dayNumber(today)) {
+  // By the church's own clock when the copy says when that day ends there, else by this Mac's (Codex review 3, M6).
+  if (o.sunday && (o.ends !== null ? nowMs >= o.ends + 1000 : dayNumber(o.sunday) < dayNumber(today))) {
     return `Ozzie's last check was for ${dayWords(o.sunday)}, which has passed. ${checked} Open Ozzie to check the next Sunday.`;
   }
   if (o.mode === "recording") return [`This is from a saved copy of a check, not a live look at ${where.name}.`, ...facts(true), checked].join(" ");
   if (o.stale) {
-    return `Ozzie's last look at ${where.name} is too old to say how ${o.sunday ? dayWords(o.sunday) : "the chosen Sunday"} stands. ${checked} Open Ozzie to check again.`;
+    return `Ozzie's last look at ${where.name} is too old to say how ${o.several ? "your services stand" : `${o.sunday ? dayWords(o.sunday) : "the chosen Sunday"} stands`}. ${checked} Open Ozzie to check again.`;
   }
   // Ozzie treats a live check as current for LIVE_CHECK_VALID_MS; after that its facts are said as they were.
   if (nowMs > checkedMs + LIVE_CHECK_VALID_MS) {
     const [first = "", ...rest] = facts(true);
-    const lead = `When Ozzie last checked, ${/^(?:No|None|The|At) /u.test(first) ? first.charAt(0).toLowerCase() + first.slice(1) : first}`;
+    const lead = `When Ozzie last checked, ${/^(?:No|None|The|At|Your) /u.test(first) ? first.charAt(0).toLowerCase() + first.slice(1) : first}`;
     return [lead, ...rest, checked, "Things may have changed since then; open Ozzie to see the latest."].join(" ");
   }
   return [...facts(false), checked].join(" ");

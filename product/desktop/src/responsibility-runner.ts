@@ -50,14 +50,16 @@ import {
   type Responsibility, type RunTrigger, type TemplateId,
 } from "../../../core/src/harness/responsibilities.js";
 import type { FailureCode, ModelStep } from "../../../core/src/harness/contract.js";
+import type { LocalPlace } from "../../../core/src/harness/tools.js";
 import { isTimeZone } from "../../../core/src/church-time.js";
 import { inQuietHours, type QuietHours } from "../../../core/src/schedule.js";
-import { buildSundayBrief, sundayShownCount, unnumberedRoster, type SundayBrief } from "../../../core/src/sunday-brief.js";
+import { buildSundayBrief, cardKeys, sundayShownCount, unnumberedRoster, type SundayBrief } from "../../../core/src/sunday-brief.js";
 import { isOperationsRead, type SundayCapture, type SundayRules } from "../../../core/src/sunday-capture.js";
 import { applyDecisions, type SundayDecision } from "../../../core/src/sunday-decisions.js";
 import { changeStillHolds, compareSundayCheck, recordSundayCheck, type SundayChange, type SundayCheckMemory, type SundayCheckRecord } from "../../../core/src/sunday-changes.js";
-import { sundayOperations, type SundayOperations } from "../../../core/src/operations-capture.js";
-import { fromPartKey, partKey } from "./services-merge.js";
+import { groupsReadWhole, partsReadWhole, partsUnread, sundayOperations, type SundayOperations } from "../../../core/src/operations-capture.js";
+import { followUpsCount, followUpsOnly, fromPartKey, partKey } from "./services-merge.js";
+import { checkDay, checkPassed, dayOver, heldDay, planLocalDate, type KeptDay, type PlanDay } from "./move-on.js";
 import {
   alwaysFor, briefTarget, changeFindingKind, feedbackOf, foundOf, keptForBriefing, routeChanges, routeFindings, stableFindingKey, type FoundKey,
 } from "../../../core/src/finding-feedback.js";
@@ -208,10 +210,15 @@ export interface NoticedItem {
    */
   church?: string;
   /**
-   * found / clear / briefing: the system shares no number needed for any role (Breeze), so Ozzie can't say whether the
-   * service is covered, and every sentence that would say nothing needs a decision says that instead.
+   * found / clear / briefing: the system shares no number needed for any role (Breeze), or every service checked has
+   * passed (issue 229), so Ozzie can't say whether the service is covered, and every sentence that would say nothing needs a decision says that instead.
    */
   unnumbered?: true;
+  /**
+   * found / clear / briefing: a part of what the job reads wasn't read or counted, whatever else was found: "nothing new
+   * needs a decision" is never said of it, since what was told before is all that isn't new (Codex review 7, #12).
+   */
+  unread?: true;
   /** couldnt-check: why the system's read didn't finish, as native's closed word (church-system.ts readProblemText). */
   read?: string;
   /** couldnt-check: the system lists no roles on the service watched, so there was nothing to check. */
@@ -229,6 +236,8 @@ export interface Written {
    * choice, and it is shown with the approved sentence that says so.
    */
   composed?: true;
+  /** The roles, rooms, follow-ups and events its lines say, for them to be kept in while it is (kept-names.ts); nothing shows it. */
+  said?: { roles: string[]; places: LocalPlace[] };
 }
 /**
  * What a run with an AI model prepared: a verified write-up, Ozzie's own after the AI's answer listed too many facts (the
@@ -290,6 +299,13 @@ export interface RunnerContext {
   church?: string | null;
   /** Quiet hours follow this Mac's clock, as they always have. */
   macZone: string;
+  /**
+   * The zone a service's day is in when its check couldn't read the church's (App.tsx `dayZone`), as it is known when asked:
+   * a run asks once its own check is in, which may be the first to read the church's. Absent: this Mac's.
+   */
+  dayZone?: () => string;
+  /** What is kept of a watched plan's day, for a check that couldn't read its service times (move-on.ts checkDay). Absent: nothing. */
+  dayKept?: (planId: string) => KeptDay | null;
   quiet: QuietHours;
   /** The person let urgent notices through quiet hours (What runs automatically); Ozzie never widens it. */
   urgentDuringQuiet?: boolean;
@@ -321,9 +337,10 @@ export interface RunnerHooks {
   check(): Promise<JobCheck>;
   /**
    * With an AI model: the template's procedure for this run, its steps paid from the grant, written up in the form kept
-   * on this Mac. `signal` aborts when it's paused; `trigger`: why this run started, for What happened.
+   * on this Mac. `signal` aborts when it's paused; `trigger`: why this run started, for What happened. "nothing": there
+   * was nothing to write up (every service watched has passed), so nothing is said of a write-up; null: it couldn't be.
    */
-  prepare(r: Responsibility, grant: Grant, capture: JobCheck, signal?: AbortSignal, trigger?: RunTrigger): Promise<Prepared | null>;
+  prepare(r: Responsibility, grant: Grant, capture: JobCheck, signal?: AbortSignal, trigger?: RunTrigger): Promise<Prepared | "nothing" | null>;
   /**
    * Whether a check is of the church Ozzie uses now. A check of another church (one finished or shared from before a
    * switch) is never reused or acted on. Absent: every check is.
@@ -418,6 +435,11 @@ export interface Runner {
   changes(changes: readonly SundayChange[], about?: HandedChanges): Promise<boolean>;
   /** A check the app just made (the regular Sunday check's included): runs within a couple of minutes share it. */
   captured(capture: JobCheck): void;
+  /**
+   * Every check kept here, the last one of a plan Ozzie moved on from while a held notice is about it included: their names
+   * are masked with those of every other check in memory (Codex review 4, H2).
+   */
+  held?(): JobCheck[];
   /**
    * Plans a Stop watching forgot: a check of one shared from before is shared no more, and what jobs keep of them goes
    * (which they looked at, what was told of them, and what a check of one found). False when some may still be kept.
@@ -533,12 +555,16 @@ export type { FoundKey };
  * A notice waiting for quiet hours to end, and what brought it: the new findings (ids only; the item keeps its
  * changes), so it can be rechecked before it goes out. `found` is absent on one held before rechecks were kept.
  * `mac_only`: only background checks brought it when it was held, kept for when it can no longer be rechecked
- * (phone-notice.ts `heldMacOnly`); absent on one held before this was kept.
+ * (phone-notice.ts `heldMacOnly`); absent on one held before this was kept. `day`: the last day of the plan it is about
+ * (Found `day`): once that has passed there is nothing left to tell of it (issue 229). Null: not known then; absent on one
+ * version 0.18.1 held, whose day is worked out when it is due (move-on.ts heldDay).
  */
-interface Held { kind: NoticeKind; at: string; item: string; found?: FoundKey[]; mac_only?: boolean }
+interface Held { kind: NoticeKind; at: string; item: string; found?: FoundKey[]; mac_only?: boolean; day?: PlanDay | null }
 /** The other services watched, as a job counts them beside the first service's check (RunnerContext `alsoServices`). */
 export interface AlsoServices {
   firstRooms: boolean;
+  /** One of the services watched isn't read yet: nothing found is then never "nothing needs a decision" (issues 227, 229). */
+  unread?: boolean;
   others: readonly { plan_id: string; brief: SundayBrief; decisions: readonly SundayDecision[]; operations: SundayOperations | null }[];
 }
 /**
@@ -548,8 +574,17 @@ export interface AlsoServices {
 export interface Found {
   decisions: number; looks: number; findings: NonNullable<NoticedItem["findings"]>; found: FoundKey[]; keys: string[]; drafts: number; all: FoundKey[];
   others?: Readonly<Record<string, readonly string[]>>;
-  /** A church system that shares no number needed for any role (Breeze): Ozzie can't say whether the service is covered. */
+  /** A church system that shares no number needed for any role (Breeze), every service checked has passed, one watched isn't read yet, or what the job reads wasn't read whole: Ozzie can't say whether the service is covered. */
   unnumbered?: true;
+  /** A part of what the job reads wasn't read or counted (NoticedItem `unread`). */
+  unread?: true;
+  /** The first service has passed (issue 229): its plan is no longer compared, and nothing of it is reported or told. */
+  passed?: true;
+  /** With the first service passed, the first other one counted: whose plan and check the report is then of. */
+  check?: NonNullable<NoticedItem["check"]>;
+  /** The last day of the first service's plan, which a notice about it is held no longer than; `last`: the same, once it has passed too. */
+  day?: PlanDay;
+  last?: PlanDay;
 }
 /**
  * What one fresh check shows for a template. Counts and keys (ids) only. The person's Church rules
@@ -560,9 +595,12 @@ export interface Found {
  * decision" never sits beside a page that says 3 (review item 2). What it announces is still only what it watches: the
  * Services findings in `found`. `also`: the other services watched (RunnerContext `alsoServices`): every count, room and
  * group meeting is then every service's, each once, as the Services page and the job's own write-up (which reads every
- * service's) say them; the church's follow-ups stay the first service's.
+ * service's) say them; the church's follow-ups stay the first service's. A service whose day has passed is in neither of
+ * those two counts, as on the page (issue 229), though the church's follow-ups its check read still are; the jobs with a
+ * count of their own (rooms, groups, follow-ups) still say what their check found. `zone`: the church's as otherwise known, else this
+ * Mac's, for a check that didn't read it; `kept`: what is kept of a plan's day (RunnerContext `dayKept`).
  */
-export function findingsFor(template: TemplateId, capture: JobCheck, rules: SundayRules, now: string, decided: readonly SundayDecision[] = [], also: AlsoServices | null = null): Found {
+export function findingsFor(template: TemplateId, capture: JobCheck, rules: SundayRules, now: string, decided: readonly SundayDecision[] = [], also: AlsoServices | null = null, zone = "UTC", kept?: RunnerContext["dayKept"]): Found {
   if (isSystemCheck(capture)) return systemFindings(template, capture, rules, now, decided);
   const brief = buildSundayBrief(capture, rules, now);
   const own = also && !also.firstRooms ? { rooms: false as const } : {};
@@ -585,16 +623,27 @@ export function findingsFor(template: TemplateId, capture: JobCheck, rules: Sund
   const followUpKeys = followUps.map((f): FoundKey => ({ key: stableFindingKey(f.finding_id), kind: f.kind, tone: "decision" }));
   const decisionKeys = decisions.map((f): FoundKey => ({ key: f.key, kind: f.kind, tone: f.tone }));
   // Kept for the briefing counts every service's findings too (each other's under its own keys).
-  const keyed = (found: FoundKey[]) => ({ found, keys: found.map(f => f.key),
-    all: [...foundOf(brief, ops), ...others.flatMap(o => foundOf(o.brief, o.operations).map(f => ({ ...f, key: partKey(o.plan_id, f.key) })))] });
+  const keyed = (found: FoundKey[], first = foundOf(brief, ops), rest = others) => ({ found, keys: found.map(f => f.key),
+    all: [...first, ...rest.flatMap(o => foundOf(o.brief, o.operations).map(f => ({ ...f, key: partKey(o.plan_id, f.key) })))] });
   // Which of a room or group job's keys are each other service's own, so a job's first look at a service is a baseline.
   const ownKeys = (keys: (o: AlsoServices["others"][number]) => string[]) => others.length ? { others: Object.fromEntries(others.map(o => [o.plan_id, keys(o)])) } : {};
+  // Nothing found is only "nothing new needs a decision" when every service's part was read whole (Codex review 4, M7). A day's
+  // rooms are one service's part (AlsoServices `firstRooms`): of each day still to come a check must have read them, and none
+  // have failed to (Codex review 5, M6: one of two dates read, the other's check from before they were turned on).
+  const all = [ops, ...others.map(o => o.operations)];
+  const checks = [{ brief, ops, id: brief.plan.id }, ...others.map(o => ({ brief: o.brief, ops: o.operations, id: o.plan_id }))]
+    .filter(c => !checkPassed(c.brief, zone, now, kept?.(c.id))).map(c => ({ day: c.brief.plan.date ?? c.id, whole: partsReadWhole(c.ops).includes("rooms") }));
+  const roomsUnread = Boolean(also?.unread) || !all.some(o => partsReadWhole(o).includes("rooms")) || all.some(o => partsUnread(o).includes("rooms"))
+    || checks.some(c => !checks.some(x => x.day === c.day && x.whole));
+  const groupsUnread = Boolean(also?.unread) || !all.every(groupsReadWhole);
+  const unsure = (unread: boolean, found: number) => unread ? { unread: true as const, ...(!found ? { unnumbered: true as const } : {}) } : {};
   switch (template) {
-    case "watch-room-bookings": return { decisions: 0, looks: 0, findings: roomCounts, ...keyed(roomKeys), drafts: 0,
+    case "watch-room-bookings": return { decisions: 0, looks: 0, findings: roomCounts, ...keyed(roomKeys), drafts: 0, ...unsure(roomsUnread, rooms.length),
       ...ownKeys(o => roomsOf(fresh(o.operations)).map(f => stableFindingKey(f.finding_id))) };
-    case "follow-ups-without-owner": return { decisions: 0, looks: 0, findings: { follow_ups: followUps.length }, ...keyed(followUpKeys), drafts: 0 };
+    case "follow-ups-without-owner": return { decisions: 0, looks: 0, findings: { follow_ups: followUps.length }, ...keyed(followUpKeys), drafts: 0,
+      ...unsure(!partsReadWhole(ops).includes("follow-ups"), followUps.length) };
     case "group-night-clashes": return {
-      decisions: 0, looks: groups.length, findings: { groups: groups.length }, drafts: 0,
+      decisions: 0, looks: groups.length, findings: { groups: groups.length }, drafts: 0, ...unsure(groupsUnread, groups.length),
       ...keyed(groups.map(({ key }): FoundKey => ({ key, kind: "group-meeting", tone: "look" }))),
       ...ownKeys(o => (fresh(o.operations)?.group_meetings ?? []).map(g => partKey(o.plan_id, `${g.person_id}:${g.meetings[0]?.starts_at ?? ""}`))),
     };
@@ -602,12 +651,29 @@ export function findingsFor(template: TemplateId, capture: JobCheck, rules: Sund
     // meetings are in it, so they aren't listed beside it again.
     case "morning-briefing":
     default: {
-      const shown = sundayShownCount(applyDecisions(brief, decided), ops ?? sundayOperations(capture, rules, { now, ...own }));
-      const more = others.map(o => sundayShownCount(applyDecisions(o.brief, o.decisions), o.operations));
-      return { decisions: more.reduce((n, c) => n + c.decisions, shown.decisions), looks: more.reduce((n, c) => n + c.looks, shown.looks), findings: {}, ...keyed(decisionKeys), drafts };
+      const passed = checkPassed(brief, zone, now, kept?.(brief.plan.id)), counted = others.filter(o => !checkPassed(o.brief, zone, now, kept?.(o.plan_id)));
+      const church = passed ? followUpsOnly(capture, rules, { now }) : null;
+      const first = passed ? church : ops ?? sundayOperations(capture, rules, { now, ...own });
+      const shown = passed ? followUpsCount(church) : sundayShownCount(applyDecisions(brief, decided), first);
+      const more = counted.map(o => sundayShownCount(applyDecisions(o.brief, o.decisions), o.operations));
+      const total = more.reduce((n, c) => n + c.decisions, shown.decisions), looks = more.reduce((n, c) => n + c.looks, shown.looks);
+      // A part of it (its rooms, its follow-ups) not read whole, with nothing found (Codex review 6, M6).
+      const partGap = [first, ...counted.map(o => o.operations)].some(o => partsUnread(o).length > 0), partUnread = !looks && partGap;
+      const date = planLocalDate(checkDay(brief, kept?.(brief.plan.id)), brief.time_zone ?? zone), last = date ? { date, zone: brief.time_zone ?? zone } : null;
+      return { ...(last ? { last } : {}), ...(passed ? { passed: true as const } : last ? { day: last } : {}),
+        ...(passed && counted[0] ? { check: { plan_id: counted[0].plan_id, completed_at: counted[0].brief.completed_at } } : {}),
+        decisions: total, looks, findings: {},
+        ...keyed(passed ? [] : decisionKeys, passed ? ops ? foundOf({ ...brief, findings: [] }, church) : [] : undefined, counted), drafts: passed ? 0 : drafts,
+        // Every service has passed, one isn't read yet, or part of one couldn't be checked (a repeating blockout Ozzie can't
+        // place, Codex review 5, M2): "nothing needs a decision" would read as said of that too.
+        ...(!total && (also?.unread || partUnread || (passed && !counted.length) || (!passed && brief.partial) || counted.some(o => o.brief.partial)) ? { unnumbered: true as const } : {}),
+        ...(also?.unread || partGap || (!passed && readInPart(brief)) || counted.some(o => readInPart(o.brief)) ? { unread: true as const } : {}) };
     }
   }
 }
+
+/** A check with a part not read, out of date, or not counted (a role whose need isn't known). */
+const readInPart = (b: SundayBrief) => b.partial === true || b.findings.some(f => f.kind === "worth-a-look");
 
 /**
  * What one B1 Church or Breeze check shows for Keep services covered or the morning briefing: the service page's own count
@@ -627,7 +693,7 @@ function systemFindings(template: TemplateId, capture: SystemJobCheck, rules: Su
   const found = brief.findings.filter(f => f.tone === "decision").map((f): FoundKey => ({ key: f.key, kind: f.kind, tone: f.tone }));
   const shown = sundayShownCount(applyDecisions(brief, decided), null);
   return { decisions: shown.decisions, looks: shown.looks, findings: {}, found, keys: found.map(f => f.key), drafts,
-    all: foundOf(brief, null), ...(unnumberedRoster(brief) ? { unnumbered: true as const } : {}) };
+    all: foundOf(brief, null), ...(unnumberedRoster(brief) ? { unnumbered: true as const } : {}), ...(readInPart(brief) ? { unread: true as const } : {}) };
 }
 
 /**
@@ -640,7 +706,7 @@ export const handChanges = (runner: Pick<Runner, "takes" | "changes">) =>
   (changes: readonly SundayChange[], about: HandedChanges): Promise<boolean> | undefined => runner.takes(changes) ? runner.changes(changes, about) : undefined;
 
 /** The runner App uses: with the church controls the Runner interface leaves optional (tests' fakes leave them out). */
-export type ChurchRunner = Runner & Required<Pick<Runner, "churchInUse" | "answerSwitch" | "letGo" | "jobs" | "forgetChurch">>;
+export type ChurchRunner = Runner & Required<Pick<Runner, "churchInUse" | "answerSwitch" | "letGo" | "jobs" | "forgetChurch" | "held">>;
 export function createRunner(deps: RunnerDeps): ChurchRunner {
   let hooks: RunnerHooks | null = null;
   let listing: Listing | null = null;
@@ -673,6 +739,8 @@ export function createRunner(deps: RunnerDeps): ChurchRunner {
   let next: Record<string, string | null> = {};
   /** The newest live check, shared by runs that need one soon after. */
   let latest: { capture: JobCheck; at: number } | null = null;
+  /** The last check of each plan a held notice is about, once another plan's check came after it (Ozzie moved on). */
+  const lastOf = new Map<string, JobCheck>();
   /** Plans forgotten (a Stop watching finished), with the forget count then: a change queued before runs nothing. */
   let forgets = 0;
   const forgottenAt = new Map<string, number>();
@@ -850,7 +918,7 @@ export function createRunner(deps: RunnerDeps): ChurchRunner {
    * still hold it unless the person chose to let urgent notices through; Ozzie never widens that itself.
    * `macOnly`: only background checks brought it, so its phone line stays back (rechecked if it is held).
    */
-  async function notice(kind: NoticeKind, item: NoticedItem, trigger: RunTrigger, id: string, urgent = false, found?: FoundKey[], macOnly = false) {
+  async function notice(kind: NoticeKind, item: NoticedItem, trigger: RunTrigger, id: string, urgent = false, found?: FoundKey[], macOnly = false, day?: PlanDay) {
     // A person who just asked is already looking.
     if (trigger === "start" || trigger === "manual") { patch(item.id, { notice: "in-app" }); return; }
     if (!await stillActive(id)) { patch(item.id, { notice: "none" }); return; }
@@ -858,7 +926,7 @@ export function createRunner(deps: RunnerDeps): ChurchRunner {
     const decision = urgent && ctx.urgentDuringQuiet === true ? { send: true as const } : quietDeferral(deps.now(), ctx.quiet, ctx.macZone);
     if (!decision.send) {
       // Each one is kept (one notice per kind still goes out), so a cause reversed later never hides an earlier one.
-      held = [...held, { kind, at: decision.at, item: item.id, ...(found ? { found } : {}), mac_only: macOnly }].slice(-HELD_KEPT);
+      held = [...held, { kind, at: decision.at, item: item.id, ...(found ? { found } : {}), mac_only: macOnly, day: day ?? null }].slice(-HELD_KEPT);
       patch(item.id, { notice: "held" });
       return;
     }
@@ -882,21 +950,29 @@ export function createRunner(deps: RunnerDeps): ChurchRunner {
     if (!item || !hooks) return { kinds: null };
     if (h.kind === "couldnt-check") return noticed.some(i => i.responsibility_id === item.responsibility_id && i.at > item.at && (i.kind === "found" || i.kind === "clear" || i.kind === "briefing")) ? null : { kinds: [null] };
     if (h.kind !== "needs-decision") return { kinds: [null] };
+    const ctx = hooks.context(), plan = item.check?.plan_id;
+    // Its plan's own last check, whichever plan was checked after it (Codex review 3, M9).
+    const last = latest && latest.capture.plan_id === plan ? latest.capture : plan ? lastOf.get(plan) ?? null : null;
+    const newer = last && item.check && ms(last.completed_at) > ms(item.check.completed_at) ? last : null;
+    // (Rooms, groups and follow-ups are told whatever a service's day.) One 0.18.1 held goes by what is kept of its plan.
+    const ofDay = item.template === "keep-sunday-covered" && !item.system;
+    const own = h.day !== undefined || !ofDay || !plan || !ctx.dayKept ? h.day : heldDay(ctx.dayKept(plan), ctx.dayZone?.() ?? ctx.macZone);
+    // Its plan's last day as a newer check read it: it may have been given a later one since, or lost it.
+    const read = newer && ofDay && !isSystemCheck(newer) ? findingsFor(item.template, newer, ctx.rules, newer.completed_at, [], null, ctx.dayZone?.() ?? ctx.macZone, ctx.dayKept) : null;
+    if (read?.passed || dayOver(read ? read.day : own, deps.now())) return null;
     if (!h.found || !item.check) return { kinds: null };
-    const ctx = hooks.context();
     const entries = feedbackOf(ctx.rules);
-    const plan = item.check.plan_id;
-    const newer = latest && latest.capture.plan_id === plan && ms(latest.capture.completed_at) > ms(item.check.completed_at) ? latest.capture : null;
     let memory = stateOf(item.responsibility_id).memory;
     if (memory && memory.latest.plan_id !== plan) memory = null;
-    const record = newer && memory && ms(newer.completed_at) > ms(memory.latest.completed_at) ? recordOf(newer, ctx.rules, newer.completed_at) : null;
-    if (memory && record) memory = compareSundayCheck(memory, record, { now: deps.now(), urgentWithinHours: ctx.urgentWithinHours }).memory;
+    const record = newer && (!memory || ms(newer.completed_at) > ms(memory.latest.completed_at)) ? recordOf(newer, ctx.rules, newer.completed_at) : null;
+    // (The job's own memory is of the plan it moved on to: what its last check of this one read is then all there is.)
+    if (record) memory = compareSundayCheck(memory, record, { now: deps.now(), urgentWithinHours: ctx.urgentWithinHours }).memory;
     const holding = (item.changes ?? []).filter(c => !memory || changeStillHolds(c, memory));
     const changed = routeChanges(holding, entries).notify;
     if (changed.length) return { kinds: changed.map(changeKind) };
     // New findings: still there in a newer check that read what this job reads; otherwise as its own check found them.
     const answers = newer && (!TEMPLATES[item.template].needs.includes("operations") || (!isSystemCheck(newer) && newer.reads.some(isOperationsRead)));
-    const still = answers ? findingsFor(item.template, newer, ctx.rules, newer.completed_at, [], isSystemCheck(newer) ? null : ctx.alsoServices?.(newer) ?? null).found.filter(f => h.found!.some(x => x.key === f.key)) : h.found;
+    const still = answers ? findingsFor(item.template, newer, ctx.rules, newer.completed_at, [], isSystemCheck(newer) ? null : ctx.alsoServices?.(newer) ?? null, ctx.dayZone?.() ?? ctx.macZone, ctx.dayKept).found.filter(f => h.found!.some(x => cardKeys(f.key).includes(x.key))) : h.found;
     const notify = routeFindings(still, entries).notify;
     return notify.length ? { kinds: still.filter(f => notify.includes(f.key)).map(f => f.kind) } : null;
   }
@@ -981,11 +1057,33 @@ export function createRunner(deps: RunnerDeps): ChurchRunner {
       saved[id] = rest;
     }
   }
+  /** The last day a held notice is about, as the newest check of its plan read it: kept with the notice, so a relaunch knows it too. */
+  function keepDays(capture: JobCheck) {
+    const about = held.filter(h => noticed.find(i => i.id === h.item)?.check?.plan_id === capture.plan_id);
+    if (!about.length || isSystemCheck(capture) || !hooks) return;
+    const ctx = hooks.context();
+    let changed = false;
+    held = held.map(h => {
+      const item = about.includes(h) ? noticed.find(i => i.id === h.item) : undefined;
+      if (!item?.check || ms(capture.completed_at) <= ms(item.check.completed_at)) return h;
+      const day = findingsFor(item.template, capture, ctx.rules, capture.completed_at, [], null, ctx.dayZone?.() ?? ctx.macZone, ctx.dayKept).last;
+      if (!day || (h.day && day.date === h.day.date && day.zone === h.day.zone)) return h;
+      changed = true;
+      return { ...h, day };
+    });
+    if (changed) emit();
+  }
   function captured(capture: JobCheck) {
     if (capture.kind !== "live" || hooks?.belongs?.(capture) === false) return;
     release(capture.organization);
     const at = Number.isFinite(ms(capture.completed_at)) ? Math.min(ms(capture.completed_at), ms(deps.now())) : ms(deps.now());
-    if (!latest || at >= latest.at) latest = { capture, at };
+    if (!latest || at >= latest.at) {
+      const before = latest?.capture;
+      latest = { capture, at };
+      if (before && before.plan_id !== capture.plan_id && held.some(h => noticed.find(i => i.id === h.item)?.check?.plan_id === before.plan_id)) lastOf.set(before.plan_id, before);
+      for (const plan of [...lastOf.keys()]) if (plan === capture.plan_id || !held.some(h => noticed.find(i => i.id === h.item)?.check?.plan_id === plan)) lastOf.delete(plan);
+    }
+    keepDays(capture);
     if (readsOf(capture).some(r => r.outcome === "rate-limited")) slowDown();
   }
   function slowDown() { slowUntil = iso(ms(deps.now()) + (options().fast ? FAST_RATE_LIMIT_WAIT_MS : RATE_LIMIT_WAIT_MS)); }
@@ -1100,11 +1198,11 @@ export function createRunner(deps: RunnerDeps): ChurchRunner {
         if (!built.ok || built.coverage.waiting_for_zone) return await fail("partial", false, !built.ok && built.reason === "no-roles" ? { no_roles: true } : {});
       }
       // Every service watched, as the Services page shows them (and the job's write-up reads them).
-      const found = findingsFor(r.template, capture, ctx.rules, now, ctx.decisionsFor?.(capture) ?? [], isSystemCheck(capture) ? null : ctx.alsoServices?.(capture) ?? null);
+      const found = findingsFor(r.template, capture, ctx.rules, now, ctx.decisionsFor?.(capture) ?? [], isSystemCheck(capture) ? null : ctx.alsoServices?.(capture) ?? null, ctx.dayZone?.() ?? ctx.macZone, ctx.dayKept);
       // What changed since this responsibility last looked at the same Sunday.
       let changes: SundayChange[] = [];
       let memory = stateOf(r.id).memory;
-      const record = capture.kind === "live" && (r.template === "keep-sunday-covered" || r.template === "morning-briefing") ? recordOf(capture, ctx.rules, now) : null;
+      const record = capture.kind === "live" && !found.passed && (r.template === "keep-sunday-covered" || r.template === "morning-briefing") ? recordOf(capture, ctx.rules, now) : null;
       if (record) {
         const compared = compareSundayCheck(memory, record, { now, urgentWithinHours: ctx.urgentWithinHours });
         changes = compared.changes;
@@ -1116,7 +1214,7 @@ export function createRunner(deps: RunnerDeps): ChurchRunner {
       // take a service's first check, kept as already reported without a notice; anything new after this is told. Its
       // mark (`["seen", plan]`) is kept with the reported keys.
       const baseline = new Set(Object.entries(found.others ?? {}).filter(([plan]) => !reported.has(seenMark(plan))).flatMap(([, keys]) => keys));
-      const newKeys = found.keys.filter(k => !reported.has(k) && !baseline.has(k));
+      const newKeys = found.keys.filter(k => !cardKeys(k).some(x => reported.has(x)) && !baseline.has(k)); // (Reported by an earlier version too.)
       // The person's Church rules on notices: "Put this in the briefing" keeps a kind out of them; "Always
       // tell me right away" marks it urgent; what they asked Ozzie to stop flagging is left out altogether.
       const entries = feedbackOf(ctx.rules);
@@ -1131,17 +1229,17 @@ export function createRunner(deps: RunnerDeps): ChurchRunner {
       const forBriefing = briefing ? keptForBriefing(found.all, entries) : [];
       const kind: NoticedItem["kind"] = briefing ? "briefing" : count > 0 || worse ? "found" : "clear";
       const item = add({
-        responsibility_id: r.id, template: r.template, at: now, kind, trigger, run_id: grant.run_id, check: { plan_id: capture.plan_id, completed_at: capture.completed_at },
+        responsibility_id: r.id, template: r.template, at: now, kind, trigger, run_id: grant.run_id, check: found.check ?? { plan_id: capture.plan_id, completed_at: capture.completed_at },
         decisions: found.decisions, looks: found.looks, findings: found.findings,
         changes: listed, drafts, ...(briefing && includesSundayReady(now, zoneOf(r)) ? { sunday_ready: true } : {}),
-        ...(forBriefing.length ? { kept: forBriefing } : {}), ...(found.unnumbered ? { unnumbered: true as const } : {}),
+        ...(forBriefing.length ? { kept: forBriefing } : {}), ...(found.unnumbered ? { unnumbered: true as const } : {}), ...(found.unread && kind === "clear" ? { unread: true as const } : {}),
         // What this check read: its church, and its system when it isn't Planning Center.
         church: capture.organization, ...(isSystemCheck(capture) ? { system: systemOf(capture) } : {}),
       });
       const { baseline: _quiet, mismatches: _m, mismatch_hold: _h, ...settled } = stateOf(r.id);
       void _quiet; void _m; void _h;
       saved[r.id] = { ...settled, failures: 0, retry_at: null, memory,
-        reported: [...new Set([...Object.keys(found.others ?? {}).map(seenMark), ...found.keys, ...stateOf(r.id).reported])].slice(0, REPORTED_KEPT) };
+        reported: [...new Set([...Object.keys(found.others ?? {}).map(seenMark), ...found.keys, ...stateOf(r.id).reported.filter(k => !found.keys.some(x => cardKeys(x).includes(k)))])].slice(0, REPORTED_KEPT) };
       if (briefing) {
         const n = foldIntoBriefing(item);
         if (n) patch(item.id, { overnight_count: n });
@@ -1162,23 +1260,25 @@ export function createRunner(deps: RunnerDeps): ChurchRunner {
       if (quietFirst) patch(item.id, { notice: trigger === "start" || trigger === "manual" ? "in-app" : "none" });
       // Told already by a check while Ozzie was closed, and nothing new besides: no second notice for the same changes.
       else if (told && noticeKind === "needs-decision" && r.report !== "every-check" && fresh.notify.length === 0) patch(item.id, { notice: "none" });
-      else if (noticeKind) await notice(noticeKind, item, trigger, r.id, urgent, cause, macOnly);
+      else if (noticeKind) await notice(noticeKind, item, trigger, r.id, urgent, cause, macOnly, found.day);
       else patch(item.id, { notice: briefingOnly ? "briefing" : "none" });
       // The AI's write-up, or why there is none: after the notice is decided and sent or held, so a notice never waits on
       // the model and quiet hours are judged at check time (review H, L14). Everything above is worked out without it.
       // Pausing now stops the write-up only; the check and its notice stand. With no AI route set up, nothing is kept
       // and the card shows the check alone (L15).
       let ready: Prepared | null = null;
-      let why: NoWriteup | null = !ctx.modelReady ? "off" : grant.ai_steps <= 0 ? "spent" : null;
+      let why: NoWriteup | "nothing" | null = !ctx.modelReady ? "off" : grant.ai_steps <= 0 ? "spent" : null;
       if (!why) {
-        try { ready = await guard(hooks.prepare(r, grant, capture, abort.signal, trigger)); }
-        catch (error) { if (error !== CANCELLED && !abort.signal.aborted) ready = null; else why = "stopped"; }
+        try {
+          const prepared = await guard(hooks.prepare(r, grant, capture, abort.signal, trigger));
+          if (prepared === "nothing") why = "nothing"; else ready = prepared;
+        } catch (error) { if (error !== CANCELLED && !abort.signal.aborted) ready = null; else why = "stopped"; }
         why ??= !ready ? "unavailable" : ready.writeup && (ready.status === "verified" || ready.writeup.composed) ? null : whyNot(ready.code, ready.allowance, ready.noCredit);
       }
       // What it was made from: as `prepare` says; with nothing written, the run's own check.
       const services = ready?.writeup ? ready.services : isSystemCheck(capture) ? undefined : [capture.service_type_id];
       const about = { item: item.id, responsibility_id: r.id, run_id: grant.run_id, organization: capture.organization, at: item.at, ...(services ? { services: [...services] } : {}) };
-      if (why !== "off" && why !== "stopped") {
+      if (why !== "off" && why !== "stopped" && why !== "nothing") {
         keepWriteup(ready?.writeup && !why ? { ...about, kind: "written", ...ready.writeup, ai_steps: ready.ai_steps } : { ...about, kind: "none", why: why ?? "unavailable" }, since);
       }
       await deps.native.end(r.id, grant.run_id, "ok", null, count, drafts).catch(() => undefined);
@@ -1391,11 +1491,13 @@ export function createRunner(deps: RunnerDeps): ChurchRunner {
       });
     },
     captured,
+    held: () => [...lastOf.values(), ...(latest ? [latest.capture] : [])],
     forgetPlans(planIds) {
       if (!planIds.length) return true;
       forgets += 1;
       for (const p of planIds) forgottenAt.set(p, forgets);
       if (latest && planIds.includes(latest.capture.plan_id)) latest = null;
+      for (const p of planIds) lastOf.delete(p);
       const marks = new Set(planIds.map(seenMark));
       const theirKey = (key: string) => marks.has(key) || planIds.includes(fromPartKey(key)?.plan_id ?? "");
       // (Another church system's items and jobs have plan numbers of their own.)

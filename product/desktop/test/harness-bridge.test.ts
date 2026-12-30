@@ -6,28 +6,32 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(() => { throw new Error("NATIVE_CALL_FORBIDDEN"); }) }));
 import { REFUSALS } from "../../../core/src/ask.js";
 import { backgroundInToolResult, backgroundWording } from "../../../core/src/harness/background-wording.js";
-import { asksAboutChecksOrKids, NO_KIDS_TEAM } from "../../../core/src/harness/compose.js";
+import { asksAboutChecksOrKids, NO_KIDS_TEAM, NOTHING_IN_WHAT_WAS_READ, NOTHING_OPEN, NOTHING_TO_DECIDE, openDecisions, setAside } from "../../../core/src/harness/compose.js";
+import { briefTarget } from "../../../core/src/finding-feedback.js";
 import { NATIVE_TOOL_ALLOWLIST, type AgentStepReply, type AgentStepRequest, type ModelStep, type TaskEvent } from "../../../core/src/harness/contract.js";
 import { VOCABULARY } from "../../../core/src/harness/fixed.js";
 import { bundledSkills } from "../../../core/src/harness/bundled-skills.js";
 import type { Harness } from "../../../core/src/harness/index.js";
+import { LocalNames } from "../../../core/src/harness/tools.js";
 import { checkTime, HarnessSession, showTimes } from "../../../core/src/harness/session.js";
-import { nov22Capture, TEAMS, withFictionalBackgroundChecks } from "../../../core/src/fictional-sunday.js";
+import { CHECKED, nov22Capture, TEAMS, withFictionalBackgroundChecks } from "../../../core/src/fictional-sunday.js";
 import { FICTIONAL_ROOM, withFictionalOperations, withFictionalOperationsOff } from "../../../core/src/fictional-operations.js";
-import type { SundayCapture } from "../../../core/src/sunday-capture.js";
+import type { SundayCapture, SundayRules } from "../../../core/src/sunday-capture.js";
 import type { ConnectionStatus } from "../src/connection.js";
 import {
-  agentStep, askOzzie, buildHarnessData, checkFailure, createAppHarness, devLoop, grantedFor, LedgerRecorder, localTriggers, retryDenied, runtimeFor, StepFailure, stepFailure, StepNotes,
+  agentStep, askOzzie, buildHarnessData, checkFailure, createAppHarness, devLoop, grantedFor, keptWriteup, writeupLooked, composedWriteup, overviewAnswer, LedgerRecorder, localTriggers, retryDenied, runtimeFor, StepFailure, stepFailure, StepNotes,
   type Invoke,
 } from "../src/harness-bridge.js";
 import { ASK_FAILURES, askFailureText, BACKGROUND_HERE, basedOnEvidence, CAN_DO_INSTEAD, CAN_DO_INSTEAD_SERVICES, canDoInstead, COMPOSED_ENDED, COMPOSED_NOTE, composedHow, ledgerDetail, taskLine } from "../src/harness-words.js";
+import { planEnded } from "../src/model.js";
+import { answerAccount } from "../src/ask-panel.js";
 import { MANY_SERVICES, mergedNames, mergeParts } from "../src/services-merge.js";
 import { wednesdayCapture } from "../../../core/test/fixtures/service-days/wednesday.js";
 import { SUNDAY_WORDS } from "../../../core/src/service-day.js";
 import { buildSundayBrief, sundayShownCount } from "../../../core/src/sunday-brief.js";
-import { applyDecisions } from "../../../core/src/sunday-decisions.js";
+import { applyDecisions, decide } from "../../../core/src/sunday-decisions.js";
 import { sundayCount } from "../src/today-groups.js";
-import { crowded } from "../../../core/test/harness/fixtures.js";
+import { crowded, LEAD_RULES } from "../../../core/test/harness/fixtures.js";
 import { answer, BACKGROUND_IN_REQUEST, calls, draftTurns, everyRequest, fakeNative as fakeLedger, fictionalData, greeterTurns, payloadOf, row, RULES, scripted, taskIds as ids, type Turn } from "./harness-fakes.js";
 // The fixtures are a check made on 2026-11-20; the harness reads the clock, so pin it there (or the check reads as too old once that day has passed).
 beforeAll(() => { vi.setSystemTime("2026-11-20T15:05:00Z"); });
@@ -94,6 +98,50 @@ describe("the model step over native agent_step", () => {
     expect(ASK_FAILURES.paused).not.toMatch(/allowance resets|changes plan|charges itself/u);
   });
 
+  it("answers a question with the waiting line once every service has passed, never that nothing was checked (issue 229)", async () => {
+    const asked = fakeLedger(() => Promise.reject("never asked"));
+    const h = createAppHarness({ workspace_id: "fictional", data: { ...fictionalData(), brief: null, capture: null }, skills, session: new HarnessSession(), loop: "ts", step: agentStep(asked.invoke, new StepNotes()) });
+    const waiting = "Ozzie is waiting for the next plan in Planning Center.";
+    expect(await askOzzie(h, "Who could cover Greeter?", { skills, waiting })).toEqual({ state: "refused", text: waiting });
+    expect(await askOzzie(h, "Who could cover Greeter?", { skills })).toEqual({ state: "refused", text: REFUSALS.nothing });
+    // Any other refusal keeps its own words.
+    const held = createAppHarness({ workspace_id: "fictional", data: fictionalData(), skills, session: new HarnessSession(), loop: "ts", step: agentStep(asked.invoke, new StepNotes()) });
+    const other = await askOzzie(held, "", { skills, waiting });
+    expect(other.state).toBe("refused");
+    expect(other).not.toEqual({ state: "refused", text: waiting });
+  });
+
+  it("says Ozzie's AI has ended when its plan was cancelled, never that it starts again by itself (issue 232)", async () => {
+    const account = { plan: "none", allowance_steps: 0, used_steps: 0, period_ends: "", warning: "paused" as const, checked_at_ms: 1, offline: false };
+    expect(planEnded({ ...account, plan_reason: "cancelled" })).toBe(true);
+    // A failed payment, no plan ever, a plan still running, and no account read: none of them is an ended plan.
+    for (const other of [{ ...account, plan_reason: "payment-failed" }, { ...account, plan_reason: "none" }, account,
+      { ...account, plan: "monthly", allowance_steps: 1600, used_steps: 1600, plan_reason: "cancelled" }, null, undefined]) expect(planEnded(other)).toBe(false);
+    const notes = new StepNotes();
+    const refused = fakeLedger(() => Promise.reject("allowance-paused"));
+    const h = createAppHarness({ workspace_id: "fictional", data: fictionalData(), skills, session: new HarnessSession(), loop: "ts", step: agentStep(refused.invoke, notes) });
+    const turn = await askOzzie(h, "Who could cover Greeter?", { skills, notes, ended: true, pausedWhen: "tomorrow, 7:00 PM" });
+    expect(turn).toEqual({ state: "problem", code: "limit", text: "Ozzie's AI has ended. Everything else in Ozzie keeps working." });
+    // Any other failure keeps its own words.
+    expect(askFailureText("limit", "budget", null, true)).toBe(ASK_FAILURES.allowance);
+  });
+
+  it("asks once more what the account says when it fails as paused: a plan cancelled while Ozzie was open has ended (issue 232)", async () => {
+    const account = { plan: "none", allowance_steps: 0, used_steps: 0, period_ends: "", warning: "paused" as const, checked_at_ms: 1, offline: false, plan_reason: "cancelled" };
+    const ends = async (code: string, now: () => Promise<typeof account | null>) => {
+      const notes = new StepNotes(), read = vi.fn(now), refused = fakeLedger(() => Promise.reject(code));
+      const h = createAppHarness({ workspace_id: "fictional", data: fictionalData(), skills, session: new HarnessSession(), loop: "ts", step: agentStep(refused.invoke, notes) });
+      // What was known when Ozzie opened: a plan still running.
+      const turn = await askOzzie(h, "Who could cover Greeter?", { skills, notes, ended: false, pausedWhen: null, account: read });
+      return { text: (turn as { text: string }).text, reads: read.mock.calls.length };
+    };
+    expect(await ends("allowance-paused", async () => account)).toEqual({ text: "Ozzie's AI has ended. Everything else in Ozzie keeps working.", reads: 1 });
+    // Not known now either: as it was known. Another failure asks nothing.
+    expect(await ends("allowance-paused", () => Promise.reject("offline"))).toEqual({ text: ASK_FAILURES.paused, reads: 1 });
+    expect(await ends("allowance-paused", async () => null)).toEqual({ text: ASK_FAILURES.paused, reads: 1 });
+    expect((await ends("provider-failure", async () => account)).reads).toBe(0);
+  });
+
   it("says the own key's monthly pause, never \"couldn't be reached\", and never retries it (contract N5 month-limit)", async () => {
     expect(stepFailure("month-limit")).toBe("limit");
     const notes = new StepNotes();
@@ -112,6 +160,58 @@ describe("the model step over native agent_step", () => {
     expect(askFailureText("transport", "rate-limited", "tomorrow, 7:00 PM")).toBe(ASK_FAILURES.slowDown);
     expect(askFailureText("transport", "rate-limited")).toBe(ASK_FAILURES.slowDown);
     expect(askFailureText("limit", "allowance-paused", null)).toBe(ASK_FAILURES.paused);
+  });
+
+  // A check can finish at any moment while a question is answered, and name what it was typed with (Codex reviews 46 and 47).
+  it.each((["ts", "pi"] as const).flatMap(loop => (["the retry", "the first send, after the wait for Ozzie's record", "the next step", "nothing"] as const).map(when => [when, loop] as const)))(
+    "a role learned before %s is never sent as typed, and Ozzie says it stopped before sending only when nothing was sent (%s)", async (when, loop) => {
+      const learned = JSON.parse(JSON.stringify(nov22Capture()).replaceAll('"Greeter"', '"Lantern Desk"')) as SundayCapture;
+      const next = { ...fictionalData(), capture: learned, brief: buildSundayBrief(learned, RULES, "2026-11-20T15:05:00Z") };
+      const notes = new StepNotes(), sent: string[] = [];
+      const step = (request: AgentStepRequest): unknown => {
+        sent.push(JSON.stringify(request));
+        if (sent.length > 1) return { content: '{"answer":"not-covered"}', tool_calls: [], finish: "stop" };
+        if (when !== "nothing") live.update(next);
+        return when === "the next step" ? { content: "", tool_calls: [{ id: "c1", name: "sunday.open_needs", arguments: "{}" }], finish: "tool_calls" } : Promise.reject("denied");
+      };
+      const invoke = (async (command: string, args: { request: AgentStepRequest }) => {
+        if (command === "agent_step") return step(args.request);
+        if (when.startsWith("the first")) live.update(next);
+        return fake.invoke(command, args as never);
+      }) as Invoke;
+      const fake = fakeLedger(() => null), rec = recorder(invoke);
+      const live: Harness = createAppHarness({ workspace_id: "fictional", data: fictionalData(), skills, session: new HarnessSession(), loop, step: agentStep(invoke, notes), recorder: rec });
+      const turn = await askOzzie(live, "Could the Lantern Desk team come early?", { skills, notes, recorder: rec });
+      expect(sent).toHaveLength(when === "nothing" ? 2 : when.startsWith("the first") ? 0 : 1);
+      if (when === "nothing") expect(turn.state).toBe("answered");
+      else expect(turn).toEqual({ state: "problem", code: "egress", text: sent.length ? "Ozzie couldn't finish that just now." : ASK_FAILURES.egress });
+    });
+
+  it("never says it stopped before sending when native dropped the AI's own first reply (Codex reviews 48 and 49)", async () => {
+    for (const [code, text] of [["reply-refused", "Ozzie couldn't finish that just now."], ["egress", ASK_FAILURES.egress]] as const) {
+      const notes = new StepNotes(), dropped = fakeLedger(() => Promise.reject(code));
+      const h = createAppHarness({ workspace_id: "fictional", data: fictionalData(), skills, session: new HarnessSession(), loop: "ts", step: agentStep(dropped.invoke, notes) });
+      expect(await askOzzie(h, "Who could cover Greeter?", { skills, notes })).toEqual({ state: "problem", code: "egress", text });
+      expect(dropped.log.filter(([c]) => c === "agent_step")).toHaveLength(1);
+    }
+  });
+
+  it("looks at a question again, then sends it, when native says a check has just ended (Codex review 50)", async () => {
+    const ask = async (question: string, learned: LocalNames | null, code = "names-changed") => {
+      const notes = new StepNotes(); let asked = 0;
+      const ledger = fakeLedger(() => { if (asked++ === 0) { if (learned) h.learn(learned); return Promise.reject(code); } return Promise.reject("provider-failure"); });
+      const h = createAppHarness({ workspace_id: "fictional", data: fictionalData(), skills, session: new HarnessSession(), loop: "ts", step: agentStep(ledger.invoke, notes) });
+      const said = await askOzzie(h, question, { skills, notes });
+      return { said, asked };
+    };
+    // Nothing new in the question: it is handed over a second time.
+    expect((await ask("Could we use the north hall early?", null)).asked).toBe(2);
+    // A room typed in small letters, which only the page's rules hide: never handed over again.
+    const held = await ask("Could we use the north hall early?", new LocalNames([], [{ kind: "room", id: "9001", name: "North Hall" }]));
+    expect(held).toEqual({ asked: 1, said: { state: "problem", code: "egress", text: ASK_FAILURES.egress } });
+    // The same after a first try did go out, on this Mac: never said to be stopped before it was (Codex review 52).
+    const since = await ask("Could we use the north hall early?", new LocalNames([], [{ kind: "room", id: "9001", name: "North Hall" }]), "names-changed-since");
+    expect(since).toEqual({ asked: 1, said: { state: "problem", code: "egress", text: "Ozzie couldn't finish that just now." } });
   });
 
   it("sends the request as is and throws an object with the mapped code", async () => {
@@ -589,6 +689,164 @@ describe("Ask answers written on this Mac", () => {
     expect(parts.slice(1)).toEqual(["Needs a decision:", expect.stringMatching(/^Sanctuary \(fictional\) has bookings that overlap from 10:30 AM to 11:00 AM\.$/u),
       expect.stringMatching(/^.* has no owner\.$/u)]);
     expect(turn.answer.added).toBeUndefined();
+  });
+
+  it("never says nothing needs a decision when what was looked up on this Mac for it wasn't read whole (Codex review 7, #10)", async () => {
+    // Every Services role filled, no follow-up without an owner; `rooms`: how the room list's read ended.
+    const dataWith = (rooms: "ok" | "timeout") => {
+      const capture = withFictionalOperations(nov22Capture());
+      capture.reads = capture.reads.map(r => r.collection === "needed_positions" || r.collection === "people_workflow_ready_cards" ? { ...r, body: { ...r.body!, data: [] } }
+        : r.collection === "calendar_rooms" && rooms !== "ok" ? { ...r, outcome: rooms } : r);
+      return buildHarnessData({ capture, fictional: false, rules: RULES, decisions: [], status: null, configured: false, now: "2026-11-20T15:05:00Z" });
+    };
+    const look: Turn = () => ({ content: "", tool_calls: [{ id: "c", name: "sunday.overview", arguments: "{}" }], finish: "tool_calls" });
+    const ask = async (question: string, rooms: "ok" | "timeout") => {
+      const turn = await askOzzie(harness(scripted([look, () => answer('{"answer":"nothing-needs-a-decision"}')]).model, undefined, dataWith(rooms)), question, { skills });
+      if (turn.state !== "answered") throw new Error(turn.state);
+      return turn.answer;
+    };
+    for (const question of ["Is there anything I need to decide?", "How are we doing?"]) {
+      const unread = await ask(question, "timeout");
+      expect(unread.body.split("\n\n"), question).toEqual(["Nothing in what was read needs a decision."]);
+      expect(unread.gaps, question).toContain("Planning Center Calendar: part of this couldn't be read.");
+      expect(answerAccount(unread).ended, question).toBe("Answered.");
+      // Everything read: said, as before.
+      const whole = await ask(question, "ok");
+      expect(whole.body.split("\n\n")[0], question).toBe(NOTHING_TO_DECIDE);
+      expect(answerAccount(whole).ended, question).toBe("Nothing needed a decision.");
+    }
+    // The overview's own counts, chosen by the AI: what couldn't be read is said under them.
+    const counts: Turn = r => answer(JSON.stringify({ answer: "facts", facts: [(payloadOf(r, "sunday.overview") as { fact: string }).fact] }));
+    const summary = await askOzzie(harness(scripted([look, counts]).model, undefined, dataWith("timeout")), "Is there anything I need to decide?", { skills });
+    expect(summary).toMatchObject({ state: "answered", answer: { gaps: expect.arrayContaining(["Planning Center Calendar: part of this couldn't be read."]) } });
+    // A job's write-up says it the same way, with what couldn't be read.
+    for (const [rooms, said] of [["timeout", "Nothing in what was read needs a decision."], ["ok", NOTHING_TO_DECIDE]] as const) {
+      const job = harness(scripted([look, () => answer('{"answer":"nothing-needs-a-decision"}')]).model, undefined, dataWith(rooms));
+      const run = await job.ask("Is there anything I need to decide?");
+      if (!run.ok) throw new Error(run.refusal);
+      const kept = keptWriteup(job, run.outcome, await writeupLooked(job, run.outcome));
+      expect(kept.lines, rooms).toEqual([said]);
+      expect(kept.gaps.includes("Planning Center Calendar: part of this couldn't be read."), rooms).toBe(rooms === "timeout");
+    }
+    // The answers Ozzie writes itself on this Mac, too.
+    const h = harness(scripted([]).model, undefined, dataWith("timeout"));
+    const here = await openDecisions(h.tools, new AbortController().signal);
+    expect(here.paragraphs).toEqual(["Nothing in what was read needs a decision.", NO_KIDS_TEAM]);
+    expect(here.paragraphs).not.toContain(NOTHING_OPEN);
+  });
+
+  it("says with the overview's found-nothing sentence what it couldn't have found it in, however the answer was written (Codex review 8, #4)", async () => {
+    // Every Services role filled, no follow-up without an owner; `gone`: a read that timed out.
+    const dataWith = (gone: string | null, rules = RULES) => {
+      const capture = withFictionalOperations(nov22Capture());
+      capture.reads = capture.reads.map(r => r.collection === "needed_positions" || r.collection === "people_workflow_ready_cards" ? { ...r, body: { ...r.body!, data: [] } } : r)
+        .map(r => r.collection === gone ? { ...r, outcome: "timeout" as const } : r)
+        // A blockout whose times can't be read: the check is read short, which the overview's completeness doesn't hold.
+        .map(r => gone === "blockout" && r.collection === "person_blockouts" ? { ...r, body: { ...r.body!, data: [{ type: "Blockout", id: "899", attributes: { starts_at: "soon", ends_at: "2026-11-22T17:00:00Z", repeat_frequency: "no_repeat" } }] } } : r);
+      return buildHarnessData({ capture, fictional: false, rules, decisions: [], status: null, configured: false, now: "2026-11-20T15:05:00Z" });
+    };
+    const look: Turn = () => ({ content: "", tool_calls: [{ id: "c", name: "sunday.overview", arguments: "{}" }], finish: "tool_calls" });
+    const counts: Turn = r => answer(JSON.stringify({ answer: "facts", facts: [(payloadOf(r, "sunday.overview") as { fact: string }).fact] }));
+    const kids = { ...RULES, kidsTeams: [{ team_id: TEAMS.greeter, min_confirmed: 1 }] };
+    const cases = [
+      ["calendar_rooms", RULES, "Planning Center Calendar: part of this couldn't be read."],
+      ["people_workflows", RULES, "Planning Center People: part of this couldn't be read."],
+      ["groups_group_events", RULES, "Planning Center Groups: part of this couldn't be read."],
+      [null, kids, "Background checks weren't part of this check. Check Planning Center again to include them."],
+      ["blockout", RULES, "Blockouts for 3 scheduled people couldn't be checked for this service time."],
+    ] as const;
+    const limits = cases.map(c => c[2]);
+    for (const [gone, rules, limit] of cases) {
+      const data = dataWith(gone, rules);
+      const turn = await askOzzie(harness(scripted([look, counts]).model, undefined, data), "How are we doing?", { skills });
+      if (turn.state !== "answered") throw new Error(turn.state);
+      expect(turn.answer.body, limit).toContain("found nothing that needs a decision");
+      expect(turn.answer.gaps, limit).toContain(limit);
+      // A job's write-up: the AI's answer kept, the one Ozzie writes itself, and the answer written after too many facts.
+      const job = harness(scripted([look, counts]).model, undefined, data);
+      const run = await job.ask("How are we doing?");
+      if (!run.ok) throw new Error(run.refusal);
+      expect(keptWriteup(job, run.outcome).gaps, limit).toContain(limit);
+      expect(composedWriteup(job, run.outcome)!.gaps, limit).toContain(limit);
+      expect((await overviewAnswer(job, run.outcome, new AbortController().signal))!.answer.gaps, limit).toContain(limit);
+    }
+    // Everything read: the sentence alone, with none of them.
+    const whole = await askOzzie(harness(scripted([look, counts]).model, undefined, dataWith(null)), "How are we doing?", { skills });
+    if (whole.state !== "answered") throw new Error(whole.state);
+    expect(whole.answer.body).toContain("found nothing that needs a decision");
+    for (const limit of limits) expect(whole.answer.gaps).not.toContain(limit);
+  });
+
+  it("says a repeating blockout that couldn't be checked beside every all-clear in Ask and a write-up, the all-clear kept (Codex review 9, #H5)", async () => {
+    // Every Services role filled unless `open`, no follow-up without an owner; `repeats`: everyone's blockouts repeat weekly.
+    const dataWith = (repeats: boolean, open = false) => {
+      const capture = withFictionalOperations(nov22Capture());
+      capture.reads = capture.reads.map(r => (r.collection === "needed_positions" && !open) || r.collection === "people_workflow_ready_cards" ? { ...r, body: { ...r.body!, data: [] } }
+        : r.collection === "person_blockouts" && repeats ? { ...r, body: { ...r.body!, data: [{ type: "Blockout", id: "899", attributes: { starts_at: "2026-10-04T13:00:00Z", ends_at: "2026-10-04T17:00:00Z", repeat_frequency: "every_1_week" } }] } } : r);
+      return buildHarnessData({ capture, fictional: false, rules: RULES, decisions: [], status: null, configured: false, now: "2026-11-20T15:05:00Z" });
+    };
+    const line = "Blockouts for 3 scheduled people couldn't be checked for this service time.";
+    expect(dataWith(true).brief).toMatchObject({ partial: true, only_repeating: true });
+    const look: Turn = () => ({ content: "", tool_calls: [{ id: "c", name: "sunday.overview", arguments: "{}" }], finish: "tool_calls" });
+    const nothing = () => answer('{"answer":"nothing-needs-a-decision"}');
+    const counts: Turn = r => answer(JSON.stringify({ answer: "facts", facts: [(payloadOf(r, "sunday.overview") as { fact: string }).fact] }));
+    for (const repeats of [true, false]) {
+      const data = dataWith(repeats), said = repeats ? expect.arrayContaining([line]) : expect.not.arrayContaining([line]);
+      const turn = await askOzzie(harness(scripted([look, nothing]).model, undefined, data), "Is there anything I need to decide?", { skills });
+      if (turn.state !== "answered") throw new Error(turn.state);
+      expect([turn.answer.body.split("\n\n")[0], turn.answer.gaps]).toEqual([NOTHING_TO_DECIDE, said]);
+      const job = harness(scripted([look, nothing]).model, undefined, data);
+      const run = await job.ask("Is there anything I need to decide?");
+      if (!run.ok) throw new Error(run.refusal);
+      const kept = keptWriteup(job, run.outcome, await writeupLooked(job, run.outcome));
+      expect([kept.lines, kept.gaps]).toEqual([[NOTHING_TO_DECIDE], said]);
+      // The overview's own counts, and every write-up made from them.
+      const summed = harness(scripted([look, counts]).model, undefined, data);
+      const summary = await summed.ask("How are we doing?");
+      if (!summary.ok) throw new Error(summary.refusal);
+      for (const gaps of [keptWriteup(summed, summary.outcome).gaps, composedWriteup(summed, summary.outcome)!.gaps,
+        (await overviewAnswer(summed, summary.outcome, new AbortController().signal))!.answer.gaps]) expect(gaps).toEqual(said);
+    }
+    // Written here with roles the leader has settled, so the counts aren't "nothing": "nothing open" still has the line beside it.
+    const open = dataWith(true, true), settled = { ...open, decisions: open.brief!.findings.filter(f => f.tone === "decision").map(f => decide(f, "covered-outside", "Covered", CHECKED)) };
+    const job = harness(scripted([look, counts]).model, undefined, settled);
+    const run = await job.ask("How are we doing?");
+    if (!run.ok) throw new Error(run.refusal);
+    const here = (await overviewAnswer(job, run.outcome, new AbortController().signal))!.answer;
+    expect(here.body).toContain(NOTHING_OPEN);
+    expect(here.gaps).toContain(line);
+  });
+
+  it("keeps a true all-clear beside the notice of what's set aside, and never saves a blank write-up (Codex review 8, #10)", async () => {
+    // Every Services role filled, no rooms or follow-ups open; the only missing lead set aside with Stop flagging this.
+    const dataWith = (rules: SundayRules) => {
+      const capture = withFictionalOperations(nov22Capture());
+      capture.reads = capture.reads.map(r => r.collection === "needed_positions" || r.collection === "people_workflow_ready_cards" ? { ...r, body: { ...r.body!, data: [] } } : r);
+      return buildHarnessData({ capture, fictional: false, rules, decisions: [], status: null, configured: false, now: "2026-11-20T15:05:00Z" });
+    };
+    const led = { ...RULES, sundayLeads: LEAD_RULES.sundayLeads };
+    const lead = dataWith(led).brief!.findings.find(f => f.kind === "lead-missing")!;
+    const rules = { ...led, feedback: [{ type: "stop" as const, id: "l", kind: "lead-missing" as const, at: CHECKED,
+      scope: briefTarget(lead, "92902197", "November 22, 2026").scope, labels: {} }] };
+    const data = dataWith(rules);
+    expect(data.brief!.hidden!.map(h => h.finding.kind)).toContain("lead-missing");
+    const aside = setAside(1, "finding", data.brief!.day!);
+    const look: Turn = () => ({ content: "", tool_calls: [{ id: "c", name: "sunday.overview", arguments: "{}" }], finish: "tool_calls" });
+    const nothing = () => answer('{"answer":"nothing-needs-a-decision"}');
+    const turn = await askOzzie(harness(scripted([look, nothing]).model, undefined, data), "Is there anything I need to decide?", { skills });
+    if (turn.state !== "answered") throw new Error(JSON.stringify(turn));
+    expect(turn.answer.body.split("\n\n")).toEqual([NOTHING_TO_DECIDE, aside]);
+    // Nothing was added to the answer: only what's set aside is said.
+    expect(turn.answer.added).toBeUndefined();
+    expect(answerAccount(turn.answer).ended).toBe("Nothing needed a decision.");
+    const job = harness(scripted([look, nothing]).model, undefined, data);
+    const run = await job.ask("Is there anything I need to decide?");
+    if (!run.ok) throw new Error(run.refusal);
+    const left = await writeupLooked(job, run.outcome);
+    expect(keptWriteup(job, run.outcome, left).lines).toEqual([NOTHING_TO_DECIDE, aside]);
+    // Answered on this Mac too, with why no background check was made (Codex review 33, #1).
+    const here = await openDecisions(job.tools, new AbortController().signal);
+    expect(here.paragraphs).toEqual([NOTHING_IN_WHAT_WAS_READ, NO_KIDS_TEAM, aside]);
   });
 
   it("says what Ozzie can do instead when it can't tell, or couldn't back an answer up", async () => {

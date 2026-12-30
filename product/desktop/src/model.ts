@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { DraftModelRequest } from "../../../core/src/draft-request.js";
-import { pausedUntil } from "./onboarding-bridge.js";
+import { pausedUntil, planReason } from "./onboarding-bridge.js";
 
 /** Ozzie's AI notices (owner decision 2026-10-26): at three quarters, at nine tenths, and paused at the limit. */
 export type ManagedWarning = "three-quarters" | "nine-tenths" | "paused";
@@ -41,6 +41,8 @@ export interface ModelStatus {
 }
 export const model = {
   status: () => invoke<ModelStatus>("model_status"),
+  /** Ozzie's AI's account as ozzie.church has it now; `status` gives the one kept for up to a minute. */
+  accountNow: () => invoke<ManagedAccount>("managed_account_now"),
   /** Native call; the request has already passed the placeholder boundary. Returns the model's raw reply text. */
   reword: (request: DraftModelRequest) => invoke<string>("reword_draft", { request }),
   /** Saves the non-secret route only. A key is taken natively (onboarding-bridge.ts `enterKey`), never here. */
@@ -104,6 +106,11 @@ export const paused = (a: ManagedAccount) => a.warning === "paused" || a.used_st
 /** No plan on the account: no allowance and no day to wait for. */
 export const noPlan = (a: ManagedAccount) => a.plan === "none" || a.allowance_steps <= 0;
 
+/** The account has no plan because it was cancelled: it doesn't start again by itself (issue 232). */
+export const planEnded = (a: ManagedAccount | null | undefined): boolean => Boolean(a && noPlan(a) && planReason(a) === "cancelled");
+
+/** Said wherever AI help was asked for once the plan was cancelled (owner, 2026-12-23 and 2026-12-26; issue 232). */
+export const ENDED_TEXT = "Ozzie's AI has ended. Everything else in Ozzie keeps working.";
 /** Ozzie's AI with no plan on the account (spec §9). */
 export const NO_PLAN_TEXT = "Ozzie's AI is off: there's no plan on your account. Everything else in Ozzie keeps working, and nothing charges itself.";
 /** The church's own key at its monthly limit (spec S8, "The monthly limit"). */
@@ -158,6 +165,7 @@ export function modelProblem(error: unknown, account?: unknown): string {
   if (known.includes("month-limit")) return `${monthLimitText()} Your draft is unchanged.`;
   // The church's own AI company says the account has no credit left (native no-credit, in normal use).
   if (known.includes("no-credit")) return "The AI company says your account has no credit left, or has reached a spending limit. Add credit or raise the limit on their billing page, then try again. Your draft is unchanged.";
+  if (known.includes("allowance-paused") && planEnded(account as ManagedAccount | null | undefined)) return `${ENDED_TEXT} Your draft is unchanged.`;
   const when = pausedWhen(account);
   // rate-limited is only "busy" now: the account's daily ceiling has its own code, daily-limit (native re-check NM1).
   if (when && known.includes("allowance-paused")) return `${pausedLine(when)} Your draft is unchanged.`;

@@ -12,19 +12,20 @@ import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { evaluateAttentionImport, type AttentionReport } from "../../../core/src/attention-import/index.js";
 import { exampleAttention } from "../../../core/src/example.js";
 import type { ExampleShift } from "../../../core/src/example-dates.js";
+import { NAMES_CHANGED_SINCE, whenNamesSettle } from "./names-changed.js";
 import { exampleMoment, exampleNow } from "./example-now.js";
 import { bundledSkills } from "../../../core/src/harness/bundled-skills.js";
-import type { AgentRuntime, AgentStepReply, FailureCode, ModelStep, Skill, TaskEvent, TaskOutcome, ToolEnvelope } from "../../../core/src/harness/contract.js";
+import type { AgentRuntime, AgentStepReply, FailureCode, Skill, TaskEvent, TaskOutcome, ToolEnvelope } from "../../../core/src/harness/contract.js";
 import { REFUSALS } from "../../../core/src/ask.js";
 import {
-  asksAboutChecksOrKids, asksAboutCoverage, canDoFor, chosenSources, composeRead, decisionsLeftOut, isDecisionQuestion, isNothingToDecide, kidsAnswer, kidsQuestion, NOTHING_OPEN, nothingOpenAt, onPage, openDecisions,
-  rosterAnswer, rosterNote, rosterQuestion, type KidsQuestion, type LocalAnswer,
+  asksAboutChecksOrKids, asksAboutCoverage, asRead, asksWhatIsOpen, backgroundOnly, canDoFor, CANT_TELL, checksOnly, chosenFrom, chosenSources, composeRead, decisionsLeftOut, followUpsAnswer, isDecisionQuestion, isNothingToDecide, kidsAnswer, kidsQuestion, nothingFoundLimits, noNumbers, NOTHING_OPEN, nothingOpenAt, onPage, openDecisions, saysNothingFound,
+  rosterAnswer, rosterNote, rosterQuestion, withChecks, worthALook, type LocalAnswer,
 } from "../../../core/src/harness/compose.js";
 import { reminderDraft, restoreReminder } from "../../../core/src/reminder-draft.js";
 import { isTimeZone } from "../../../core/src/church-time.js";
 import { answerText, parseAnswer } from "../../../core/src/harness/fixed.js";
-import { kidsTeams } from "../../../core/src/kids-rules.js";
-import { ASK_SKILL, composeAnswer, Harness, type HarnessData } from "../../../core/src/harness/index.js";
+import type { LocalNames, LocalPlace } from "../../../core/src/harness/tools.js";
+import { ASK_SKILL, composeAnswer, Harness, localNames, namesOnlyService, withNames, type GuardedStep, type HarnessData } from "../../../core/src/harness/index.js";
 import { PiLoop } from "../../../core/src/harness/pi-loop.js";
 import type { HarnessSession } from "../../../core/src/harness/session.js";
 import { TsLoop } from "../../../core/src/harness/ts-loop.js";
@@ -35,7 +36,8 @@ import type { SundayCapture, SundayRules } from "../../../core/src/sunday-captur
 import type { SundayDecision } from "../../../core/src/sunday-decisions.js";
 import type { SystemCapture, SystemId } from "../../../core/src/church-systems/types.js";
 import { unreadParts } from "../../../core/src/church-systems/reads.js";
-export { systemHarnessCapture } from "../../../core/src/church-systems/harness.js";
+import { systemHarnessCapture } from "../../../core/src/church-systems/harness.js";
+export { systemHarnessCapture };
 import { operationsGranted, type ConnectionStatus } from "./connection.js";
 import {
   ASK_FAILURES, askFailureText, BACKGROUND_HERE, basedOnEvidence, canDoInstead, CHECK_FOUND, evidenceGaps, ledgerDetail, localSteps, modelSteps, outcomeSteps, STATUS_WORDS, TASK_ENDS, TOOL_PHRASES,
@@ -43,6 +45,7 @@ import {
 } from "./harness-words.js";
 import { deviceStorage } from "./device-storage.js";
 import { keptTriggers, type TriggerStore } from "./ledger-triggers.js";
+import { pausedWhen, planEnded, type ManagedAccount } from "./model.js";
 
 export type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
 const nativeInvoke: Invoke = (command, args) => tauriInvoke(command, args);
@@ -50,7 +53,7 @@ const nativeInvoke: Invoke = (command, args) => tauriInvoke(command, args);
 // ---- The model step ---------------------------------------------------------------------------------
 
 /** agent_step's closed error vocabulary (agent.rs AgentError), as Tauri rejects with it: a bare string. */
-export type AgentErrorCode = "egress" | "denied" | "limit" | "invalid-task" | "ledger-unavailable" | "not-configured" | "budget" | "daily-limit"
+export type AgentErrorCode = "egress" | "reply-refused" | "names-changed" | "names-changed-since" | "denied" | "limit" | "invalid-task" | "ledger-unavailable" | "not-configured" | "budget" | "daily-limit"
   | "rate-limited" | "provider-failure" | "invalid-request" | "model-not-allowed" | "invalid-answer" | "allowance-paused" | "contact-detail"
   | "background-check" | "month-limit" | "no-credit" | "thought-only" | "too-many-facts" | "invalid-arguments" | "not-on-this-mac" | "not-accepted";
 /** The FailureCodes a model step can end a task with (the loops keep exactly these from a step's error). */
@@ -62,6 +65,10 @@ export type StepCode = "egress" | "denied" | "limit" | "invalid-task" | "no-mode
  * plain message.
  */
 const STEP_CODES: Readonly<Record<AgentErrorCode, StepCode>> = Object.freeze({
+  // The same guard on the AI's reply: the question had gone out (StepNotes `reached`).
+  "reply-refused": "egress",
+  // Still so after every try (names-changed.ts): nothing was sent.
+  "names-changed": "transport", "names-changed-since": "transport",
   egress: "egress", denied: "denied", limit: "limit", budget: "limit", "daily-limit": "limit", "invalid-task": "invalid-task",
   "ledger-unavailable": "transport", "not-configured": "no-model", "model-not-allowed": "no-model",
   "rate-limited": "transport", "provider-failure": "transport", "invalid-request": "transport",
@@ -121,12 +128,20 @@ export class StepFailure extends Error {
  */
 export class StepNotes {
   readonly #codes = new Map<string, AgentErrorCode>();
+  readonly #sent = new Set<string>();
   record(taskId: string, error: unknown): void {
     const code = nativeCode(error);
     if (!code) return;
     this.#codes.set(taskId, code);
     for (const old of this.#codes.keys()) { if (this.#codes.size <= 64) break; this.#codes.delete(old); }
   }
+  /** A request of this task reached the AI: an answer came, one native dropped (`denied`, `reply-refused`), or a first try it didn't repeat (`names-changed-since`). */
+  reached(taskId: string): void {
+    this.#sent.add(taskId);
+    for (const old of this.#sent) { if (this.#sent.size <= 64) break; this.#sent.delete(old); }
+  }
+  /** Whether any did. Read once. */
+  takeReached(taskId: string): boolean { return this.#sent.delete(taskId); }
   take(taskId: string): AgentErrorCode | undefined {
     const code = this.#codes.get(taskId);
     this.#codes.delete(taskId);
@@ -137,8 +152,8 @@ export class StepNotes {
 export const stepNotes = new StepNotes();
 
 /** The loop's only path to a model: native agent_step (allowlist, name guard, contact checks, caps, ZDR route). */
-export function agentStep(invoke: Invoke = nativeInvoke, notes: StepNotes = stepNotes): ModelStep {
-  return async (request, signal) => {
+export function agentStep(invoke: Invoke = nativeInvoke, notes: StepNotes = stepNotes): GuardedStep {
+  return async (request, signal, recheck) => {
     if (signal.aborted) throw new StepFailure("transport");
     let stop = () => {};
     const aborted = new Promise<never>((_, reject) => {
@@ -146,8 +161,17 @@ export function agentStep(invoke: Invoke = nativeInvoke, notes: StepNotes = step
       signal.addEventListener("abort", onAbort, { once: true });
       stop = () => signal.removeEventListener("abort", onAbort);
     });
+    /** One real send: the question is checked again first, the retry's too (Codex review 47). */
+    const send = async () => {
+      recheck?.();
+      try {
+        const reply = await invoke<AgentStepReply>("agent_step", { request });
+        notes.reached(request.task_id);
+        return reply;
+      } catch (error) { if (["denied", "reply-refused", NAMES_CHANGED_SINCE].includes(nativeCode(error) ?? "")) notes.reached(request.task_id); throw error; }
+    };
     try {
-      return await Promise.race([retryDenied(() => invoke<AgentStepReply>("agent_step", { request }), signal).catch(error => {
+      return await Promise.race([retryDenied(() => whenNamesSettle(send, () => signal.aborted), signal).catch(error => {
         notes.record(request.task_id, error);
         throw new StepFailure(stepFailure(error));
       }), aborted]);
@@ -189,6 +213,8 @@ const OPERATIONS_READ = /^(?:calendar|people|groups)_/u;
 
 export interface AppSnapshot {
   capture: SundayCapture | null;
+  /** Several services counted: each one's own check (HarnessData `captures`). */
+  captures?: HarnessData["captures"] | undefined;
   fictional: boolean;
   rules: SundayRules;
   decisions: readonly SundayDecision[];
@@ -216,7 +242,29 @@ export interface AppSnapshot {
   serviceOfFinding?: HarnessData["serviceOfFinding"] | undefined;
   /** Several services watched: each other service's own rooms and group meetings (HarnessData `alsoOperations`). */
   alsoOperations?: HarnessData["alsoOperations"] | undefined;
+  /** The names of every check held here, counted or not (HarnessData `masked`, `maskedNames`). */
+  masked?: HarnessData["masked"] | undefined;
+  /** The first service has passed: `operations` is the church's follow-ups alone (HarnessData `followUpsOnly`). */
+  followUpsOnly?: boolean;
+  /** A service watched isn't read yet (HarnessData `unread`). */
+  unread?: boolean;
+  /** The service types of the checks held for the church in use (HarnessData `serviceTypes`). */
+  serviceTypes?: HarnessData["serviceTypes"] | undefined;
 }
+/**
+ * The role, room, follow-up and people's names of every check Ozzie holds, one of a service that has passed or whose plan
+ * moved on included, and the watched services' own (services-merge.ts servicesHeld), for a typed question to be masked of
+ * and native to be told. Each check is read as of itself, so nothing of it is left out for being old, and it changes only
+ * when a check does. `systems`: the same of each B1 Church or Breeze check held, whose roles are named by its labels alone.
+ * `asTyped`: the only service's name, which a question is sent with (LocalNames `asTyped`).
+ * `gone`: the names of checks let go since Ozzie opened (services-merge.ts `heldWith`), all that is kept of them.
+ * Local only.
+ */
+export const maskedNames = (held: readonly SundayCapture[], rules: SundayRules, services: readonly string[] = [], systems: readonly SystemCapture[] = [],
+  asTyped: readonly string[] = [], gone: readonly LocalNames[] = []): LocalNames => withNames(localNames([
+  ...held.map(c => ({ capture: c, brief: buildSundayBrief(c, rules, c.completed_at), operations: sundayOperations(c, rules, { now: c.completed_at }), rules })),
+  ...systems.map(c => ({ capture: { ...systemHarnessCapture(c, false), labels: c.labels }, brief: null, operations: null, rules })),
+], services, asTyped), gone);
 export const modeOf = (capture: SundayCapture | null, fictional: boolean): HarnessData["mode"] =>
   fictional ? "fictional" : capture?.kind === "recording" ? "recording" : "live";
 /**
@@ -235,6 +283,7 @@ export function buildHarnessData(s: AppSnapshot, refresh?: HarnessData["refresh"
   const connected = !fictional && s.configured && (s.status?.state === "connected" || s.status?.state === "stored-unchecked");
   return {
     capture,
+    ...(s.captures ? { captures: s.captures } : {}),
     brief: s.brief !== undefined ? s.brief : capture ? sundayBrief(capture, rules, now, fictional) : null,
     operations: s.operations !== undefined ? s.operations : capture ? sundayOps(capture, rules, now, fictional) : null,
     decisions: s.decisions, rules,
@@ -249,6 +298,10 @@ export function buildHarnessData(s: AppSnapshot, refresh?: HarnessData["refresh"
     ...(s.services ? { services: s.services } : {}),
     ...(s.serviceOfFinding ? { serviceOfFinding: s.serviceOfFinding } : {}),
     ...(s.alsoOperations?.length ? { alsoOperations: s.alsoOperations } : {}),
+    ...(s.masked ? { masked: s.masked } : {}),
+    ...(s.followUpsOnly ? { followUpsOnly: true } : {}),
+    ...(s.unread ? { unread: true } : {}),
+    ...(s.serviceTypes ? { serviceTypes: s.serviceTypes } : {}),
   };
 }
 
@@ -281,7 +334,7 @@ export interface AppHarnessOptions {
   loop?: LoopChoice;
   recorder?: LedgerRecorder;
   /** Defaults to native agent_step. */
-  step?: ModelStep;
+  step?: GuardedStep;
 }
 /** One Harness for the app: the loop, native agent_step (through the recorder, so each task is running before its first step). */
 export function createAppHarness(o: AppHarnessOptions): Harness {
@@ -476,12 +529,12 @@ export class LedgerRecorder {
    * The ModelStep, after this task is admitted and running in the ledger (native agent_step requires it),
    * waiting at most `readyMs`. The step's outcome is kept for the model event when those are recorded here.
    */
-  model(step: ModelStep): ModelStep {
-    return async (request, signal) => {
+  model(step: GuardedStep): GuardedStep {
+    return async (request, signal, recheck) => {
       const recording = this.#active.get(request.task_id);
       if (recording) await within(recording.ready, this.#readyMs);
       try {
-        const reply = await step(request, signal);
+        const reply = await step(request, signal, recheck);
         recording?.settleModel(typeof reply?.finish === "string" ? reply.finish : null);
         return reply;
       } catch (error) {
@@ -685,7 +738,7 @@ export type AskTurn =
  * each with its own completeness (review item 5): named under "Based on", and said under Worth a look when that source's
  * reads didn't all complete.
  */
-const rowSources = (harness: Harness, outcome: TaskOutcome) => chosenSources(outcome.answer ?? "", outcome.evidence, harness.tools.rowSources());
+const rowSources = (harness: Harness, outcome: TaskOutcome, scope: readonly string[] = []) => chosenSources(outcome.answer ?? "", outcome.evidence, harness.tools.rowSources(scope));
 
 /**
  * Said under an answer that read the service of a church system that shares no number needed for any role (Breeze):
@@ -693,12 +746,19 @@ const rowSources = (harness: Harness, outcome: TaskOutcome) => chosenSources(out
  * M5). Ozzie's own words on this Mac, never a tool result: the sentence isn't in the shared vocabulary.
  */
 export function systemGaps(data: HarnessData, evidence: readonly Pick<ToolEnvelope, "source">[]): string[] {
-  const roles = data.brief?.roster?.roles ?? [];
-  if (!data.source || !roles.length || !roles.every(r => r.needed === null)) return [];
-  return evidence.some(e => e.source === data.source)
-    ? [`${data.source} doesn't share how many people each role needs, so Ozzie can't say whether a role is full.`] : [];
+  const limit = noNumbers(data);
+  return limit && evidence.some(e => e.source === data.source) ? [limit] : [];
 }
-export function shownAnswer(harness: Harness, outcome: TaskOutcome, procedure: Skill | undefined, sender: string): ShownAnswer {
+/**
+ * Beside the overview's "found nothing that needs a decision or is worth a look", in an answer or a write-up: what it
+ * couldn't have found it in (core compose.ts nothingFoundLimits), and a system's roles with no number needed (Codex review 8, #4).
+ */
+function nothingFoundGaps(harness: Harness, paragraphs: readonly string[], evidence: readonly Pick<ToolEnvelope, "source">[], scope: readonly string[] = []): string[] {
+  if (!paragraphs.some(saysNothingFound)) return [];
+  const { unread, lines } = nothingFoundLimits(harness.tools, scope);
+  return [...evidenceGaps(unread, harness.data.mode), ...lines, ...systemGaps(harness.data, evidence)];
+}
+export function shownAnswer(harness: Harness, outcome: TaskOutcome, procedure: Skill | undefined, sender: string, scope: readonly string[] = []): ShownAnswer {
   // The watched service's own day words, so an answer names Wednesday and "the Wednesday page" (review H4). What only this
   // Mac knows (a part of the check's plain reasons) is put in after the restore.
   const composed = composeAnswer(outcome.answer ?? "", outcome.evidence, harness.data.brief?.day ?? null, harness.tools);
@@ -707,8 +767,8 @@ export function shownAnswer(harness: Harness, outcome: TaskOutcome, procedure: S
     body: composed.paragraphs.map(p => composed.fill(harness.restore(p, { sender }))).join("\n\n"),
     draft: composed.draft ? harness.restore(composed.draft, { sender, firstNames: true }) : null,
     notCovered: composed.kind === "not-covered" || outcome.evidence.length === 0,
-    basedOn: basedOnEvidence([...outcome.evidence, ...rowSources(harness, outcome)], mode),
-    gaps: evidenceGaps([...outcome.evidence, ...rowSources(harness, outcome)], mode),
+    basedOn: basedOnEvidence([...outcome.evidence, ...rowSources(harness, outcome, scope)], mode),
+    gaps: [...new Set([...evidenceGaps([...outcome.evidence, ...rowSources(harness, outcome, scope)], mode), ...nothingFoundGaps(harness, composed.paragraphs, outcome.evidence, scope)])],
     procedure: procedure ? { title: procedure.title, body: procedure.body } : null,
     steps: outcomeSteps(outcome.events, outcome.evidence, mode),
     aiSteps: modelSteps(outcome.events),
@@ -717,20 +777,38 @@ export function shownAnswer(harness: Harness, outcome: TaskOutcome, procedure: S
   };
 }
 
+/** The roles, rooms, follow-ups and events a write-up's lines say, kept beside them so they are kept in while it is (kept-names.ts); nothing shows them. */
+function namesSaid(harness: Harness, lines: readonly string[]): { said?: { roles: string[]; places: LocalPlace[] } } {
+  const names = localNames([harness.data]), text = lines.join("\n");
+  const roles = names.roles.filter(r => text.includes(r)), places = names.places.filter(p => text.includes(p.name));
+  return roles.length || places.length ? { said: { roles, places } } : {};
+}
 /**
  * A job's verified run as its write-up is kept on this Mac (responsibility-runner.ts WriteUp): Ozzie's own sentence for
  * each fact the AI chose, in Ozzie's order, with each person kept as their id token rather than their name
  * (Harness.keep), where the facts came from and when, what wasn't complete, and what it looked at.
  */
-export function keptWriteup(harness: Harness, outcome: TaskOutcome): { lines: string[]; based_on: string; gaps: string[]; steps: string[] } {
+export function keptWriteup(harness: Harness, outcome: TaskOutcome, left: LocalAnswer | null = null): { lines: string[]; based_on: string; gaps: string[]; steps: string[]; said?: { roles: string[]; places: LocalPlace[] } } {
   const composed = composeAnswer(outcome.answer ?? "", outcome.evidence, harness.data.brief?.day ?? null, harness.tools);
   const mode = harness.data.mode;
+  // As Ask says it: "nothing needs a decision" only when what was looked up for it was read whole (`left`, Codex review 7, #10).
+  // (And what is said beside an all-clear that was read whole: a repeating blockout that couldn't be checked, Codex review 9.)
+  const unread = left ? [...(left.unread ? evidenceGaps(left.evidence, mode) : []), ...left.gaps] : [];
+  // The notice of what's set aside is said too, so a write-up is never blank (Codex review 8, #10).
+  const lines = [...asRead(composed.paragraphs.map(p => composed.fill(harness.keep(p))), left), ...(left && !left.adds ? left.paragraphs.map(p => left.fill(harness.keep(p))) : [])];
   return {
-    lines: composed.paragraphs.map(p => composed.fill(harness.keep(p))), based_on: basedOnEvidence([...outcome.evidence, ...rowSources(harness, outcome)], mode),
+    lines: lines.length ? lines : [CANT_TELL], based_on: basedOnEvidence([...outcome.evidence, ...rowSources(harness, outcome)], mode),
     // A church system that shares no number for any role (Breeze): the limit, as Ask says it, so no write-up reads as all clear.
-    gaps: [...new Set([...evidenceGaps([...outcome.evidence, ...rowSources(harness, outcome)], mode), ...systemGaps(harness.data, outcome.evidence)])],
-    steps: outcomeSteps(outcome.events, outcome.evidence, mode),
+    gaps: [...new Set([...evidenceGaps([...outcome.evidence, ...rowSources(harness, outcome)], mode), ...unread, ...systemGaps(harness.data, outcome.evidence),
+      ...nothingFoundGaps(harness, composed.paragraphs, outcome.evidence)])],
+    steps: outcomeSteps(outcome.events, outcome.evidence, mode), ...namesSaid(harness, lines),
   };
+}
+
+/** What a job's write-up that says nothing needs a decision rests on, looked up on this Mac as Ask does; null for any other. */
+export async function writeupLooked(harness: Harness, outcome: TaskOutcome, signal: AbortSignal = new AbortController().signal): Promise<LocalAnswer | null> {
+  if (composeAnswer(outcome.answer ?? "", outcome.evidence, harness.data.brief?.day ?? null).kind !== "nothing-needs-a-decision") return null;
+  return decisionsLeftOut(harness.tools, outcome.answer ?? "", outcome.evidence, signal);
 }
 
 /**
@@ -739,16 +817,17 @@ export function keptWriteup(harness: Harness, outcome: TaskOutcome): { lines: st
  * overview's rows stand in the Services page's own order; never the AI's ids, never ranking anyone, people as id tokens.
  * Where those facts came from and when, what wasn't complete, and the AI task's own steps. Null when they hold no fact.
  */
-export function composedWriteup(harness: Harness, outcome: TaskOutcome): { lines: string[]; based_on: string; gaps: string[]; steps: string[]; composed: true } | null {
+export function composedWriteup(harness: Harness, outcome: TaskOutcome): { lines: string[]; based_on: string; gaps: string[]; steps: string[]; composed: true; said?: { roles: string[]; places: LocalPlace[] } } | null {
   const own = composeRead(outcome.evidence, harness.data.brief?.day ?? null, harness.tools);
   if (!own.paragraphs.length) return null;
   const mode = harness.data.mode;
   const sources = [...outcome.evidence, ...chosenSources(own.facts, outcome.evidence, harness.tools.rowSources())];
+  const lines = own.paragraphs.map(p => own.fill(harness.keep(p)));
   return {
-    lines: own.paragraphs.map(p => own.fill(harness.keep(p))), based_on: basedOnEvidence(sources, mode),
-    gaps: [...new Set([...evidenceGaps(sources, mode), ...systemGaps(harness.data, outcome.evidence)])],
+    lines, based_on: basedOnEvidence(sources, mode),
+    gaps: [...new Set([...evidenceGaps(sources, mode), ...systemGaps(harness.data, outcome.evidence), ...nothingFoundGaps(harness, own.paragraphs, outcome.evidence)])],
     steps: outcomeSteps(outcome.events, outcome.evidence, mode),
-    composed: true,
+    composed: true, ...namesSaid(harness, lines),
   };
 }
 /**
@@ -796,10 +875,12 @@ export const lookShortened = (n: number) => `The AI looked at a shortened list: 
  * What the procedure reads for one open role: the check as it is, with only the card's own finding in the brief (review
  * H, M2: the same role at another service time is another card), so the procedure (which looks at "the roles that still
  * need people") looks at that role at that time and no other. Deterministic code chooses what is read; the AI only
- * chooses among it. Nothing else changes.
+ * chooses among it. Nothing else changes, but that a service not read yet (`unread`) says nothing of this role.
  */
 export function oneRole(data: HarnessData, finding: Finding): HarnessData {
-  return { ...data, brief: data.brief ? { ...data.brief, findings: data.brief.findings.filter(f => f.id === finding.id) } : null };
+  const { unread: _u, ...rest } = data;
+  void _u;
+  return { ...rest, brief: data.brief ? { ...data.brief, findings: data.brief.findings.filter(f => f.id === finding.id) } : null };
 }
 
 /**
@@ -811,12 +892,13 @@ export function oneRole(data: HarnessData, finding: Finding): HarnessData {
  * nothing of another service, its name included, is read: a request for it is built exactly as for a church with one
  * service. No rooms, follow-ups or group meetings (that card's service has none shown), and nothing to check again from
  * here (the procedure lists no such step; a check of every service is Check now's). lookAtWhoCouldHelp then keeps the
- * card's own finding (oneRole), as for the first service, whose look is unchanged.
+ * card's own finding (oneRole), as for the first service, whose look is unchanged until its day has passed: then it is one
+ * of these too, since another service stands for it in what is counted (issue 229). `masked`: every held check's names.
  */
 export function otherServiceData(part: { capture: SundayCapture; brief: SundayBrief; decisions: readonly SundayDecision[] },
-  app: Pick<AppSnapshot, "rules" | "status" | "configured" | "now">): HarnessData {
+  app: Pick<AppSnapshot, "rules" | "status" | "configured" | "now" | "masked">): HarnessData {
   return buildHarnessData({ capture: part.capture, fictional: false, rules: app.rules, decisions: part.decisions, status: app.status, configured: app.configured,
-    now: app.now, brief: part.brief, operations: null, fictionalImport: false });
+    now: app.now, brief: part.brief, operations: null, fictionalImport: false, masked: app.masked });
 }
 
 /**
@@ -863,16 +945,11 @@ export async function lookAtWhoCouldHelp(make: (data: HarnessData) => Harness, d
     // A note the AI asked for is said once, in the card's own line (N4); the drafting step isn't repeated.
     .filter(t => !/draft note/u.test(t))
     .map(t => cut > 0 && cut === partialSteps && t === `${TOOL_PHRASES["sunday.who_could_help"]} — ${STATUS_WORDS.partial}` ? `${TOOL_PHRASES["sunday.who_could_help"]} — a shortened list` : t);
-  return { state: "answered", answer: { ...shown, draft: null, steps, gaps: evidenceGaps(whole, h.data.mode), body: lines.join("\n\n"), look } };
+  const gaps = [...new Set([...evidenceGaps(whole, h.data.mode), ...nothingFoundGaps(h, own?.paragraphs ?? [], outcome.evidence)])];
+  return { state: "answered", answer: { ...shown, draft: null, steps, gaps, body: lines.join("\n\n"), look } };
 }
 export const LOOK_FAILED = "Ozzie couldn't finish looking at who could help. The list above is unchanged.";
 export const LOOK_STOPPED = "You stopped Ozzie looking at who could help. The list above is unchanged.";
-
-/** Background checks on every kids team: for a note about one, which is never drafted with AI help (review Q H2). */
-const backgroundOnly = (data: HarnessData): KidsQuestion => {
-  const teams = kidsTeams(data.rules).map(t => t.team_id);
-  return { teams, marked: teams.length > 0, named: false, background: true, who: false, whole: false };
-};
 
 /** An answer written on this Mac without the AI (core compose.ts kidsAnswer), restored here; `first` is fixed wording shown above it. */
 export function localAnswer(harness: Harness, local: LocalAnswer, first: string[] = []): ShownAnswer {
@@ -889,6 +966,35 @@ export function localAnswer(harness: Harness, local: LocalAnswer, first: string[
 }
 
 /**
+ * Why a typed question isn't asked, `none` being what is said of the services watched while none counts (watched-state.ts
+ * `noneCounted`; null: nothing was read): the line of the one it names, else that. Null when it can be asked, or nothing was read.
+ */
+export function notCountedText(harness: Harness, typed: string, none: string | null): string | null {
+  const prepared = harness.prepare(typed);
+  return prepared.ok ? null : prepared.refusal === REFUSALS.nothing ? none : prepared.refusal;
+}
+
+/** Whether a question names one of the services watched while none counts, by its capitals: never one found loosely, which may be an everyday word (Codex review 32, #3). */
+export function namesUncounted(harness: Harness, typed: string): boolean {
+  const prepared = harness.prepare(typed);
+  return !prepared.ok && prepared.refusal !== REFUSALS.nothing && !prepared.loosely;
+}
+export { namesOnlyService };
+
+/**
+ * With no service counted, a question about the church's follow-ups, which still count (core compose.ts `followUpsAnswer`),
+ * and then `rest`, what is said of the services themselves (`named`: of the one the question names). Null for any other question. Nothing is sent, with an AI set
+ * up or not.
+ */
+export function followUpsTurn(harness: Harness, typed: string, rest: string, recorder: LedgerRecorder | null = null, named = false): AskTurn | null {
+  const local = followUpsAnswer(harness.data, typed, named);
+  if (!local) return null;
+  recorder?.answeredHere(local.evidence);
+  const answer = localAnswer(harness, local);
+  return { state: "answered", answer: { ...answer, body: [answer.body, rest].filter(Boolean).join("\n\n") } };
+}
+
+/**
  * A decision question's answer written by Ozzie itself, after the AI's answer chose more facts than Ozzie checks in one
  * answer (native `too-many-facts`): the newest overview the task read, said as an answer choosing only its summary fact
  * would be (its counts), then every open decision on the service's page in the page's own order (`decisionsLeftOut`:
@@ -896,7 +1002,7 @@ export function localAnswer(harness: Harness, local: LocalAnswer, first: string[
  * written here from the same check. Deterministic, never the AI's ids, never ranking anyone. Null when the task read no
  * overview. `scope`: the services the question named (Harness.scope): only their decisions.
  */
-export async function overviewAnswer(harness: Harness, outcome: TaskOutcome, signal: AbortSignal, scope: readonly string[] = []): Promise<{ answer: ShownAnswer; evidence: ToolEnvelope[] } | null> {
+export async function overviewAnswer(harness: Harness, outcome: TaskOutcome, signal: AbortSignal, scope: readonly string[] = [], skipped?: ReadonlySet<string>): Promise<{ answer: ShownAnswer; evidence: ToolEnvelope[] } | null> {
   const overview = [...outcome.evidence].reverse().find(e => e.tool === "sunday.overview");
   const fact = (overview?.payload as { fact?: unknown } | null | undefined)?.fact;
   if (!overview || typeof fact !== "string") return null;
@@ -905,14 +1011,16 @@ export async function overviewAnswer(harness: Harness, outcome: TaskOutcome, sig
   const counts = composeAnswer(summary, [overview], day).paragraphs;
   // Nothing open is said for the services the question named, never for the whole check (review B, F5).
   const left = await decisionsLeftOut(harness.tools, summary, [overview], signal,
-    { head: onPage(day ?? SUNDAY_WORDS), none: scope.length ? nothingOpenAt(scope.map(s => harness.session.service(s))) : NOTHING_OPEN }, scope);
-  const mode = harness.data.mode;
+    { head: onPage(day ?? SUNDAY_WORDS), none: scope.length ? nothingOpenAt(scope.map(s => harness.session.service(s))) : NOTHING_OPEN, withheld: skipped }, scope);
+  const mode = harness.data.mode, checks = checksOnly(harness.tools, scope, skipped);
   const evidence = [overview, ...left.evidence];
   return { evidence: left.evidence, answer: {
-    body: [...counts.map(p => harness.restore(p)), ...left.paragraphs.map(p => left.fill(harness.restore(p)))].join("\n\n"),
+    // (Background checks alone: said as Ask says them, never by name; issue 247.)
+    body: (checks ? [...withChecks(counts.map(p => harness.restore(p)), checks, worthALook(harness.tools, scope, skipped)), ...(left.aside ?? [])]
+      : [...counts.map(p => harness.restore(p)), ...left.paragraphs.map(p => left.fill(harness.restore(p)))]).join("\n\n"),
     draft: null, notCovered: false,
     basedOn: basedOnEvidence([...evidence, ...left.sources], mode),
-    gaps: [...new Set([...evidenceGaps(evidence, mode), ...systemGaps(harness.data, evidence)])],
+    gaps: [...new Set([...evidenceGaps(evidence, mode), ...left.gaps, ...systemGaps(harness.data, evidence), ...nothingFoundGaps(harness, counts, evidence, scope)])],
     procedure: null,
     // What the AI's task looked at, then what Ozzie read on this Mac to write the answer, each once.
     steps: [...new Set([...outcomeSteps(outcome.events, outcome.evidence, mode), ...localSteps(left.evidence, left.sources.some(s => s.source === "Planning Center People"))])],
@@ -927,14 +1035,22 @@ export async function overviewAnswer(harness: Harness, outcome: TaskOutcome, sig
  * without the AI (background checks never reach it); or run as a task and shaped for the panel, with any open decisions
  * a decision question's answer left out added here, and what Ozzie can do instead when it can't tell.
  */
-export async function askOzzie(harness: Harness, typed: string, options: {
+async function turnOf(harness: Harness, typed: string, options: {
   signal?: AbortSignal; recorder?: LedgerRecorder | null; skills: ReadonlyMap<string, Skill>; sender?: string;
   /** Where agentStep kept the native code of a failed step. Defaults to the app's. */
   notes?: StepNotes;
   /** When Ozzie's AI's pause ends, from its account (model.ts `pausedWhen`): said instead of "try again in a minute". */
   pausedWhen?: string | null;
+  /** Ozzie's AI's account says its plan was cancelled (model.ts `planEnded`): said instead of "paused" (issue 232). */
+  ended?: boolean;
+  /** Ozzie's AI's account as it is now, asked once when the AI fails as paused: its plan can end while Ozzie is open. */
+  account?: () => Promise<ManagedAccount | null | undefined>;
+  /** What is said of the services watched while none of them counts, but one was read (watched-state.ts `noneCounted`): instead of "Nothing has been checked yet". */
+  waiting?: string | null;
   /** The AI is a model on this Mac (model status `route` "local"): an answer that couldn't be backed up says so plainly. */
   local?: boolean;
+  /** The keys of the findings skipped on this phone, which a count of what needs a decision leaves out (issue 247). */
+  skipped?: ReadonlySet<string>;
 }): Promise<AskTurn> {
   const signal = options.signal ?? new AbortController().signal;
   const here = async (work: () => Promise<LocalAnswer>, first: string[] = []): Promise<AskTurn> => {
@@ -963,24 +1079,25 @@ export async function askOzzie(harness: Harness, typed: string, options: {
   const prepared = harness.prepare(typed);
   if (!prepared.ok) {
     // A question naming a background check is never prepared for the AI (review Q H2): it is answered here instead, and
-    // the answer says so first.
+    // the answer says so first. It is about every service, and says what wasn't read of any (Codex review 31).
     if (prepared.refusal === REFUSALS.backgroundNote) {
       return keptHere(() => kidsAnswer(harness.tools, backgroundOnly(harness.data), signal), REFUSALS.backgroundNote, REFUSALS.backgroundNoteAlone);
     }
     if (prepared.refusal === REFUSALS.background) {
-      const q = kidsQuestion(typed, harness.data);
+      const q = kidsQuestion(typed, chosenFrom(harness.data), prepared.service !== undefined);
       if (q && !q.whole) return keptHere(() => kidsAnswer(harness.tools, q, signal), BACKGROUND_HERE, REFUSALS.background);
       return keptHere(() => openDecisions(harness.tools, signal), BACKGROUND_HERE, REFUSALS.background);
     }
-    return { state: "refused", text: prepared.refusal };
+    return { state: "refused", text: notCountedText(harness, typed, options.waiting ?? null) ?? prepared.refusal };
   }
   // On a church system that ties no team to its roles (Breeze), who could help, who is scheduled, who hasn't answered,
   // and a note to someone who hasn't: answered here from who is on each role, nothing sent (round 5). Before the kids
   // answer: Breeze has no teams to mark as kids teams, so that answer would be a dead end there (review of round 5, L6).
   // A question naming a watched service goes to the AI with that service's label, whose lookups keep to it: the answers
   // written here without the AI don't (review A, L4).
-  const named = prepared.asked.services.size > 0;
-  const roster = named ? null : rosterQuestion(typed, harness.data);
+  // Also one about every service for what else it may name (Codex review 32, #1).
+  const named = prepared.service === "named";
+  const roster = named ? null : rosterQuestion(typed, chosenFrom(harness.data));
   if (roster?.kind === "note") {
     const note = await rosterNote(harness.tools, roster, typed, signal);
     if (signal.aborted) return { state: "cancelled", text: askFailureText("cancelled") };
@@ -992,34 +1109,48 @@ export async function askOzzie(harness: Harness, typed: string, options: {
       : shown };
   }
   if (roster) { const asked = { kind: roster.kind, roles: roster.roles }; return here(() => rosterAnswer(harness.tools, asked, signal)); }
-  const kids = named ? null : kidsQuestion(typed, harness.data);
-  if (kids) return here(() => kidsAnswer(harness.tools, kids, signal));
+  const kids = named ? null : kidsQuestion(typed, chosenFrom(harness.data));
+  // (A decision asked of a service whose words may be the team's alone: every open one, never that team's only, and no one's background check by name.)
+  if (kids) return here(() => prepared.service && isDecisionQuestion(typed) ? openDecisions(harness.tools, signal, false, options.skipped) : kidsAnswer(harness.tools, kids, signal));
   const observer = options.recorder?.task("ask", ASK_SKILL);
   const result = await harness.ask(typed, { ...(options.signal ? { signal: options.signal } : {}), ...(observer ? { onEvent: observer.onEvent } : {}) });
   if (!result.ok) return { state: "refused", text: result.refusal };
   const { outcome } = result;
-  const native = (options.notes ?? stepNotes).take(result.task.id);
+  const notes = options.notes ?? stepNotes, native = notes.take(result.task.id), reached = notes.takeReached(result.task.id);
   if (outcome.status === "verified" && outcome.answer) {
-    const shown = shownAnswer(harness, outcome, options.skills.get(ASK_SKILL), options.sender ?? "");
-    if (shown.end) options.recorder?.ended(result.task.id, shown.end);
+    const scope = harness.scope(result.task);
+    const shown = shownAnswer(harness, outcome, options.skills.get(ASK_SKILL), options.sender ?? "", scope);
     // No silent omission: the open decisions the answer left out, in fixed words, with their sources.
-    // A question naming a watched service: only that service's decisions (its task's scope, tools.ts).
-    const left = isDecisionQuestion(typed) && !signal.aborted ? await decisionsLeftOut(harness.tools, outcome.answer, outcome.evidence, signal, undefined, harness.scope(result.task)) : null;
-    const added = left !== null && left.paragraphs.length > 0;
-    // "Nothing in this check needs a decision" counts only what the AI read; it is never said above decisions added here.
-    const own = shown.body.split("\n\n").filter(p => p && !(added && isNothingToDecide(p)));
+    // A question naming a watched service: only that service's decisions (its task's scope, tools.ts). Looked up too for
+    // an answer that says nothing needs a decision, whatever was asked (Codex review 7, #10).
+    const nothing = shown.end === "nothing-needs-a-decision";
+    const asked = isDecisionQuestion(typed) || nothing, paragraphs = shown.body.split("\n\n").filter(p => p);
+    const looked = (asked || asksWhatIsOpen(typed) || paragraphs.some(saysNothingFound)) && !signal.aborted ? await decisionsLeftOut(harness.tools, outcome.answer, outcome.evidence, signal, { none: null, withheld: options.skipped }, scope) : null;
+    // Background checks alone need a decision: said so, by how many, in place of "found nothing" (issue 247). Any other answer
+    // stays as it is.
+    const checks = looked ? checksOnly(harness.tools, scope, options.skipped) : 0;
+    const left = asked || checks ? looked : null;
+    const added = left?.adds === true;
+    // "Nothing in this check needs a decision" counts only what the AI read; it is never said above decisions added here,
+    // nor when what was looked up for them wasn't read whole, and then it isn't recorded as that either.
+    const held = nothing && !added && left?.unread === true;
+    const end = held || (nothing && added) ? "facts" as const : shown.end;
+    if (end) options.recorder?.ended(result.task.id, end);
+    const own = checks ? withChecks(paragraphs, checks, worthALook(harness.tools, scope, options.skipped)) : asRead(paragraphs, left);
     // What Ozzie can do instead, for the system the church uses: never what it just said it can't (round 5); "the services
     // it watches" while more than one is.
-    const body = [...own, ...(added ? left.paragraphs.map(p => left.fill(harness.restore(p))) : []), ...(shown.notCovered && !added ? [canDoFor(harness.data) ?? canDoInstead(harness.data.brief?.day)] : [])].join("\n\n");
+    // (What's set aside is said even when nothing was added.)
+    const body = [...own, ...((checks ? left?.aside : left?.paragraphs)?.map(p => left!.fill(harness.restore(p))) ?? []), ...(shown.notCovered && !added ? [canDoFor(harness.data) ?? canDoInstead(harness.data.brief?.day)] : [])].join("\n\n");
     const mode = harness.data.mode;
     // How many people a role needs is said under an answer about coverage, and under any answer that says nothing needs
     // a decision (round 5: it led a "who could cover" one; review of round 5, H1: never "nothing needs a decision" alone).
-    const coverage = asksAboutCoverage(typed) || own.some(isNothingToDecide) ? systemGaps(harness.data, outcome.evidence) : [];
+    const coverage = asksAboutCoverage(typed) || own.some(isNothingToDecide) || held ? systemGaps(harness.data, outcome.evidence) : [];
     return { state: "answered", answer: {
-      ...shown, body, ...(coverage.length ? { gaps: [...new Set([...shown.gaps, ...coverage])] } : {}),
-      ...(added ? {
-        added: true, basedOn: basedOnEvidence([...outcome.evidence, ...rowSources(harness, outcome), ...left.evidence, ...left.sources], mode),
-        gaps: [...new Set([...shown.gaps, ...evidenceGaps(left.evidence, mode), ...coverage])],
+      ...shown, ...(end ? { end } : {}), body, ...(coverage.length ? { gaps: [...new Set([...shown.gaps, ...coverage])] } : {}),
+      // (And gaps said beside an all-clear that was read whole: a repeating blockout that couldn't be checked, Codex review 9.)
+      ...(left && (added || left.unread || left.gaps.length) ? {
+        ...(added && !checks ? { added: true } : {}), basedOn: basedOnEvidence([...outcome.evidence, ...rowSources(harness, outcome, scope), ...left.evidence, ...left.sources], mode),
+        gaps: [...new Set([...shown.gaps, ...evidenceGaps(left.evidence, mode), ...left.gaps, ...coverage])],
         // What Ozzie read on this Mac for them, after the AI's own steps, each once.
         steps: [...new Set([...shown.steps, ...localSteps(left.evidence, left.sources.some(s => s.source === "Planning Center People"))])],
       } : {}),
@@ -1031,7 +1162,7 @@ export async function askOzzie(harness: Harness, typed: string, options: {
   // overview, 27 ids); on every route since the first live model evaluation (2026-12-02), where Haiku 5.5 on
   // ozzie.church did the same on the larger fictional church in 5 of 10 decision answers.
   if (native === "too-many-facts" && outcome.code === "fidelity" && isDecisionQuestion(typed)) {
-    const own = await overviewAnswer(harness, outcome, signal, harness.scope(result.task));
+    const own = await overviewAnswer(harness, outcome, signal, harness.scope(result.task), options.skipped);
     if (signal.aborted) return { state: "cancelled", text: askFailureText("cancelled") };
     if (own) {
       options.recorder?.answeredHere(own.evidence);
@@ -1041,7 +1172,17 @@ export async function askOzzie(harness: Harness, typed: string, options: {
   // The second (native) or third (ozzie.church) refusal of background-check wording: the page's own words, as a refusal.
   if (native === "background-check") return { state: "refused", text: askFailureText(outcome.code, native) };
   if (outcome.code === "no-model") return { state: "no-model" };
-  const text = askFailureText(outcome.code, native, options.pausedWhen ?? null);
+  const account = native === "allowance-paused" ? await options.account?.().catch(() => null) : null;
+  // Stopped for a name learned after an earlier step went out: never said to be stopped before anything was sent (Codex review 47).
+  const sent = reached || outcome.events.filter(e => e.type === "model").length > 1;
+  const text = askFailureText(outcome.code === "egress" && sent ? null : outcome.code, native, account ? pausedWhen(account) : options.pausedWhen ?? null, account ? planEnded(account) : options.ended ?? false);
   // AI on this Mac misses more often than an AI company's (measured 2026-11-18): it says so, and what helps.
   return { state: "problem", code: outcome.code, text: options.local && (text === ASK_FAILURES.fidelity || text === ASK_FAILURES.tooMany) ? `${text} ${ASK_FAILURES.fidelityHere}` : text };
+}
+/** `turnOf` over the check held when it was asked (Harness.forQuestion), with the line of each service the question may name that waits for its next plan among what wasn't checked (ask.ts AskWaiting). */
+export async function askOzzie(harness: Harness, typed: string, options: Parameters<typeof turnOf>[2]): Promise<AskTurn> {
+  const held = harness.forQuestion(), { waiting } = held.prepare(typed), turn = await turnOf(held, typed, options);
+  // (Stopped while the last of it was put together: never shown.)
+  if (options.signal?.aborted && turn.state === "answered") return { state: "cancelled", text: askFailureText("cancelled") };
+  return waiting && turn.state === "answered" ? { ...turn, answer: { ...turn.answer, gaps: [...new Set([...turn.answer.gaps, ...waiting])] } } : turn;
 }

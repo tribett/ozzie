@@ -182,8 +182,16 @@ const FIXED_LABELS: [&str; 3] = ["[Your name]", "[a team member]", "[Role]"];
 pub enum AgentError {
     /// Something crossing to or from the model failed a native check: its shape, a tool outside the
     /// allowlist, the task's procedure or this request, a size limit, a hidden character, a contact
-    /// detail or a name this session has shown. Nothing was sent, or the reply was dropped.
+    /// detail or a name this session has shown. Nothing was sent.
     Egress,
+    /// The same of the model's reply: the request had gone out, and the reply was dropped. The loop fails the task as
+    /// `egress`; the page never says it stopped before sending (Codex reviews 48 and 49).
+    ReplyRefused,
+    /// A check has just ended: the page looks at the question again, by what that check named, then asks for this step once
+    /// more (`model::KnownNames`). Nothing was sent.
+    NamesChanged,
+    /// The same before a second try on this Mac: the first had gone out (`model::ModelError::NamesChangedSince`).
+    NamesChangedSince,
     /// The reply called a tool this task wasn't offered: one outside the allowlist (the model
     /// invented it) or one its procedure doesn't use. The reply was dropped, so the name is never
     /// returned; the loop fails the task as `denied` (contract.ts FailureCode).
@@ -260,6 +268,8 @@ impl From<ModelError> for AgentError {
             ModelError::InvalidRequest => Self::InvalidRequest,
             ModelError::ModelNotAllowed => Self::ModelNotAllowed,
             ModelError::NamePresent => Self::Egress,
+            ModelError::NamesChanged => Self::NamesChanged,
+            ModelError::NamesChangedSince => Self::NamesChangedSince,
             ModelError::AllowancePaused => Self::AllowancePaused,
             ModelError::ContactDetail => Self::ContactDetail,
             ModelError::BackgroundCheck => Self::BackgroundCheck,
@@ -1365,9 +1375,14 @@ fn outcome(reply: &Result<AgentStepReply, AgentError>) -> &'static str {
             Finish::ToolCalls => "tool_calls",
             Finish::Length => "length",
         },
-        Err(AgentError::Egress | AgentError::ContactDetail | AgentError::BackgroundCheck) => {
-            "egress"
-        }
+        Err(
+            AgentError::Egress
+            | AgentError::ReplyRefused
+            | AgentError::NamesChanged
+            | AgentError::NamesChangedSince
+            | AgentError::ContactDetail
+            | AgentError::BackgroundCheck,
+        ) => "egress",
         Err(AgentError::Denied) => "denied",
         Err(
             AgentError::Limit
@@ -1416,7 +1431,8 @@ pub(crate) struct StepEnv<'a> {
     /// model.rs's usage file (LEDGER_FILE).
     pub usage: &'a Path,
     pub keys: &'a dyn ModelKeys,
-    pub names: &'a NameGuard,
+    /// Asked again right before every POST (`model::KnownNames`).
+    pub names: &'a dyn model::KnownNames,
     pub ledger: &'a TaskLedger,
     /// The UTC day the per-day cap counts (`model::utc_day`).
     pub day: u64,
@@ -1425,6 +1441,8 @@ pub(crate) struct StepEnv<'a> {
 }
 /// A request that passed every check, ready to send.
 struct Checked {
+    /// The task as the ledger held it when the request was checked.
+    task: StepView,
     url: String,
     body: Vec<u8>,
     calls_left: usize,
@@ -1440,12 +1458,13 @@ impl StepEnv<'_> {
     /// (`model::target`), which decides the address and the body's outer shape.
     fn check(&self, request: &AgentStepRequest) -> Result<Checked, AgentError> {
         self.config.endpoint()?;
-        model::check_model(self.config, self.names)?;
+        let names = self.names.now();
+        model::check_model(self.config, &names)?;
         if !task_id_ok(&request.task_id) {
             return Err(AgentError::Egress);
         }
         let task = self.ledger.step_view(&request.task_id)?;
-        check_step(request, self.names, &task)?;
+        check_step(request, &names, &task)?;
         let wait = time_left(self.config, self.ledger, &request.task_id)?;
         // Only now, with the request checked: whether the managed route goes through ozzie.church.
         let (url, body, hosted) = match model::target(self.config, self.keys, self.hosted)? {
@@ -1461,6 +1480,7 @@ impl StepEnv<'_> {
         };
         let minted: usize = task.minted.iter().map(|&n| usize::from(n)).sum();
         Ok(Checked {
+            task,
             url,
             body,
             calls_left: MAX_TOOL_CALLS.saturating_sub(minted),
@@ -1477,6 +1497,16 @@ impl StepEnv<'_> {
         checked: Checked,
         http: &dyn ModelHttp,
     ) -> Result<AgentStepReply, AgentError> {
+        let clear = || {
+            let names = self.names.now();
+            check_step(request, &names, &checked.task).map_err(|_| ModelError::NamePresent)?;
+            model::check_model(self.config, &names)?;
+            // Only a question holds what a person typed; a job's own words are Ozzie's, and what it read has labels.
+            if checked.task.kind == TaskKind::Ask && self.names.changed() {
+                return Err(ModelError::NamesChanged);
+            }
+            Ok(())
+        };
         let exchange = Exchange {
             config: self.config,
             usage: self.usage,
@@ -1486,6 +1516,7 @@ impl StepEnv<'_> {
             keys: self.keys,
             http,
             hosted: checked.hosted,
+            clear: &clear,
         };
         let mut taken = None;
         let sent = exchange.send(Spend::AgentStep { day: self.day }, || {
@@ -1500,7 +1531,11 @@ impl StepEnv<'_> {
         let reply = sent.and_then(|value| {
             // The call counted and its tokens were spent, whether or not the reply passes.
             model::record_tokens(self.usage, self.config.route, &value);
-            let reply = read_reply(&value, request, step, checked.calls_left, self.names)?;
+            let reply = read_reply(&value, request, step, checked.calls_left, &self.names.now())
+                .map_err(|error| match error {
+                    AgentError::Egress => AgentError::ReplyRefused,
+                    other => other,
+                })?;
             // Gemini counts its thinking as output: a reply cut off at the cap with nothing in it is its own failure,
             // so the page can say so honestly (review F1).
             if gemini(self.config)
@@ -1533,7 +1568,7 @@ pub fn agent_step(
     usage: &Path,
     request: &AgentStepRequest,
     keys: &dyn ModelKeys,
-    names: &NameGuard,
+    names: &dyn model::KnownNames,
     ledger: &TaskLedger,
 ) -> Result<AgentStepReply, AgentError> {
     let hosted = HostedConfig::current();

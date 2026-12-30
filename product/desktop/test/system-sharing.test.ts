@@ -92,7 +92,7 @@ describe.each([["b1", b1Capture], ["breeze", breezeUntimedCapture]] as const)("%
     ["its check as the other system's", c => [dataFor(c), { ...contextFor(c), system: { id: c.system === "b1" ? "breeze" : "b1", role_numbers: "all", ready: true } }]],
     ["Planning Center's check as its own", c => [harnessData({ mode: "live" }), contextFor(c, {}, "1001")]],
     ["no check yet", c => [{ ...dataFor(c), capture: null }, contextFor(c)]],
-    ["a check whose saved copies were deleted", c => { const d = dataFor(c); return [d, { ...contextFor(c), forgotten: d.capture }]; }],
+    ["a check whose saved copies were deleted", c => { const d = dataFor(c); return [d, { ...contextFor(c), deleted: x => x === d.capture }]; }],
   ];
   it.each(cases)("removes both copies, sharing nothing, with %s", async (_label, make) => {
     const [data, context] = make(capture());

@@ -475,7 +475,7 @@ const NOTHING_KEPT: PhoneKept = { planOf: () => null, picked: { is: () => false,
  */
 export function usePhoneFirstRead({ settings, onSettings, onWatching, onUndecided, onPicked, bridge = onboarding, kept = NOTHING_KEPT, latestCapture = null }: {
   settings: Settings; onSettings: (s: Settings) => void;
-  onWatching: (plan: PlanOption, zone: string | null, service: string | null) => void;
+  onWatching: (plan: PlanOption, zone: string | null, service: string | null, serviceTypeId: string) => void;
   onUndecided: (kind: "several" | "waiting") => void;
   bridge?: OnboardingBridge;
   onPicked?: ((pick: ServicePick, organization: string) => void) | undefined;
@@ -499,14 +499,16 @@ export function usePhoneFirstRead({ settings, onSettings, onWatching, onUndecide
     const { by } = state;
     const quiet = by === "look";
     let alive = true;
-    const organization = settingsRef.current.organization;
-    bridge.pickService().then(pick => {
+    let { organization } = settingsRef.current;
+    const ask = (): Promise<void> => bridge.pickService().then(pick => {
       if (!alive) return;
       const s = settingsRef.current;
+      // Another church since it was asked: the answer is about none of its services, so its own are asked for.
+      if (organization !== s.organization && organization) { organization = s.organization; return ask(); }
       if (organization === s.organization) told.current.onPicked?.(pick, organization);
       const d = pickStep(pick, s, p => soonestService(p), pickDay(told.current.kept));
       if (d.kind === "watched") {
-        if (d.exact) told.current.onWatching(d.plan, d.zone, d.service?.name ?? null);
+        if (d.exact) told.current.onWatching(d.plan, d.zone, d.service?.name ?? null, d.service?.id ?? s.serviceTypeId);
         begin({ plan: d.plan, zone: d.zone, service: d.service?.name ?? null }, by);
       } else if (d.kind === "waiting") {
         // The person's service, nothing planned after its passed plan: Settings keep it, and App's move-on waits for its
@@ -515,11 +517,12 @@ export function usePhoneFirstRead({ settings, onSettings, onWatching, onUndecide
       } else if (d.kind === "one") {
         if (choosesService(d, s)) told.current.kept.picked.set(d.service.id);
         told.current.onSettings({ ...s, serviceTypeId: d.service.id, planId: d.plan.id });
-        told.current.onWatching(d.plan, d.zone, d.service.name);
+        told.current.onWatching(d.plan, d.zone, d.service.name, d.service.id);
         begin({ plan: d.plan, zone: d.zone, service: d.service.name }, by);
       } else if (d.kind === "no-services" && !quiet) setState({ at: "problem", problem: { kind: "none" }, during: "pick", plan: null, zone: pick.time_zone, service: null, failedAt: Date.now() });
       else { told.current.onUndecided(d.kind === "several" ? "several" : "waiting"); setState({ at: "idle" }); }
-    }, error => { if (alive) setState(quiet ? { at: "idle" } : { at: "problem", problem: problemOf(error), during: "pick", plan: null, zone: null, service: null, failedAt: Date.now() }); });
+    });
+    ask().catch(error => { if (alive) setState(quiet ? { at: "idle" } : { at: "problem", problem: problemOf(error), during: "pick", plan: null, zone: null, service: null, failedAt: Date.now() }); });
     return () => { alive = false; };
   }, [state.at, bridge]);
   // The read runs while Settings hold the plan (App's checks read Settings through a ref set as it renders): the plan the

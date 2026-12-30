@@ -628,6 +628,14 @@ impl ChangeLog {
         records.truncate(limit);
         records
     }
+    /// Planning Center's own name of every role this Mac's record still says, each once, whichever church it was in: kept
+    /// from any question that goes to an AI (the page's kept-names.ts; Codex review 20, #5). Of the whole record, never a
+    /// page of it, and nothing else of it.
+    pub fn roles(&self) -> Vec<String> {
+        let roles: std::collections::BTreeSet<String> =
+            self.read_all().into_iter().map(|r| r.role).collect();
+        roles.into_iter().collect()
+    }
     /// Adds one record, keeping the newest `KEEP_RECORDS`: written whole to a new file, then put in
     /// place.
     fn append(&self, record: &ChangeRecord) -> std::io::Result<()> {

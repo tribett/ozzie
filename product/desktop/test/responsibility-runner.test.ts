@@ -6,7 +6,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(() => { throw new Error("
 import { defaultPlan, MIN_GAP_MS, RETRY_MS, RUN_TIMEOUT_MS, TEMPLATES, type Plan, type Responsibility, type RunRow, untilLifetime } from "../../../core/src/harness/responsibilities.js";
 import { DEFAULT_QUIET_HOURS } from "../../../core/src/schedule.js";
 import { nov22Capture } from "../../../core/src/fictional-sunday.js";
-import { wednesdayWithOperations } from "../../../core/test/fixtures/service-days/wednesday.js";
+import { wednesdayCapture, wednesdayWithOperations } from "../../../core/test/fixtures/service-days/wednesday.js";
 import { FICTIONAL_ROOM, withFictionalOperations } from "../../../core/src/fictional-operations.js";
 import type { SundayCapture } from "../../../core/src/sunday-capture.js";
 import type { SundayChange } from "../../../core/src/sunday-changes.js";
@@ -15,7 +15,7 @@ import { sundayOperations } from "../../../core/src/operations-capture.js";
 import { applyDecisions, decide, type SundayDecision } from "../../../core/src/sunday-decisions.js";
 import type { FeedbackEntry } from "../../../core/src/finding-feedback.js";
 import {
-  allowanceSpent, createRunner, handChanges, nativeResponsibilities, refusalOf, responsibilityStep, WRITEUPS_KEPT_PER_JOB, type Prepared, type ResponsibilityNative, type RunnerContext,
+  allowanceSpent, createRunner, findingsFor, handChanges, nativeResponsibilities, refusalOf, responsibilityStep, WRITEUPS_KEPT_PER_JOB, type Prepared, type ResponsibilityNative, type RunnerContext,
 } from "../src/responsibility-runner.js";
 import { foundText, keptLines, noticedBadge, noticedChanges, noticedTitle } from "../src/responsibility-words.js";
 import { StepFailure, StepNotes } from "../src/harness-bridge.js";
@@ -138,7 +138,7 @@ function setup(over: Partial<RunnerContext> = {}) {
   const notify = vi.fn(async () => {});
   const nextDue = vi.fn();
   const check = vi.fn(async () => { if (fail !== null) throw fail; return captureAt(now, change); });
-  const prepare = vi.fn(async (): Promise<Prepared | null> => null);
+  const prepare = vi.fn(async (): Promise<Prepared | "nothing" | null> => null);
   const context: RunnerContext = {
     ready: true, granted: ["services"], rules: { sundayLeads: [], checkInAfterSundaysInARow: 3 }, zone: ET, macZone: ET,
     quiet: DEFAULT_QUIET_HOURS, urgentWithinHours: 48, modelReady: false, ...over,
@@ -293,6 +293,54 @@ describe("a responsibility, from confirmation to what Ozzie noticed", () => {
     await h.runner.tick();
     expect(h.notify).toHaveBeenCalledTimes(1);
     expect(h.runner.view().noticed[0]).toMatchObject({ kind: "found", notice: "none" });
+  });
+
+  it("a passed service's plan is never compared: someone let go of it on Monday brings no report and no notice (issue 229)", async () => {
+    const h = setup();
+    await h.start(defaultPlan("keep-sunday-covered", FRI, ET));
+    // Monday, cleaning up Sunday's plan: a decline there is no one's to fill.
+    h.set("2026-11-23T17:00:00.000Z");
+    h.changeTo(c => { decline(c); c.reads = c.reads.filter(r => !r.collection.startsWith("people_workflow")); });
+    await h.runner.tick();
+    expect(h.fake.calls.filter(c => c.startsWith("end ok"))).toHaveLength(2);
+    const item = h.runner.view().noticed.find(i => i.trigger !== "start" && i.kind !== "missed")!;
+    expect(item).toMatchObject({ kind: "clear", decisions: 0, looks: 0, changes: [], notice: "none" });
+    expect(h.notify).not.toHaveBeenCalled();
+  });
+
+  it("with the first service passed, a report is of the check that counts: the next service's own plan and check (issue 229)", async () => {
+    const MON = "2026-11-23T17:00:00.000Z", wed = { ...wednesdayCapture(), plan_id: "94000001", completed_at: "2026-11-23T16:58:00.000Z" };
+    const other = { plan_id: wed.plan_id, brief: buildSundayBrief(wed, CONTEXT_RULES, wed.completed_at), decisions: [], operations: null };
+    const h = setup({ alsoServices: () => ({ firstRooms: true, others: [other] }) });
+    await h.start(defaultPlan("keep-sunday-covered", FRI, ET));
+    expect(h.runner.view().noticed[0]!.check).toEqual({ plan_id: nov22Capture().plan_id, completed_at: FRI });
+    h.set(MON);
+    await h.runner.tick();
+    expect(h.runner.view().noticed.find(i => i.trigger !== "start" && i.kind !== "missed")!.check).toEqual({ plan_id: "94000001", completed_at: wed.completed_at });
+  });
+
+  it("with a service watched not read yet, a report with nothing found is never \"nothing needs a decision\" (issues 227 and 229)", () => {
+    const MON = "2026-11-23T17:00:00.000Z", wed = { ...wednesdayCapture(), plan_id: "94000001", completed_at: "2026-11-23T16:58:00.000Z" };
+    // The other service: read, and nothing on it is open.
+    const brief = { ...buildSundayBrief(wed, CONTEXT_RULES, wed.completed_at), findings: [], not_checked: [] };
+    const other = { plan_id: wed.plan_id, brief, decisions: [], operations: null };
+    const found = (now: string, unread: boolean, others = [other]) => findingsFor("keep-sunday-covered", nov22Capture(), CONTEXT_RULES, now, [], { firstRooms: true, others, unread });
+    // The first service has passed: known to have nothing newer planned, or not answered for.
+    expect(found(MON, false)).toMatchObject({ decisions: 0, passed: true });
+    expect(found(MON, false).unnumbered).toBeUndefined();
+    expect(found(MON, true)).toMatchObject({ decisions: 0, passed: true, unnumbered: true });
+    // Part of it couldn't be checked (a repeating blockout Ozzie can't place): the same (Codex review 5, M2).
+    expect(found(MON, false, [{ ...other, brief: { ...brief, partial: true } }])).toMatchObject({ decisions: 0, unnumbered: true });
+    // Its follow-ups not read, or its rooms: the same (Codex review 6, M6).
+    const ops = (failed: boolean) => { const c = { ...withFictionalOperations(wed), kind: "recording" as const };
+      c.reads = c.reads.map(r => r.collection !== "people_workflow_ready_cards" ? r : (failed ? { ...r, outcome: "timeout", body: undefined } : { ...r, body: { data: [], meta: { count: 0, total_count: 0 } } }) as unknown as typeof r).map(r => ({ ...r, checked_at: wed.completed_at }));
+      return sundayOperations(c, CONTEXT_RULES, { now: wed.completed_at, rooms: false }); };
+    expect(found(MON, false, [{ ...other, operations: ops(true) }] as never)).toMatchObject({ decisions: 0, unnumbered: true });
+    expect(found(MON, false, [{ ...other, operations: ops(false) }] as never)).toMatchObject({ decisions: 0 });
+    expect(found(MON, false, [{ ...other, operations: ops(false) }] as never).unnumbered).toBeUndefined();
+    // What it did find is still said.
+    expect(found(FRI, true, []).decisions).toBeGreaterThan(0);
+    expect(found(FRI, true, []).unnumbered).toBeUndefined();
   });
 
   it("a Mac that slept through three checks gets one catch-up run, reported plainly", async () => {
@@ -565,6 +613,15 @@ describe("a responsibility, from confirmation to what Ozzie noticed", () => {
     thrown.prepare.mockRejectedValue(new Error("boom"));
     await thrown.start(sunday());
     expect(Object.values(thrown.runner.view().writeups)).toEqual([expect.objectContaining({ kind: "none", why: "unavailable" })]);
+  });
+
+  it("says nothing of a write-up when none was meant: every service has passed, so there is nothing to write up (issue 229)", async () => {
+    const h = setup({ modelReady: true });
+    h.prepare.mockResolvedValue("nothing");
+    await h.start(sunday());
+    expect(h.prepare).toHaveBeenCalledTimes(1);
+    expect(h.runner.view().writeups).toEqual({});
+    expect(h.fake.calls.at(-1)).toMatch(/^end ok/u);
   });
 
   it("decides nothing: the run's findings, notices and stored run rows are byte-identical with and without a write-up", async () => {
@@ -1071,6 +1128,104 @@ describe("pausing", () => {
     await ticking;
     expect(h.notify).not.toHaveBeenCalled();
     expect(h.runner.view().noticed[0]).toMatchObject({ kind: "found", notice: "none" });
+  });
+
+  it("a notice held on a plan's own evening is let go once its day has passed (issue 229)", async () => {
+    const h = setup({ urgentWithinHours: 1 });
+    await h.start(sunday());
+    // 11:00 PM on Sunday in New York, the plan's own day.
+    h.set("2026-11-23T04:00:00.000Z");
+    h.changeTo(decline);
+    await h.runner.changes([{ id: "need-increased:x", kind: "need-increased", effect: "worse", urgency: "attention", position: "Greeter", from: 1, to: 2 }]);
+    const night = h.runner.view().noticed.find(i => i.trigger === "change")!;
+    expect(night.notice).toBe("held");
+    h.set("2026-11-23T12:01:00.000Z");
+    await h.runner.tick();
+    expect(h.notify).not.toHaveBeenCalled();
+    expect(h.runner.view().noticed.find(i => i.id === night.id)!.notice).toBe("none");
+  });
+
+  it("a held notice lasts as long as its plan does now: a later check's own service times say when its last day is over (Codex review 2, M7)", async () => {
+    const andMonday = (c: SundayCapture) => {
+      decline(c);
+      const times = rows(c, "plan_times"), one = times.find(t => t.attributes["time_type"] === "service")!;
+      times.push({ ...one, id: "2999999", attributes: { ...one.attributes, starts_at: "2026-11-23T23:00:00Z", ends_at: "2026-11-24T00:30:00Z" } });
+    };
+    const later = async (first: (c: SundayCapture) => void, then: (c: SundayCapture) => void, movedOn = false) => {
+      const h = setup({ urgentWithinHours: 1 });
+      await h.start(sunday());
+      h.set("2026-11-23T04:00:00.000Z");
+      h.changeTo(first);
+      await h.runner.changes([{ id: "need-increased:x", kind: "need-increased", effect: "worse", urgency: "attention", position: "Greeter", from: 1, to: 2 }]);
+      const night = h.runner.view().noticed.find(i => i.trigger === "change")!;
+      expect(night.notice).toBe("held");
+      // The Sunday schedule's own check, half an hour later.
+      h.runner.captured(captureAt("2026-11-23T04:30:00.000Z", then));
+      // Ozzie moves on to the next plan, and reads it, before quiet hours end (Codex review 3, M9).
+      if (movedOn) h.runner.captured({ ...captureAt("2026-11-23T05:30:00.000Z"), plan_id: "92909999" });
+      h.set("2026-11-23T12:01:00.000Z");
+      await h.runner.tick();
+      return h.runner.view().noticed.find(i => i.id === night.id)!.notice;
+    };
+    expect(await later(decline, andMonday)).toBe("sent-later");
+    expect(await later(andMonday, decline)).toBe("none");
+    expect(await later(andMonday, decline, true)).toBe("none");
+    expect(await later(andMonday, andMonday, true)).toBe("sent-later");
+    // What its own last check read as put right stays so, too.
+    expect(await later(andMonday, c => { andMonday(c); rows(c, "team_members").find(m => m.id === "401")!.attributes.status = "C";
+      rows(c, "needed_positions").find(n => n.attributes.team_position_name === "Greeter")!.attributes.quantity = 1; }, true)).toBe("none");
+  });
+
+  it("the last check of a plan Ozzie moved on from is said to be held while a notice is about it, for its names to be masked, and not after (Codex review 4, H2)", async () => {
+    const h = setup({ urgentWithinHours: 1 });
+    await h.start(sunday());
+    h.set("2026-11-21T04:00:00.000Z");
+    h.changeTo(decline);
+    await h.runner.changes([{ id: "need-increased:x", kind: "need-increased", effect: "worse", urgency: "attention", position: "Greeter", from: 1, to: 2 }]);
+    const own = h.runner.held().at(-1)!, next = { ...captureAt("2026-11-21T05:30:00.000Z"), plan_id: "92909999" };
+    h.runner.captured(next);
+    expect(h.runner.held()).toEqual([own, next]);
+    h.set("2026-11-21T12:01:00.000Z");
+    await h.runner.tick();
+    const after = { ...captureAt("2026-11-21T12:05:00.000Z"), plan_id: "92909999" };
+    h.runner.captured(after);
+    expect(h.runner.held()).toEqual([after]);
+  });
+
+  it("a held notice whose plan lost its last day after midnight never comes back with a restart, and one 0.18.1 held goes by what is kept of its plan (Codex review 4, M9 and M10)", async () => {
+    const HELD = "ozzie.responsibilities.held.v1";
+    const andMonday = (c: SundayCapture) => {
+      decline(c);
+      const times = rows(c, "plan_times"), one = times.find(t => t.attributes["time_type"] === "service")!;
+      times.push({ ...one, id: "2999999", attributes: { ...one.attributes, starts_at: "2026-11-23T23:00:00Z", ends_at: "2026-11-24T00:30:00Z" } });
+    };
+    const restarted = async (legacy: boolean, dayKept?: RunnerContext["dayKept"], corrected = false) => {
+      const h = setup({ urgentWithinHours: 1 });
+      await h.start(sunday());
+      h.set("2026-11-23T04:00:00.000Z");
+      h.changeTo(andMonday);
+      await h.runner.changes([{ id: "need-increased:x", kind: "need-increased", effect: "worse", urgency: "attention", position: "Greeter", from: 1, to: 2 }]);
+      const night = h.runner.view().noticed.find(i => i.trigger === "change")!;
+      expect(night.notice).toBe("held");
+      // Past Sunday's midnight in New York, Monday's start is taken off in Planning Center.
+      h.set("2026-11-23T05:30:00.000Z");
+      if (corrected) h.runner.captured(captureAt("2026-11-23T05:30:00.000Z", decline));
+      const kept = JSON.parse(h.store.get(HELD)!) as Record<string, unknown>[];
+      expect(kept).toHaveLength(1);
+      if (legacy) { delete kept[0]!["day"]; h.store.set(HELD, JSON.stringify(kept)); }
+      const again = createRunner({ native: h.fake.native, store: h.store, now: h.now, notify: h.notify, nextDue: h.nextDue });
+      again.start({ context: () => ({ ...h.context, ...(dayKept ? { dayKept } : {}) }), check: h.check, prepare: h.prepare });
+      h.set("2026-11-23T12:01:00.000Z");
+      await again.tick();
+      return again.view().noticed.find(i => i.id === night.id)!.notice;
+    };
+    expect(await restarted(false)).toBe("sent-later");
+    expect(await restarted(false, undefined, true)).toBe("none");
+    // Held by 0.18.1: its plan still has Monday, had Sunday alone, isn't watched any more, or nothing places it.
+    expect(await restarted(true, () => ({ sort_date: "2026-11-22T09:00:00Z", times: ["2026-11-23T23:00:00Z"] }))).toBe("sent-later");
+    expect(await restarted(true, () => ({ sort_date: "2026-11-22T09:00:00Z", times: [] }))).toBe("none");
+    expect(await restarted(true, () => null)).toBe("none");
+    expect(await restarted(true, () => ({ sort_date: null, times: [] }))).toBe("sent-later");
   });
 
   it("a held notice is rechecked when quiet hours end: a decline a newer check reads as restored brings no notice", async () => {

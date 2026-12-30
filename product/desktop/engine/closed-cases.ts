@@ -98,6 +98,10 @@ export function closedCases(): ClosedCase[] {
     released,
     { ...released, name: "quiet hours over, nothing due: the held notice sent", input: { ...released.input as ClosedRunInput, delivered: ["sent"] } },
     run("quiet hours still on, nothing due: the held notice waits", heldValues, "2026-11-21T05:00:00.000Z", [], { releaseOnly: true }),
+    // Another church signed in to since: nothing of the first one's is told, and what changed there stays its own (Codex review 18, C1).
+    run("quiet hours over, another church in use: the first one's held notice is never told",
+      { ...heldValues, "ozzie.settings.v1": JSON.stringify({ ...JSON.parse(heldValues["ozzie.settings.v1"]!) as object, organization: "2002" }) },
+      MORNING, [main(null, { error: { "sunday-check": "denied" }, connect: false })], { church: "2002" }),
     both,
     { ...both, name: "quiet hours over, a held notice and new changes: the one notice sent", input: { ...both.input as ClosedRunInput, delivered: ["sent"] } },
     heldOnly,

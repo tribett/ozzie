@@ -63,6 +63,17 @@ describe("Preview this briefing", () => {
     expect(t).toContain("Ready for Sunday · November 22, 2026");
   });
 
+  it("never says nothing needs a decision of a check read only in part (Codex review 3, M5)", () => {
+    const looks = brief.findings.filter(f => f.tone === "look");
+    const said = (findings: typeof looks) => text(renderToStaticMarkup(React.createElement(BriefingPreview, {
+      ...briefingPreviewTimes(briefing(), MON, "UTC"), brief: { ...brief, findings }, names: capture.names, onSunday: () => undefined,
+    })));
+    expect(said([])).toContain("Nothing needs a decision.");
+    const part = said([{ ...looks[0]!, kind: "worth-a-look" }]);
+    expect(part).not.toContain("Nothing needs a decision");
+    expect(part).toContain("couldn't be checked, so this isn't a full picture. 1 is worth a look.");
+  });
+
   it("without a check yet, says the Sunday Ready brief isn't here rather than inventing one", () => {
     const t = text(renderToStaticMarkup(React.createElement(BriefingPreview, {
       next: null, thursday: null, zone: ZONE, brief: null, names: {}, onSunday: () => undefined,

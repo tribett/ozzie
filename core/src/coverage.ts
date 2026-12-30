@@ -5,6 +5,11 @@ export interface CoverageScope {
 }
 export interface Observation<T> { scope_id: string; value: T }
 export interface ServingInterval { starts_at: string; ends_at: string }
+/** The times a finding covers (sunday-brief.ts Finding `covers`), earliest first and each once, where they are more than one. */
+export const covering = (times: readonly ServingInterval[]): { covers?: ServingInterval[] } => {
+  const own = [...new Map(times.map(t => [`${t.starts_at} ${t.ends_at}`, { ...t }])).entries()].sort(([a], [b]) => a < b ? -1 : 1).map(([, t]) => t);
+  return own.length > 1 ? { covers: own } : {};
+};
 export interface ServingAssignment {
   assignment_id: string; status: "C" | "U" | "D" | "cancelled" | "unknown";
   notification: "sent" | "unsent" | "unknown";
@@ -38,11 +43,38 @@ export interface CoveragePosition {
   /** The people behind `assignments`, for their blockouts. Absent: none supplied, so no scheduled blockout is checked. */
   scheduled?: ScheduledPerson[];
 }
+/**
+ * One team's scheduled lead at one service time the team serves, where its Church rules ask for one (Codex review 14): a
+ * thing of its own, never hung on one of the team's positions. `interval`: null when what the team serves here has no time
+ * the check could read, and the plan has a service time it isn't known to serve.
+ */
+export interface LeadNeed {
+  team_id: string;
+  /** The lead position's own name, as the Church rules have it. */
+  role: string;
+  interval: ServingInterval | null;
+  /** Everyone scheduled to that lead position on this plan, whatever their time or answer. */
+  assignments: Observation<ServingAssignment[]>;
+  /** The read the times come from. */
+  times_scope_id: string;
+}
+/**
+ * Whether that time has its lead: `covered` once someone confirmed leads through it; `uncovered` when no one confirmed
+ * does, though someone may be scheduled and not have accepted (`pending_ids`); `unknown` when an answer or a time that
+ * could cover it couldn't be read. Someone who declined is no longer scheduled, whatever else is on their row.
+ */
+export interface LeadAssessment {
+  team_id: string; role: string; interval: ServingInterval | null;
+  state: "covered" | "uncovered" | "unknown";
+  pending_ids: string[];
+}
 export interface CoverageInput {
   evaluated_at: string;
   required_scope_ids: string[];
   scopes: CoverageScope[];
   positions: CoveragePosition[];
+  /** Each team's lead at each service time it serves. Absent: a position's lead is judged at that position alone. */
+  leads?: LeadNeed[];
 }
 export interface CoverageIssue {
   code: string; scope_id: string | null; position_id: string | null;
@@ -60,9 +92,10 @@ export interface PositionAssessment {
   pending_assignment_ids: string[];
   /**
    * Confirmed or pending people here whose own recorded blockout overlaps their serving time, with the first time it
-   * overlaps, in the source's order. Worth a look: Planning Center still counts them, so remaining_need never changes.
+   * overlaps, in the source's order (`every`: each of them, where it is more than one). Worth a look: Planning Center still
+   * counts them, so remaining_need never changes.
    */
-  scheduled_blockouts: { assignment_id: string; person_id: string; interval: ServingInterval }[];
+  scheduled_blockouts: { assignment_id: string; person_id: string; interval: ServingInterval; every?: ServingInterval[] }[];
   candidates: CandidateAssessment[];
 }
 export interface CoverageResult {
@@ -70,6 +103,8 @@ export interface CoverageResult {
   status: "checked-scope-clear" | "findings" | "unverified";
   positions: PositionAssessment[];
   issues: CoverageIssue[];
+  /** One for each of the input's leads, in its order; absent when it had none to judge. */
+  leads?: LeadAssessment[];
 }
 
 // Explicit offsets only. Date.parse alone accepts local timestamps and normalizes invalid dates.
@@ -155,7 +190,29 @@ export function evaluateCoverage(input: CoverageInput): CoverageResult {
     report("observation-unverified", "Some coverage couldn't be verified for this observation.", observation.scope_id, position_id);
     return false;
   };
+  const leads: LeadAssessment[] | undefined = input.leads?.map(need => {
+    const target = interval(need.interval), rows = need.assignments.value, duplicates = duplicateAssignmentIds(rows);
+    const scheduled = rows.filter(a => a.status !== "D" && a.status !== "cancelled");
+    const read = (a: ServingAssignment) => !duplicates.has(a.assignment_id) && !unresolvedAssignment(a);
+    // Someone who could be here though their own row can't say so: a time of theirs unread, or their answer.
+    const could = (a: ServingAssignment) => !read(a) && (!target || a.time_semantics !== "verified" || !a.intervals.length || a.intervals.some(t => !interval(t)) || covers(a, target));
+    const covered = target !== null && scheduled.some(a => a.status === "C" && read(a) && covers(a, target));
+    const state = !usableScopes.has(need.assignments.scope_id) ? "unknown" as const : covered ? "covered" as const
+      : target ? scheduled.some(could) ? "unknown" as const : "uncovered" as const
+        : scheduled.length || !usableScopes.has(need.times_scope_id) ? "unknown" as const : "uncovered" as const;
+    if (state === "unknown") report("lead-unverified", "Worth a look: scheduled lead responses or times couldn't be verified.", need.assignments.scope_id);
+    return { team_id: need.team_id, role: need.role, interval: need.interval, state,
+      pending_ids: scheduled.filter(a => a.status === "U" && read(a) && (!target || covers(a, target))).map(a => a.assignment_id) };
+  });
+  // A position's own word on its team's lead, from those: at its time, or at any the team serves when it has none of its own.
+  const teamLead = (position: CoveragePosition): PositionAssessment["lead"] => {
+    const own = leads!.filter(l => l.team_id === position.team_id), t = position.interval;
+    const here = own.filter(l => t && l.interval && l.interval.starts_at === t.starts_at);
+    const states = (here.length ? here : own).map(l => l.state);
+    return states.includes("uncovered") ? "missing" : states.includes("unknown") || !states.length ? "unverified" : "confirmed";
+  };
   const assessLead = (position: CoveragePosition): PositionAssessment["lead"] => {
+    if (leads && position.lead.value.mapping === "required") return teamLead(position);
     if (!usable(position.lead, position.position_id) || position.lead.value.mapping === "unknown") {
       report("lead-unverified", "Worth a look: confirm whether a scheduled Sunday lead is required.", position.lead.scope_id, position.position_id);
       return "unverified";
@@ -253,8 +310,8 @@ export function evaluateCoverage(input: CoverageInput): CoverageResult {
       if (!person || !usable(person.blockouts, position.position_id)) continue;
       const blockouts = person.blockouts.value;
       const times = assignment.intervals.map(t => ({ time: t, matches: blockouts === null ? ["unverified" as const] : blockoutMatches(blockouts, interval(t)) }));
-      const hit = times.find(t => t.matches.includes("overlap"));
-      if (hit) found.push({ assignment_id: assignment.assignment_id, person_id: person.person_id, interval: { ...hit.time } });
+      const hits = times.filter(t => t.matches.includes("overlap")).map(t => ({ ...t.time }));
+      if (hits[0]) found.push({ assignment_id: assignment.assignment_id, person_id: person.person_id, interval: hits[0], ...(hits.length > 1 ? { every: hits } : {}) });
       else if (times.some(t => t.matches.includes("unverified"))) {
         report("blockout-unverified", "Worth a look: a scheduled person's blockouts couldn't be checked against their serving time.",
           person.blockouts.scope_id, position.position_id, person.person_id);
@@ -286,7 +343,7 @@ export function evaluateCoverage(input: CoverageInput): CoverageResult {
   return {
     evaluated_at: input.evaluated_at, scopes: input.scopes.map(scope => ({ ...scope })),
     status: issues.length ? "unverified" : positions.some(p => (p.remaining_need ?? 0) > 0 || p.pending_assignment_ids.length || p.scheduled_blockouts.length ||
-      p.lead === "missing" || p.candidates.some(c => c.disposition === "possible-conflict")) ? "findings" : "checked-scope-clear",
-    positions, issues,
+      p.lead === "missing" || p.candidates.some(c => c.disposition === "possible-conflict")) || leads?.some(l => l.state === "uncovered") ? "findings" : "checked-scope-clear",
+    positions, issues, ...(leads ? { leads } : {}),
   };
 }

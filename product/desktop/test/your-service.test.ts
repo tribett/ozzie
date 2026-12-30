@@ -26,6 +26,7 @@ async function mount(replies: Record<string, unknown>, over: { settings?: Settin
   const { act } = await import("react");
   const { createRoot } = await import("react-dom/client");
   const native = fakeNative(replies);
+  let change: (n: Settings) => void = () => undefined;
   let settings: Settings = over.settings ?? { clientId: "", organization: "1001", serviceTypeId: "", planId: "" };
   const reads: string[] = [];
   const read = vi.fn(over.read ?? (() => { reads.push(settings.planId); return new Promise<SundayCapture>(() => {}); }));
@@ -34,7 +35,7 @@ async function mount(replies: Record<string, unknown>, over: { settings?: Settin
   // Settings live in the parent, as in App: a pick changes them and the step renders again with them.
   function Parent() {
     const [s, setS] = React.useState(settings);
-    settings = s;
+    settings = s; change = setS;
     return React.createElement(YourService, {
       bridge: native.bridge, settings: s, onSettings: n => { settings = n; setS(n); }, church: "Fictional Grace Church", read,
       result: over.result ?? null, rules: false, intervalMinutes: 60, aiOffered: false, onNext: next, onDeferred: deferred, nowMs: Date.now(), onRead: over.onRead,
@@ -43,7 +44,7 @@ async function mount(replies: Record<string, unknown>, over: { settings?: Settin
   }
   await act(async () => { root.render(React.createElement(Parent)); });
   await act(async () => { await tick(); await tick(); });
-  return { native, read, reads, next, deferred, settings: () => settings, seen: () => dom.seen(), act, unmount: () => act(async () => { root.unmount(); }) };
+  return { native, read, reads, next, deferred, settings: () => settings, change: (n: Settings) => { change(n); }, seen: () => dom.seen(), act, unmount: () => act(async () => { root.unmount(); }) };
 }
 
 describe("which service Ozzie watches", () => {
@@ -128,6 +129,22 @@ describe("which service Ozzie watches", () => {
     expect(s.seen()).not.toContain("Which service should Ozzie watch?");
     expect(s.reads).toEqual(["92902197"]);
     await s.unmount();
+  });
+
+  it("the plan Ozzie moves on to while it reads, or after, is read and shown in its place, never waited for (Codex review 4, L1)", async () => {
+    const { nov22Capture } = await import("../../../core/src/fictional-sunday.js");
+    for (const answered of [false, true]) {
+      const s = await mount({ pick_service: pickReply(SUNDAY_MORNING) }, { settings: { clientId: "", organization: "1001", serviceTypeId: "1500", planId: "92902197" },
+        ...(answered ? { read: () => Promise.resolve(nov22Capture()) } : {}) });
+      await s.act(async () => { await tick(); await tick(); });
+      const picks = s.native.calls.filter(c => c.command === "pick_service").length, before = s.read.mock.calls.length;
+      expect(before).toBe(1);
+      await s.act(async () => { s.change({ ...s.settings(), planId: "92902198" }); await tick(); await tick(); });
+      expect(s.native.calls.filter(c => c.command === "pick_service")).toHaveLength(picks + 1);
+      expect(s.read.mock.calls.length).toBe(before + 1);
+      expect(s.settings().planId).toBe("92902198");
+      await s.unmount();
+    }
   });
 });
 
@@ -471,6 +488,37 @@ describe("the first result with other services watched (signing in again; coordi
     // The Mac's word for word (seen as the phone showed it on the Pixel, 2026-12-03, issue 76).
     expect(s.seen()).toContain("Ozzie keeps an eye on your services at least every hour while it's open, and moves on to the next Sunday Morning plan by itself after this one.");
     await s.unmount();
+  });
+
+  it("says a passed service waits for its next plan, and nothing it read in part as covered (Codex review 3, M3)", async () => {
+    const { nov22Capture } = await import("../../../core/src/fictional-sunday.js");
+    const { buildSundayBrief } = await import("../../../core/src/sunday-brief.js");
+    const capture = nov22Capture(), whole = { ...buildSundayBrief(capture, { sundayLeads: [], checkInAfterSundaysInARow: 3 }, capture.completed_at, true), findings: [] };
+    const said = async (over: Partial<ResultView>) => {
+      const s = await mount({ pick_service: pickReply(SUNDAY_MORNING) }, { settings: { clientId: "", organization: "1001", serviceTypeId: "1500", planId: capture.plan_id },
+        read: () => Promise.resolve(capture), result: { brief: whole, capture, counts: { decisions: 0, looks: 0 }, lines: [], ...over } });
+      await s.act(async () => { await tick(); await tick(); });
+      const seen = s.seen();
+      await s.unmount();
+      return seen;
+    };
+    expect(await said({})).toContain("Everything Ozzie checks is covered for Sunday, November 22.");
+    const part = await said({ brief: { ...whole, sources: { ...whole.sources, failed: [{ collection: "plan_times", outcome: "timeout" }] } } });
+    expect(part).toContain("Nothing in what Ozzie could read needs a decision for Sunday, November 22.");
+    expect(part).not.toContain("Everything Ozzie checks is covered");
+    // A repeating blockout Ozzie can't place: every read came back, yet it isn't the whole picture (Codex review 4, M4).
+    const gap = await said({ brief: { ...whole, partial: true } });
+    expect(gap).toContain("Nothing in what Ozzie could read needs a decision for Sunday, November 22.");
+    expect(gap).toContain("Part of Sunday couldn't be checked, so this isn't a full picture.");
+    expect(gap).not.toContain("Everything Ozzie checks is covered");
+    // Rooms or follow-ups it couldn't read (Codex review 7, sweep).
+    const rooms = await said({ unread: true });
+    expect(rooms).toContain("Nothing in what Ozzie could read needs a decision for Sunday, November 22.");
+    expect(rooms).not.toContain("Everything Ozzie checks is covered");
+    const waits = "Ozzie is waiting for the next Sunday Morning plan in Planning Center.";
+    const passed = await said({ waiting: waits });
+    expect(passed).toContain(waits);
+    expect(passed).not.toMatch(/Everything Ozzie checks|needs? a decision/u);
   });
 
   it("on a phone, the result and the wait for a plan say when a phone looks: when Ozzie opens and while it is on screen (Pixel, 2026-12-03; issue 76)", async () => {

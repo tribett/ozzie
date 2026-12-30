@@ -687,6 +687,7 @@ describe("the first answer's read (usePhoneFirstRead): who started it, a plan mo
       hook: () => hook, calls, read, settle, picked, settings: () => settings,
       start: async (...args: Parameters<PhoneFirstRead["start"]>) => { await act(async () => { hook.start(...args); await tick(); }); await settle(); },
       move: async (planId: string) => { await act(async () => { set({ ...settings, planId }); await tick(); }); await settle(); },
+      church: async (organization: string) => { await act(async () => { set({ ...settings, organization }); await tick(); }); await settle(); },
       show: async (c: SundayCapture) => { await act(async () => { show(c); await tick(); }); await settle(); },
       done: async (i: number, c = capture(calls[i]!.planId)) => { await act(async () => { calls[i]!.resolve(c); await tick(); }); await settle(); },
       fail: async (i: number) => { await act(async () => { calls[i]!.reject("network: unreachable"); await tick(); }); await settle(); },
@@ -750,6 +751,18 @@ describe("the first answer's read (usePhoneFirstRead): who started it, a plan mo
     await t.done(1);
     expect(t.hook().state.at).toBe("done");
     await t.unmount();
+  });
+
+  it("another church signed in to while the list of services is asked for: the answer picks nothing of the last one's (Codex review 18, #5)", async () => {
+    let answer!: (pick: unknown) => void, asked = 0;
+    const h = await harness({ ...SET, serviceTypeId: "", planId: "" }, { pick_service: () => ++asked === 1 ? new Promise(r => { answer = r; }) : pickReply(SATURDAY_NIGHT) });
+    await h.start(h.read);
+    await h.church("2002");
+    answer(pickReply(SUNDAY_MORNING));
+    await h.settle(); await h.settle();
+    expect(asked).toBe(2);
+    expect(h.settings()).toMatchObject({ organization: "2002", serviceTypeId: SATURDAY_NIGHT.id, planId: SATURDAY_NIGHT.next.id });
+    await h.unmount();
   });
 
   it("Settings let go of the plan while it is read (another church): it ends, never spinning", async () => {

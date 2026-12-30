@@ -38,6 +38,7 @@ pub mod fixed;
 pub mod held_notice;
 pub mod hosted;
 pub mod in_use;
+pub mod just_read;
 pub mod ledger;
 pub mod lifetime;
 // AI on this Mac: Ollama or LM Studio on 127.0.0.1 only, found, chosen and checked before it is in use.

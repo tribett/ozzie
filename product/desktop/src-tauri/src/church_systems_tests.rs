@@ -884,6 +884,10 @@ fn a_check_is_saved_listed_and_read_back_on_this_mac_only_for_its_church() {
         SystemCapture::from_json(first.as_bytes()).unwrap()
     );
     assert!(fresh.snapshot().present("Avery Quillfeather"));
+    // A request handed over now waits for the page to know its roles and groups.
+    use ozzie_native_auth::model::KnownNames;
+    assert!(fresh.asked().changed());
+    assert!(!crate::SessionNames::default().asked().changed());
     for (system, church, path) in [
         (System::B1, "CHUother", name.as_str()),
         (System::Breeze, CHURCH, name.as_str()),

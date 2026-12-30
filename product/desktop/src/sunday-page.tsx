@@ -1,17 +1,18 @@
 import { onChurchClock, otherClock, timesText, titleOnlyDate } from "../../../core/src/service-day.js";
 import { createContext, Fragment, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
-import { blockoutCounted, blockoutRoles, blockoutTime, blockoutWhen, byServiceTime, findingTime, rolesUnchecked as coreRolesUnchecked, shownUncertainties, sundayShownCount, type BriefPerson, type Finding, type Roster, type RosterRole, rosterSummary, type StandingGaps, type SundayBrief } from "../../../core/src/sunday-brief.js";
+import { blockoutCounted, blockoutRoles, blockoutTime, blockoutWhen, byServiceTime, findingTime, leadWaiting, leftUnknown, mayBeAt, rolesUnchecked as coreRolesUnchecked, shownUncertainties, sundayShownCount, readShort, teamUnlisted, type BriefPerson, type Finding, type Roster, type RosterRole, rosterSummary, type StandingGaps, type SundayBrief } from "../../../core/src/sunday-brief.js";
 import type { ServingInterval } from "../../../core/src/coverage.js";
 import type { SundayCapture } from "../../../core/src/sunday-capture.js";
+import { wentOut, whenNamesSettle } from "./names-changed.js";
 import { useSystemWords, type SystemWords } from "./church-system.js";
 import type { FollowUpFinding, OperationsResult, RoomFinding } from "../../../core/src/operations-findings/index.js";
-import { operationsNotChecked, type GroupMeeting, type SundayOperations } from "../../../core/src/operations-capture.js";
+import { operationsNotChecked, partsUnread, type GroupMeeting, type SundayOperations } from "../../../core/src/operations-capture.js";
 import { Icon } from "./icons.js";
-import { acceptModelReply, buildRewordRequest, restoreDraft, templateDraft, REWORDINGS, type PlaceholderDraft, type Rewording } from "../../../core/src/draft-request.js";
+import { acceptModelReply, buildRewordRequest, restoreDraft, templateDraft, REWORDINGS, type HeldNames, type PlaceholderDraft, type Rewording } from "../../../core/src/draft-request.js";
 import { canEscalate, escalationDraft, restoreEscalation } from "../../../core/src/escalation-draft.js";
-import { mayBeServing, unplacedUncertain } from "../../../core/src/kids-rules.js";
+import { NONE_FOR_ANYONE, mayBeServing, unplacedUncertain } from "../../../core/src/kids-rules.js";
 import {
-  applyDecisions, changeText, decide, decisionsStorageKey, loadDecisions, REASON_MAX, saveDecisions, withDecision, withoutDecision,
+  applyDecisions, changeText, decide, decisionsStorageKey, loadDecisions, REASON_MAX, saveDecisions, settleDecisions, withDecision, withoutDecision,
   type DecidedItem, type DecisionChoice, type DecisionHistory, type SundayDecision,
 } from "../../../core/src/sunday-decisions.js";
 import { model, modelProblem, REWORD_NEEDS_AI, REWORD_NOT_ON_MAC } from "./model.js";
@@ -40,6 +41,7 @@ import { shareNote } from "./phone-share.js";
 import {
   LOOK_DRAFT, LOOK_FAILED, LOOK_NOT_COVERED, LOOK_NOT_LOOKED, LOOK_NOTE, LOOK_NOTHING, lookShortened, type AskTurn, type Look, type PeopleLabel,
 } from "./harness-bridge.js";
+import { CONNECT_TO_CHECK } from "./watched-state.js";
 import { deviceStorage, type DeviceStore } from "./device-storage.js";
 
 type Names = Record<string, string>;
@@ -99,6 +101,9 @@ export function checkLimit(brief: Pick<SundayBrief, "stale" | "findings"> | null
 }
 /** `checkLimit`'s words for a part not read, which a phone's answer also says for a check read in part (phone-today.tsx). */
 export const partNotChecked = (d: Pick<DayWords, "thisOne">) => `Part of ${d.thisOne} couldn't be checked, so this isn't a full picture.`;
+/** What a first result can't vouch for about another service watched: out of date or read in part, its own rooms among them (Codex review 7, the sweep). */
+export const otherLimit = (o: { brief: SundayBrief; operations?: SundayOperations | null | undefined }, d: Pick<DayWords, "thisOne">): string | null =>
+  checkLimit(o.brief, d) ?? (o.brief.partial || partsUnread(o.operations ?? null).length ? partNotChecked(d) : null);
 /**
  * Gaps that stand from check to check (core sunday-brief.ts StandingGaps), named as a phone says them in place of its general
  * warning (owner decision 2026-12-09: a warning that shows every day stops being read): "Ozzie couldn't check 1 person's
@@ -182,11 +187,13 @@ const time = (iso: string) => new Date(iso).toLocaleString("en-US", { weekday: "
  * church's zone isn't known. They differed when this Mac wasn't on the church's zone (CI, in UTC: "9:30 AM" in the
  * heading, "Nursery · Wednesday, November 25 at 2:30 PM" on its card).
  */
-const clock = (iso: string, zone: string | null) => new Date(iso).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", ...onChurchClock(zone) });
+export const clock = (iso: string, zone: string | null) => new Date(iso).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", ...onChurchClock(zone) });
 const churchTime = (iso: string, zone: string | null) =>
   new Date(iso).toLocaleString("en-US", { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", ...onChurchClock(zone) });
 /** The church's time zone of the check on this page (SundayPage gives it); null outside a page, so this Mac's clock. */
 export const ChurchZone = createContext<string | null>(null);
+/** Every name Ozzie holds, of every service and check (App's `masked`), so a note's role that contains one is reworded as [Role]. */
+export const NamesHeld = createContext<HeldNames | null>(null);
 const macZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 /** When a card's time is: its service time, or the watched service by its real day ("this Wednesday") when it has none. */
 /**
@@ -274,6 +281,12 @@ export function useSundayDecisions(capture: Pick<SundayCapture, "organization" |
   const key = capture && brief ? decisionsStorageKey(brief.mode, capture.organization, capture.plan_id) : null;
   const [decisions, setDecisions] = useState<SundayDecision[]>([]);
   useEffect(() => { setDecisions(key ? loadDecisions(localStore(), key) : []); }, [key]);
+  // Each check keeps what an earlier version did under its card's own key (core settleDecisions).
+  useEffect(() => {
+    if (!key || !brief) return;
+    const kept = loadDecisions(localStore(), key), next = settleDecisions(brief, kept);
+    if (next !== kept && saveDecisions(localStore(), key, next)) setDecisions(next);
+  }, [key, brief?.completed_at]);
   return [decisions, next => { setDecisions(next); if (key) saveDecisions(localStore(), key, next); }];
 }
 /**
@@ -287,7 +300,7 @@ export function useDecisionsMap(keys: readonly string[]): [Readonly<Record<strin
   // Read at once when the checks change, so a count never shows a resolved item for a moment.
   const map = useMemo(() => held.joined === joined ? held.map : load(), [held, joined]);
   useEffect(() => { if (held.joined !== joined) setHeld({ joined, map }); }, [joined]);
-  return [map, (key, next) => { setHeld({ joined, map: { ...map, [key]: next } }); const store = localStore(); if (store) saveDecisions(store, key, next); }];
+  return [map, (key, next) => { setHeld(h => ({ joined, map: { ...(h.joined === joined ? h.map : map), [key]: next } })); const store = localStore(); if (store) saveDecisions(store, key, next); }];
 }
 function localStore(): DeviceStore | null {
   return deviceStorage();
@@ -645,10 +658,10 @@ export function Draft({ finding, person, names, sender, sunday, canReword, onClo
   show?: ShowNote | undefined; kept?: KeptWords | undefined;
 }) {
   const { say } = useSystemWords();
-  const zone = useContext(ChurchZone);
+  const zone = useContext(ChurchZone), held = useContext(NamesHeld);
   const ctx = { finding, person_id: person, sunday, zone };
   const mine = changedNote(kept);
-  const [version, setVersion] = useState<PlaceholderDraft>(() => mine?.version ?? templateDraft(ctx, names));
+  const [version, setVersion] = useState<PlaceholderDraft>(() => mine?.version ?? templateDraft(ctx, names, held));
   const [body, setBody] = useState(() => mine?.body ?? restoreDraft(version, ctx, names, sender));
   const [edited, setEdited] = useState(Boolean(mine));
   useEffect(() => { kept?.keep({ body, edited, version }); }, [body, edited, version]);
@@ -656,16 +669,32 @@ export function Draft({ finding, person, names, sender, sunday, canReword, onClo
   const [problem, setProblem] = useState("");
   // Says the wording changed (the draft itself changes in place, which is easy to miss).
   const [reworded, setReworded] = useState<Rewording | null>(null);
+  // What Ozzie holds by the time the note is sent, which can be later than when it was asked for (names-changed.ts).
+  const latest = useRef({ names, held, open: true });
+  latest.current = { ...latest.current, names, held };
+  useEffect(() => { latest.current.open = true; return () => { latest.current.open = false; }; }, []);
   const reword = async (choice: Rewording) => {
     setWorking(choice); setProblem(""); setReworded(null);
+    let reached = false;
     try {
-      const reply = await model.reword(buildRewordRequest(version, choice, names));
+      const reply = await whenNamesSettle(async () => {
+        const request = buildRewordRequest(version, choice, latest.current.names, latest.current.held);
+        try { return await model.reword(request); } catch (error) { reached ||= wentOut(error); throw error; }
+      }, () => !latest.current.open);
+      reached = false;
       const next = acceptModelReply(reply, version, names);
       setVersion(next); setBody(restoreDraft(next, ctx, names, sender)); setEdited(false); setReworded(choice);
     } catch (error) {
-      if (error instanceof Error && /draft|name|Ozzie/.test(error.message)) setProblem(error.message);
+      // Once a first try went out, whatever stopped the next, here or in native code, never says "nothing was sent" (Codex
+      // reviews 53 and 54).
+      if (reached) setProblem(modelProblem(null));
+      else if (error instanceof Error && /draft|name|Ozzie/.test(error.message)) setProblem(error.message);
       // A pause of Ozzie's AI says until when, from the account (review: never "try again in a minute" during a pause).
-      else setProblem(modelProblem(error, await model.status().then(st => st.account, () => null)));
+      // It is asked of ozzie.church again, as Ask does: the account kept here can be from before the plan was cancelled.
+      else {
+        const now = JSON.stringify(error)?.includes("allowance-paused") ? await model.accountNow().catch(() => null) : null;
+        setProblem(modelProblem(error, now ?? await model.status().then(st => st.account, () => null)));
+      }
     } finally { setWorking(null); }
   };
   return <DraftBox label="Draft note" to={nameOf(names, person)} addressee={addresseeFor(person, names, people)} body={body} onBody={b => { setBody(b); setEdited(true); setReworded(null); }} onClose={onClose}
@@ -777,12 +806,12 @@ export function DraftBox({ label, to, addressee = null, body, onBody, onClose, f
 }
 
 /** A note to the team's leader. Written on this Mac in placeholder form and never offered for AI rewording. */
-export function LeaderNote({ finding, leader, names, sender, sunday = null, onClose, people = null, mark = null, show, kept }: {
+export function LeaderNote({ finding, leader, names, sender, sunday = null, onClose, people = null, mark = null, show, kept, unlisted = false }: {
   finding: Finding; leader: string; names: Names; sender: string; sunday?: string | null; onClose: () => void; people?: PeopleAccess | null; mark?: NoteMark;
-  show?: ShowNote | undefined; kept?: KeptWords | undefined;
+  show?: ShowNote | undefined; kept?: KeptWords | undefined; unlisted?: boolean;
 }) {
   const zone = useContext(ChurchZone);
-  const ctx = { finding, leader_id: leader, sunday, zone };
+  const ctx = { finding, leader_id: leader, sunday, zone, unlisted };
   const { body, change, sign } = useKeptBody(kept, () => restoreEscalation(escalationDraft(ctx), ctx, names, sender));
   return <DraftBox label="Draft note to the team's leader" to={Object.hasOwn(names, leader) && names[leader] ? `${names[leader]} (team leader in Planning Center)` : "the team's leader in Planning Center"}
     addressee={addresseeFor(leader, names, people)} body={body} onBody={change} onSign={sign} onClose={onClose} mark={mark} show={show}
@@ -969,16 +998,18 @@ export interface SundayChanges {
  * A finding's title and the sentence under it, as its card on the Services page says them and a phone's finding sheet
  * shows them (phone-sheet.tsx): one place, so the two never say a finding differently.
  */
-export function findingWords(finding: Finding, names: Names, d: DayWords, w: SystemWords, zone: string | null, checkedAt: string | null): { title: string; body: string | null } {
+export function findingWords(finding: Finding, names: Names, d: DayWords, w: SystemWords, zone: string | null, checkedAt: string | null,
+  /** The role's team list wasn't read (core sunday-brief.ts teamUnlisted): nothing is said of who else is on it. */
+  unlisted = false): { title: string; body: string | null } {
   let title: string, body: string | null = null;
   switch (finding.kind) {
     case "needs-people":
       title = `${finding.position!.name} still needs ${finding.remaining === 1 ? "one more person" : `${finding.remaining} more people`}.`;
       // No one listed because there is no team to list from (Breeze ties none to its roles; a B1 Church role may have no
       // volunteer group, issue 54): why, once, never "no one else on this team is clear".
-      { const n = finding.people?.suggestions.length ?? 0, c = finding.people?.conflicts.length ?? 0, unlisted = finding.people ? null : w.noTeam ?? w.noGroup;
+      { const n = finding.people?.suggestions.length ?? 0, c = finding.people?.conflicts.length ?? 0, noList = finding.people ? null : w.noTeam ?? w.noGroup;
         // "For this time" only when the card names one: a role on a plan with several times has none (issue 54).
-        body = unlisted ? unlisted : n + c === 0 ? `No one else on this team is clear${finding.position?.interval ? " for this time" : ""}.`
+        body = noList ? noList : n + c === 0 ? unlisted ? null : `No one else on this team is clear${finding.position?.interval ? " for this time" : ""}.`
           : n === 0 ? `No one else on the team is clear with no overlap found; ${c === 1 ? "one person has" : `${c} people have`} a possible conflict.`
             : `${n === 1 ? "One person" : `${n} people`} on the team could help with no overlap found${c ? `, and ${c === 1 ? "one" : c} with a possible conflict` : ""}.`; }
       break;
@@ -992,10 +1023,17 @@ export function findingWords(finding: Finding, names: Names, d: DayWords, w: Sys
       body = "Your Church rules suggest a quick check-in. This is about care, not performance.";
       break;
     case "lead-missing":
-      title = `No one is scheduled to lead ${finding.position!.name} ${d.thisOne}.`;
-      body = finding.leaders?.length ? `Ozzie found the team's leader in Planning Center, but no one scheduled to lead ${d.thisOne}. Is that expected?`
+      if (leadWaiting(finding)) {
+        title = `Ozzie couldn't confirm the scheduled lead for ${finding.position!.name}.`;
+        body = `Scheduled to lead but hasn't accepted: ${andList(finding.pending_leads!.map(p => nameOf(names, p)))}. Is that expected?`;
+        break;
+      }
+      // With someone down to lead at another of the team's times, its own hour and never the day (Codex review 25, #4).
+      { const at = finding.led_elsewhere ? finding.position!.interval : null;
+      title = `No one is scheduled to lead ${finding.position!.name} ${at ? `at ${clock(at.starts_at, zone)}` : d.thisOne}.`;
+      body = finding.leaders?.length && at ? "Your Church rules ask for a scheduled lead. Is that expected?" : finding.leaders?.length ? `Ozzie found the team's leader in Planning Center, but no one scheduled to lead ${d.thisOne}. Is that expected?`
         : finding.leaders ? "Your Church rules ask for a scheduled lead, and Planning Center doesn't list a team leader. Is that expected?"
-          : "Your Church rules ask for a scheduled lead. The team's leaders couldn't be read. Is that expected?";
+          : "Your Church rules ask for a scheduled lead. The team's leaders couldn't be read. Is that expected?"; }
       break;
     case "lead-unverified":
       title = `Ozzie couldn't confirm the scheduled lead for ${finding.position!.name}.`;
@@ -1012,7 +1050,7 @@ export function findingWords(finding: Finding, names: Names, d: DayWords, w: Sys
         // Someone included only because their answer couldn't be read is never called scheduled (issue 59, re-review L1).
         body = `${mayBeServing(finding) ? `Planning Center gave an answer Ozzie couldn't read for this person on ${where}, so they may be serving.` : `Scheduled for ${where}.`
         } Your Church rules ask for a current background check before serving with kids.${
-        finding.tone === "look" && finding.check === "none-current" ? " Planning Center showed no current background checks for anyone on your kids teams; your Planning Center login may not be able to see them." : ""}`;
+        finding.check === "none-current" && finding.why.includes(NONE_FOR_ANYONE) ? " Planning Center showed no current background checks for anyone on your kids teams; your Planning Center login may not be able to see them." : ""}`;
       }
       break;
     case "blockout": {
@@ -1041,6 +1079,7 @@ export function findingWords(finding: Finding, names: Names, d: DayWords, w: Sys
 }
 
 function FindingCard({ item, names, checkedAt, sender, sunday, canReword, onDecide, whoCouldHelp, feedback = null, occurrence, beside, people = null, asked = null,
+  unlisted = false,
   openPc = null, planId = null, titleRef: keepTitle, pane, changes = null, busy = false }: {
   item: DecidedItem; names: Names; checkedAt: string | null; sender: string; sunday: string | null; canReword: boolean; people?: PeopleAccess | null | undefined;
   asked?: AskedSlot | null | undefined;
@@ -1057,6 +1096,8 @@ function FindingCard({ item, names, checkedAt, sender, sunday, canReword, onDeci
   beside?: Beside | undefined;
   /** Adding a person in Planning Center from who could help: only while changes are on and the check is live. */
   changes?: SundayChanges | null | undefined; busy?: boolean;
+  /** The role's team list wasn't read (findingWords). */
+  unlisted?: boolean;
 }) {
   const { finding } = item;
   const d = useDay(), untimed = useContext(UntimedWhen), zone = useContext(ChurchZone);
@@ -1114,7 +1155,7 @@ function FindingCard({ item, names, checkedAt, sender, sunday, canReword, onDeci
       ? <span className="badge b-attn" aria-hidden="true"><Icon name="flag" small />{tagWords}</span>
       : <span className={`badge ${decision ? "b-attn" : "b-look"}`} aria-hidden="true"><Icon name={decision ? "flag" : "eye"} small />{tagWords}</span>;
   const where = finding.position ? <span className="find-where">{`${finding.position.name} · ${when(finding.position.interval, d, untimed, zone)}`}</span> : null;
-  const { title, body } = findingWords(finding, names, d, w, zone, checkedAt);
+  const { title, body } = findingWords(finding, names, d, w, zone, checkedAt, unlisted);
   // For this Sunday only (under More choices): an open role covered another way, or not needed.
   const sundayOnly: DecisionChoice[] = finding.kind === "needs-people" ? ["covered-outside", "not-needed"] : [];
   const decisionForm = choosing && <DecisionForm key={choosing} choice={choosing} onCancel={() => { toTitle(); setChoosing(null); }}
@@ -1168,7 +1209,7 @@ function FindingCard({ item, names, checkedAt, sender, sunday, canReword, onDeci
         card's buttons, a note to one person right under their row. */}
     {reminding && <ReminderNote finding={finding} names={names} sender={sender} sunday={sunday} onClose={closed("reminder", () => setReminding(false))} people={people}
       mark={markFor(asked, finding, finding.person_id)} show={show("reminder")} />}
-    {leaderFor && <LeaderNote key={leaderFor} finding={finding} leader={leaderFor} names={names} sender={sender} sunday={sunday} onClose={closed(`leader:${leaderFor}`, () => setLeaderFor(null))}
+    {leaderFor && <LeaderNote key={leaderFor} finding={finding} leader={leaderFor} unlisted={unlisted} names={names} sender={sender} sunday={sunday} onClose={closed(`leader:${leaderFor}`, () => setLeaderFor(null))}
       people={people} mark={markFor(asked, finding, leaderFor)} show={show(`leader:${leaderFor}`)} />}
     {finding.kind === "needs-people" && <>
       {/* Someone no longer on the list (a later check) keeps their note, here, rather than losing it. */}
@@ -1472,7 +1513,7 @@ export function PageControls(props: Pick<Parameters<typeof SundayPage>[0], "brie
       : soonest ? <p className="small">{`${PHONE_SERVICE.title}. ${PHONE_SERVICE.body(w.name)}`}</p>
       : (!props.connected || !props.configured) && <p className="small row">
         <span>{!props.connected ? w.unchosen ? `Choose what your church uses to check your own service. ${promise("systemsRead")}`
-          : w.system === "planning-center" ? `Connect Planning Center to check your own service. ${promise("connectAnd")}` : `Connect ${w.name} to check your own service. Ozzie only reads it.` : "Choose which service Ozzie watches."}</span>
+          : w.system === "planning-center" ? `${CONNECT_TO_CHECK} ${promise("connectAnd")}` : `Connect ${w.name} to check your own service. Ozzie only reads it.` : "Choose which service Ozzie watches."}</span>
         {(props.onSetUp ?? props.onSettings) && <button type="button" className="btn btn-quiet btn-sm" onClick={props.onSetUp ?? props.onSettings}>
           {props.onSetUp ? !props.connected ? w.connect : "Choose a service" : "Open Settings"}</button>}</p>}
     {props.problem && !props.refused && <p role="alert" className="problem">{props.problem}</p>}
@@ -1585,6 +1626,12 @@ export function SundayPage(props: {
    */
   part?: ServicePartHead | undefined;
   /**
+   * This service's day has passed: what its check found stays here, but it counts nowhere (issue 229), so no number of
+   * things to decide is said. `waiting`: with one service, no next plan of it yet (a part says its own, `part.waiting`).
+   */
+  passed?: boolean;
+  waiting?: string | null;
+  /**
    * Adding a person who could help in Planning Center, one confirmed change at a time (change-card.tsx). App passes it only
    * while changes are on for the church in use, Planning Center is its system and this service's check on screen is live;
    * without it the page is as it always was.
@@ -1624,6 +1671,10 @@ export function SundayPage(props: {
   const limit = brief ? (gap ? gap.text : onPhone() ? null : checkLimit(brief, d)) : null;
   const namedGap = Boolean(gap?.named);
   const incomplete = limit !== null;
+  // Rooms and follow-ups the check set out to read and couldn't, and background checks that didn't finish, aren't in what
+  // `limit` looks at: said below the headline, so it never says nothing needs a decision of them (Codex review 7, #11).
+  // So is a blockout it couldn't read, or a background check. (A repeating blockout alone is not one: owner decision.)
+  const unreadElsewhere = Boolean(brief && (brief.background_checks_unfinished || readShort(brief))) || partsUnread(props.operations ?? null).length > 0;
   // A system that doesn't share how many people a role needs (Breeze): Ozzie can't call the service covered, so the page
   // says that once and shows who is on each role (round 4).
   const roster = brief?.roster && brief.roster.roles.length > 0 && brief.roster.roles.every(r => r.needed === null) ? brief.roster : null;
@@ -1639,6 +1690,13 @@ export function SundayPage(props: {
   const groups = timed && timed.some(g => g.items.length > 0) ? timed : null;
   const resolved = view ? view.items.filter(i => i.state === "resolved") : [];
   const history = view?.history ?? [];
+  // "Nothing open" is never said where that isn't known (core leftUnknown), or someone unanswered has no card of their own
+  // (Codex review 13, #M1 to #M3); of one service time, only what may be that time's, a card that names another or none among
+  // them (Codex review 15, #3).
+  const unsaidOf = (at?: string | null) => {
+    const of = (f: Finding) => !at || mayBeAt(f, at);
+    return Boolean(brief && (brief.uncarded?.listed.some(of) || at && open.some(i => of(i.finding)) || (["needs", "leads", "answers", "weeks"] as const).some(k => leftUnknown(brief, k, of))));
+  };
   // What needs a decision, as the lede says it (the phone's named-gap lede uses ", and N thing(s) is/are worth a look"
   // when nothing needs a decision) and as a check the leader started is said when it ends (always the original words).
   const countsLine = (namedLede: boolean) => {
@@ -1648,17 +1706,18 @@ export function SundayPage(props: {
         counts.decisions ? `${counts.decisions} ${counts.decisions === 1 ? "thing needs" : "things need"} a decision${counts.looks ? ` and ${counts.looks} ${counts.looks === 1 ? "is" : "are"} worth a look` : ""}. `
           : counts.looks ? `${counts.looks} ${counts.looks === 1 ? "thing is" : "things are"} worth a look. ` : ""}`;
     }
-    if (brief.status === "checked-scope-clear") return "Everything Ozzie checked is covered. ";
+    // (Every role is covered, but a room, a follow-up or a group meeting the page counts may still need something.)
+    if (brief.status === "checked-scope-clear" && !unreadElsewhere && !counts.decisions && !counts.looks) return "Everything Ozzie checked is covered. ";
     const leadCount = counts.decisions
       ? `${counts.decisions} ${counts.decisions === 1 ? "thing needs" : "things need"} a decision`
-      : incomplete ? "Nothing in what was read needs a decision" : "Nothing needs a decision";
+      : incomplete || unreadElsewhere ? "Nothing in what was read needs a decision" : "Nothing needs a decision";
     const look = !counts.looks ? ""
       : namedLede && !counts.decisions ? `, and ${counts.looks} ${counts.looks === 1 ? "thing is" : "things are"} worth a look`
       : ` and ${counts.looks} ${counts.looks === 1 ? "is" : "are"} worth a look`;
     return `${leadCount}${look}. `;
   };
-  const countsText = countsLine(namedGap);
-  const summaryText = countsLine(false).trim();
+  const countsText = props.passed ? "" : countsLine(namedGap);
+  const summaryText = props.passed ? "" : countsLine(false).trim();
   // Opened from Today at one card: move there once it's laid out, with its people (and their Prepare a note) open.
   const titles = useRef(new Map<string, HTMLElement>());
   const titleRef = (key: string) => (el: HTMLElement | null) => { if (el) titles.current.set(key, el); else titles.current.delete(key); };
@@ -1684,11 +1743,11 @@ export function SundayPage(props: {
     setFocusTo(`resolved:${finding.key}`);
     announce(decidedLine(d));
   };
-  const undo = (key: string) => { onDecisions(withoutDecision(decisions, key)); setFocusTo(key); announce(BACK_IN_LIST); };
+  const undo = (i: DecidedItem) => { onDecisions(withoutDecision(decisions, i.decision!.key, i.finding)); setFocusTo(i.finding.key); announce(BACK_IN_LIST); };
   const removeNote = (h: DecisionHistory) => {
     onDecisions(withoutDecision(decisions, h.decision.key)); setFocusTo("resolved-heading"); announce(h.status === "source-confirmed" ? NOTE_REMOVED : DECISION_REMOVED);
   };
-  const card = (i: DecidedItem) => brief && <FindingCard key={i.finding.key + i.state} item={i} names={names} checkedAt={brief.checked_at} sender={sender} sunday={brief.plan.date} canReword={props.canReword}
+  const card = (i: DecidedItem) => brief && <FindingCard key={i.finding.key + i.state} item={i} names={names} checkedAt={brief.checked_at} unlisted={teamUnlisted(brief, i.finding)} sender={sender} sunday={brief.plan.date} canReword={props.canReword}
     onDecide={onDecide} whoCouldHelp={props.whoCouldHelp} asked={brief.mode === "fictional" ? null : props.asked} openPc={brief.mode === "fictional" ? null : props.openInPlanningCenter}
     planId={brief.plan.id} titleRef={titleRef(i.finding.key)} pane={props.pane} feedback={controls} occurrence={occurrence} beside={props.beside}
     people={brief.mode === "fictional" ? null : props.people} changes={changes} busy={props.busy} />;
@@ -1702,7 +1761,7 @@ export function SundayPage(props: {
         added to the lede, it read as a sentence of its own). In its own case, and wrapped whole when long. */}
     <p className="eyebrow">{dateText}{timeText && ` · ${timeText}${zoneText}`}{planTitle && <> · <span className="eyebrow-plan">{planTitle}</span></>}</p>
     {part ? <h2 id={partId} className="h2">{part.name ?? SERVICE_UNNAMED}</h2> : <h1 className="h1">{d.question}</h1>}
-    {part?.waiting && <p className="small" role="status">{part.waiting}</p>}
+    {(part ? part.waiting : props.waiting) && <p className="small" role="status">{part ? part.waiting : props.waiting}</p>}
     {brief?.mode === "recording" && <p className="banner dashed"><Icon name="clock" small />Saved copy of the check from {time(brief.completed_at)}. This is not a current check.</p>}
     {/* The fictional example's band is across the top of every page (App.tsx ExampleBand); the line below still says it. */}
     {brief && <p className="lede">
@@ -1715,7 +1774,8 @@ export function SundayPage(props: {
       {setAside.length > 0 && `You hid ${setAside.length === 1 ? "one finding" : `${setAside.length} findings`}: ${setAside.length === 1 ? "it's" : "they're"} under “${HIDDEN_BY_YOU}” at the end of this page, where you can bring ${setAside.length === 1 ? "it" : "them"} back. `}
     </p>}
     {brief && roster && <p className="small">{source} doesn't share how many people each role needs, so Ozzie can't say whether {d.thisOne} is covered.</p>}
-    {!brief && (props.uncheckedLine ? <p className="lede" role="status">{props.uncheckedLine}</p>
+    {/* A service whose day has passed was checked: the line above says what Ozzie waits for (issue 229). */}
+    {!brief && !(part ? part.waiting : props.waiting) && (props.uncheckedLine ? <p className="lede" role="status">{props.uncheckedLine}</p>
       : part ? <p className="lede">{part.name ?? SERVICE_UNNAMED} hasn't been checked yet. Ozzie reads it with your other services.</p>
       : <p className="lede">{DayName(d)} hasn't been checked yet. Check {w.name} now, or look around the fictional example first.</p>)}
     {!part ? <PageControls {...props} summary={summaryText} /> : <>
@@ -1730,19 +1790,19 @@ export function SundayPage(props: {
       {(groups ? lead : open).map(card)}
       {!groups && props.worthALook}
       {roster && <RosterSection roster={roster} names={names} source={source} at={brief.checked_at ?? brief.completed_at} />}
-      {brief.findings.length === 0 && !roster && <p className="lede">{brief.hidden?.length ? "Nothing open in what was read, apart from what your Church rules set aside below."
-        : "No open needs, pending requests or Church-rule check-ins in what was read."}</p>}
+      {brief.findings.length === 0 && !roster && (brief.hidden?.length ? <p className="lede">Nothing open in what was read, apart from what your Church rules set aside below.</p>
+        : !unsaidOf() && <p className="lede">No open needs, pending requests or Church-rule check-ins in what was read.</p>)}
       {brief.findings.length > 0 && open.length === 0 && <p className="lede">Everything left is something you resolved yourself, below.</p>}
     </section>}
     {brief && groups?.map((g, n) => <section key={g.at ?? "none"} className="stack service-time" aria-labelledby={`${part ? partId : ""}service-time-${n}`}>
       <h2 id={`${part ? partId : ""}service-time-${n}`} className="h3">{g.at ? `${g.label} service` : g.label}</h2>
-      {g.items.length ? g.items.map(card) : <p className="small">Nothing open for this service time in what was read.</p>}
+      {g.items.length ? g.items.map(card) : !unsaidOf(g.at) && <p className="small">Nothing open for this service time in what was read.</p>}
     </section>)}
     {brief && groups && props.worthALook && <section className="stack" aria-label="Also worth a look">{props.worthALook}</section>}
     {(resolved.length > 0 || history.length > 0) && <section className="stack" aria-label="Resolved by you">
       <h2 className="h3" tabIndex={-1} ref={resolvedHead}>Resolved by you</h2>
       <p className="small">Your own decisions for {d.thisOne} only. They aren't coverage in {w.name}, and they come back here if something there changes.</p>
-      {resolved.map(i => <ResolvedCard key={i.finding.key} item={i} checkedAt={brief!.checked_at} onUndo={() => undo(i.finding.key)} titleRef={titleRef(`resolved:${i.finding.key}`)} />)}
+      {resolved.map(i => <ResolvedCard key={i.finding.key} item={i} checkedAt={brief!.checked_at} onUndo={() => undo(i)} titleRef={titleRef(`resolved:${i.finding.key}`)} />)}
       {history.map(h => <HistoryCard key={h.decision.key} entry={h} onRemove={() => removeNote(h)} />)}
     </section>}
     {brief && brief.mode !== "fictional" && props.more}

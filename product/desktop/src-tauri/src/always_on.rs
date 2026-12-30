@@ -965,14 +965,14 @@ pub async fn responsibility_agent_step(
     run_id: String,
     request: agent::Json,
 ) -> Result<AgentStepReply, AgentError> {
-    let names = names.inner().snapshot();
+    let names = names.inner().asked();
     let ledger = ledger.get().map_err(|_| AgentError::LedgerUnavailable)?;
     let store = store.get().map_err(|_| AgentError::Limit)?;
     tauri::async_runtime::spawn_blocking(move || {
         let request = agent::parse_request(request)?;
         // Every agent_step check against the task as the ledger holds it, before the grant pays.
         let view = ledger.step_view(&request.task_id)?;
-        agent::check_step(&request, &names, &view)?;
+        agent::check_step(&request, &model_route::KnownNames::now(&names), &view)?;
         let dir = app
             .path()
             .app_data_dir()

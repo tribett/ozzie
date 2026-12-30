@@ -65,10 +65,10 @@ describe("choosing a plan", () => {
     const dom = installFakeDom();
     const { act } = await import("react");
     const { createRoot } = await import("react-dom/client");
-    const picked: [string, string | null][] = [], saved: unknown[] = [];
+    const picked: [string, string | null, string][] = [], saved: unknown[] = [];
     const root = createRoot(dom.root as unknown as Element);
     const draw = (typeId: string) => act(async () => { root.render(React.createElement(SundayChoicesView, {
-      connected: true, settings, onSettings: s => { saved.push(s); }, onService: (plan, name) => { picked.push([plan, name]); }, types: ready(types), typeId,
+      connected: true, settings, onSettings: s => { saved.push(s); }, onService: (plan, name, _type, day) => { picked.push([plan, name, day]); }, types: ready(types), typeId,
       onType: () => {}, plans: ready(plans), onRetry: () => {}, now: NOW, handOpen: false, onHand: () => {} })); });
     type Node = { tagName?: string; childNodes: Node[] };
     const all = (n: Node): Node[] => [n, ...n.childNodes.flatMap(all)];
@@ -80,11 +80,11 @@ describe("choosing a plan", () => {
     await draw("1500");
     await choose(1);
     expect(saved).toEqual([{ ...settings, serviceTypeId: "1500", planId: "92902300" }]);
-    expect(picked).toEqual([["92902300", "Sunday Morning"]]);
+    expect(picked).toEqual([["92902300", "Sunday Morning", "2026-12-06T09:00:00Z"]]);
     // A service with no name in Planning Center is handed as none, never as the picker's "A service with no name".
     await draw("1502");
     await choose(0);
-    expect(picked.at(-1)).toEqual(["92902197", null]);
+    expect(picked.at(-1)).toEqual(["92902197", null, "2026-11-29T09:00:00Z"]);
     await act(async () => { root.unmount(); });
   });
   it("names each plan by its Sunday on Planning Center's own clock, and its title and series", () => {

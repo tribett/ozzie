@@ -5,7 +5,7 @@
 // launch. Fictional fixed data; no native calls, no AI.
 import { describe, expect, it, vi } from "vitest";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(() => { throw new Error("NATIVE_CALL_FORBIDDEN"); }) }));
-import { NOTHING_OPEN, onPage, openDecisions } from "../../../core/src/harness/compose.js";
+import { NO_KIDS_TEAM, NOTHING_OPEN, onPage, openDecisions } from "../../../core/src/harness/compose.js";
 import { HarnessSession } from "../../../core/src/harness/session.js";
 import { HarnessTools } from "../../../core/src/harness/tools.js";
 import { withFictionalOperations, withFictionalOperationsOff } from "../../../core/src/fictional-operations.js";
@@ -68,7 +68,9 @@ describe("Today and Ask say the same count for the same check", () => {
       expect(said.overview.findings.map(f => f.kind)).toEqual(expect.arrayContaining(["needs an owner", "group meets while serving"]));
       // "On the Sunday page, needing a decision:" then each of them, the follow-up included.
       expect(said.listed[0]).toBe(onPage(SUNDAY_WORDS));
-      expect(said.listed.slice(1).filter(p => p !== NOTHING_OPEN)).toHaveLength(shown.counts.decisions);
+      // (Then why no background check was made; Codex review 33, #1.)
+      expect(said.listed.at(-1)).toBe(NO_KIDS_TEAM);
+      expect(said.listed.slice(1, -1).filter(p => p !== NOTHING_OPEN)).toHaveLength(shown.counts.decisions);
       expect(said.listed.some(p => p.endsWith("has no owner."))).toBe(true);
       // What wasn't checked is the page's own "What I didn't check" for this check, never "not part of this connection".
       expect(said.notChecked.rooms_follow_ups_groups).toEqual(shown.operations!.not_checked);

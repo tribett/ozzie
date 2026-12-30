@@ -75,6 +75,11 @@ export interface SystemChurch {
   /** The check shown: the newest of the watched service, else its newest saved copy (`saved` true). */
   capture: SystemCapture | null;
   saved: boolean;
+  /**
+   * Every check of another system's still held here, whatever is watched or connected now: of a service watched before, or
+   * behind a saved copy shown. The names in all of them are kept in (App.tsx `namesHeld`), never only the one shown's.
+   */
+  held: readonly SystemCapture[];
   built: Extract<SystemBrief, { ok: true }> | null;
   /** A capture that couldn't make a service check (Genesis, no service, no roles), by its closed reason. */
   refusal: Extract<SystemBrief, { ok: false }>["reason"] | null;
@@ -95,6 +100,8 @@ export interface SystemChurch {
   /** Shows the newest saved check of the watched service: "ok", or why not. */
   showSaved: () => Promise<string>;
   forgetCheck: () => void;
+  /** The saved checks were deleted: a saved copy held here goes, shown or hidden, and a live one that isn't on screen. */
+  forgetSaved: () => void;
 }
 
 /**
@@ -103,7 +110,7 @@ export interface SystemChurch {
  */
 export type SystemChurchRules = readonly FeedbackEntry[] | { feedback: readonly FeedbackEntry[]; systemKids?: SundayRules["systemKids"] };
 export function useSystemChurch(now: string, own: SystemChurchRules, checkNow: () => Promise<SystemCapture>, store: Store = churchSystem,
-  bridge: Bridge = churchSystems): SystemChurch {
+  bridge: Bridge = churchSystems, deleted: (capture: SystemCapture) => boolean = () => false): SystemChurch {
   const feedback = Array.isArray(own) ? own as readonly FeedbackEntry[] : (own as Exclude<SystemChurchRules, readonly FeedbackEntry[]>).feedback;
   const systemKids = Array.isArray(own) ? undefined : (own as Exclude<SystemChurchRules, readonly FeedbackEntry[]>).systemKids;
   const [state, setRaw] = useState(() => store.get());
@@ -124,6 +131,7 @@ export function useSystemChurch(now: string, own: SystemChurchRules, checkNow: (
   const savedShown = savedOk && (preferSaved || !liveOk) ? savedOk : null;
   const liveShown = savedShown ? null : liveOk;
   const shown = liveShown ?? savedShown;
+  const held = useMemo(() => [...new Set([live, savedCapture])].filter((c): c is SystemCapture => c !== null), [live, savedCapture]);
   const result = useMemo(() => shown && connection
     ? buildSystemBrief(shown, { confirmedZone: connection.zone, feedback, ...(systemKids ? { systemKids } : {}) }, now, { saved: shown === savedShown }) : null,
   [shown, savedShown, connection?.zone, feedback, systemKids, now]);
@@ -147,11 +155,13 @@ export function useSystemChurch(now: string, own: SystemChurchRules, checkNow: (
     const newest = c?.service_id ? savedChecks.find(s => s.service_id === c.service_id) : undefined;
     if (!c || !newest) return "not-found";
     const capture = await readSaved(c, newest, bridge);
+    // (Deleted while it was being opened: nothing of it is shown.)
+    if (capture && deleted(capture)) return "not-found";
     if (!capture || !ofConnection(capture, latest.current.connection)) return "invalid-response";
     setSavedCapture(capture);
     setPreferSaved(true);
     return "ok";
-  }, [bridge, savedChecks]);
+  }, [bridge, savedChecks, deleted]);
   // Until a check of the watched service lands, its newest saved copy is shown (labeled as one), once per service.
   const autoShown = useRef<string | null>(null);
   const watched = connection?.service_id ? `${church}:${connection.service_id}` : null;
@@ -159,7 +169,7 @@ export function useSystemChurch(now: string, own: SystemChurchRules, checkNow: (
     if (!watched || liveShown || savedShown || !latestSaved || autoShown.current === watched) return;
     autoShown.current = watched;
     const c = latest.current.connection;
-    if (c) void readSaved(c, latestSaved, bridge).then(capture => { if (capture && ofConnection(capture, latest.current.connection)) setSavedCapture(capture); });
+    if (c) void readSaved(c, latestSaved, bridge).then(capture => { if (capture && !deleted(capture) && ofConnection(capture, latest.current.connection)) setSavedCapture(capture); });
   }, [watched, Boolean(liveShown), Boolean(savedShown), latestSaved?.path_id]);
 
   const take = useCallback((capture: SystemCapture) => {
@@ -207,11 +217,12 @@ export function useSystemChurch(now: string, own: SystemChurchRules, checkNow: (
     } finally { setBusy(false); }
   }, [checkNow]);
   return {
-    state, setState, on, connection, capture: shown, saved: Boolean(savedShown),
+    state, setState, on, connection, capture: shown, saved: Boolean(savedShown), held,
     built: result?.ok ? result : null, refusal: result && !result.ok ? result.reason : null,
     busy, problem,
     decisionsKey: shown && connection?.service_id ? { organization: placeholderScope(shown), plan_id: connection.service_id } : null,
     check, take, fail, savedChecks, refreshSaved, latestSaved, showSaved,
     forgetCheck: () => { setLive(null); setSavedCapture(null); setPreferSaved(false); setProblem(""); autoShown.current = null; },
+    forgetSaved: () => { setSavedCapture(null); setPreferSaved(false); if (!liveShown) setLive(null); },
   };
 }

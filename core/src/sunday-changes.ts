@@ -2,9 +2,9 @@
 // and every change carry person ids only; the desktop view resolves names locally at render time.
 // No I/O, no clock (the caller passes `now`), no model. Needs and leads are matched across checks
 // by the brief's stable keys (needKey/leadKey), never by row order.
-import type { CandidateAssessment, PositionAssessment } from "./coverage.js";
-import { buildSundayBrief, leadKey, needKey, type Finding, type SundayBrief } from "./sunday-brief.js";
-import type { SundayCapture, SundayRules } from "./sunday-capture.js";
+import { evaluateCoverage, type CandidateAssessment, type PositionAssessment } from "./coverage.js";
+import { buildSundayBrief, isGap, leadKey, needKey, rolesRead, type Finding, type SundayBrief } from "./sunday-brief.js";
+import { captureToCoverage, type SundayCapture, type SundayRules } from "./sunday-capture.js";
 import { kindWords } from "./finding-feedback.js";
 import { SUNDAY_WORDS, type DayWords } from "./service-day.js";
 
@@ -92,36 +92,54 @@ const dispositions = (f: Finding | undefined): PositionFacts["people"] => {
 
 /** Summarize one check for comparison. `now` must be the time the brief is evaluated at. */
 export function recordSundayCheck(capture: SundayCapture, rules: SundayRules, now: string): SundayCheckRecord {
-  return recordFromBrief(buildSundayBrief(capture, rules, now), { organization: capture.organization, plan_id: capture.plan_id, completed_at: capture.completed_at },
-    servingFacts(capture));
+  const brief = buildSundayBrief(capture, rules, now);
+  return recordFromBrief(brief, { organization: capture.organization, plan_id: capture.plan_id, completed_at: capture.completed_at },
+    servingFacts(capture), leadsByTeam(capture, rules, now, brief));
+}
+/**
+ * Each team's lead as it is compared: one state for the team, judged beside each of its roles, whatever the brief says of
+ * each service (sunday-brief.ts LeadTime); with whether the rest of the plan has a gap, and its status. A team with only its
+ * lead on the plan is no part of any of it. Undefined where no Church rule asks for a lead.
+ */
+interface ByTeam { leads: Record<string, LeadFacts>; gaps: boolean; status: SundayBrief["status"] }
+function leadsByTeam(capture: SundayCapture, rules: SundayRules, now: string, brief: SundayBrief): ByTeam | undefined {
+  const { input: { leads: byService, ...input }, positions: labels } = captureToCoverage(capture, rules, now), leads: Record<string, LeadFacts> = {};
+  if (!byService) return undefined;
+  const all = evaluateCoverage({ ...input, positions: input.positions.filter((_, i) => !labels[i]!.lead_only) });
+  const judged = all.positions.flatMap(p => p.lead === "not-required" ? [] : [{ ...labels.find(l => l.position_id === p.position_id)!, lead: p.lead }]);
+  for (const team of new Set(judged.map(p => p.team_id))) {
+    const slots = judged.filter(p => p.team_id === team), card = (f: Finding) => f.kind === "lead-missing" && f.position?.team_id === team;
+    // One card a team, of its first role without a lead or with one that can't be told, unless a Church rule hid it.
+    const first = slots.find(p => p.lead === "missing" || p.lead === "unverified" && !brief.stale && rolesRead(brief));
+    const missing = first?.lead === "missing" && (brief.findings.some(card) || !brief.hidden?.some(h => card(h.finding))) ? first : undefined;
+    leads[leadKey(team)] = { team_id: team, name: (missing ?? slots[0]!).name, starts_at: missing?.interval?.starts_at ?? null,
+      state: missing ? "missing" : slots.some(p => p.lead === "unverified") ? "unverified" : slots.some(p => p.lead === "missing") ? "missing" : "confirmed" };
+  }
+  return { leads, gaps: all.issues.some(isGap), status: all.status };
 }
 /**
  * One check's record from its brief, the check it is of (`organization`: Planning Center's, or `<system>:<church id>` for
- * another church system) and who was scheduled and how (`serving`: null when that wasn't completely read).
+ * another church system) and who was scheduled and how (`serving`: null when that wasn't completely read). `lead`: its teams' leads.
  */
-export function recordFromBrief(brief: SundayBrief, of: { organization: string; plan_id: string; completed_at: string }, serving: ServingFact[] | null): SundayCheckRecord {
+export function recordFromBrief(brief: SundayBrief, of: { organization: string; plan_id: string; completed_at: string }, serving: ServingFact[] | null, lead?: ByTeam): SundayCheckRecord {
   const byKey = new Map(brief.findings.map(f => [f.key, f]));
   const positions: Record<string, PositionFacts> = {};
   for (const p of brief.positions) {
-    const need = byKey.get(needKey(p.team_id, p.name));
-    positions[needKey(p.team_id, p.name)] = {
-      team_id: p.team_id, name: p.name, starts_at: need?.position?.interval?.starts_at ?? null, remaining: p.remaining, people: dispositions(need),
+    if (p.lead_only) continue;
+    // Two roles of one name are one here (B1 Church, Breeze): how many the last needs, and the time and people of the last with a card.
+    const key = needKey(p.team_id, p.name), need = byKey.get(p.key ?? key), had = positions[key];
+    positions[key] = {
+      team_id: p.team_id, name: p.name, starts_at: need ? need.position?.interval?.starts_at ?? null : had?.starts_at ?? null, remaining: p.remaining, people: need ? dispositions(need) : had?.people ?? {},
     };
   }
-  const leads: Record<string, LeadFacts> = {};
-  for (const team of new Set(brief.positions.map(p => p.team_id))) {
-    const slots = brief.positions.filter(p => p.team_id === team && p.lead !== "not-required");
-    if (!slots.length) continue;
-    const finding = byKey.get(leadKey(team));
-    const state: LeadFacts["state"] = finding?.kind === "lead-missing" ? "missing"
-      : slots.some(p => p.lead === "unverified") ? "unverified" : slots.some(p => p.lead === "missing") ? "missing" : "confirmed";
-    leads[leadKey(team)] = { team_id: team, name: finding?.position?.name ?? slots[0]!.name, starts_at: finding?.position?.interval?.starts_at ?? null, state };
-  }
+  const leads: Record<string, LeadFacts> = { ...lead?.leads };
+  // (With no Church rule for leads: a team is here only where its rows leave even that untold.)
+  if (!lead) for (const p of brief.positions) if (p.lead !== "not-required") leads[leadKey(p.team_id)] ??= { team_id: p.team_id, name: p.name, starts_at: null, state: p.lead };
   return {
     version: 2, organization: of.organization, plan_id: of.plan_id,
     plan_dates: brief.plan.dates, plan_starts_at: brief.plan.starts_at,
-    completed_at: of.completed_at, status: brief.status,
-    fully_read: brief.sources.failed.length === 0 && !brief.findings.some(f => f.kind === "worth-a-look"),
+    completed_at: of.completed_at, status: lead?.status ?? brief.status,
+    fully_read: brief.sources.failed.length === 0 && !(lead ? lead.gaps || brief.stale : brief.findings.some(f => f.kind === "worth-a-look")),
     failed_reads: brief.sources.failed.length,
     decisions: brief.findings.filter(f => f.tone === "decision").length,
     positions, leads, serving,

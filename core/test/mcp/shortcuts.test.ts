@@ -69,6 +69,17 @@ describe("the questions", () => {
 });
 
 describe("the answer to \"sunday\"", () => {
+  it("never puts several services' counts on the first one's day (Codex review 5, M7)", async () => {
+    const { envelopes } = await copyFor(harnessData({ mode: "live" }));
+    const several = edited(envelopes[0]!, p => { p["sunday"] = ["2026-11-22T23:59:59-05:00", "2026-11-25"]; });
+    expect(ask(several, FRESH)).toContain("your services have 2 open spots across 2 roles.".replace(/^y/u, "Y"));
+    expect(ask(several, FRESH)).not.toContain("November 22");
+    // Out of date: still of them all. Once the first has passed, its day is said to have.
+    expect(ask(several, "2026-11-22T12:00:00Z")).toMatch(/^When Ozzie last checked, your services had 2 open spots across 2 roles\./u);
+    expect(ask(edited(envelopes[0]!, p => { p["sunday"] = ["2026-11-22T23:59:59-05:00", "2026-11-25"]; }, "stale"), FRESH)).toContain("is too old to say how your services stand.");
+    expect(ask(several, "2026-11-23T12:00:00Z")).toContain("Ozzie's last check was for Sunday, November 22, which has passed.");
+  });
+
   it("gives open spots across roles and who is pending, with when it was checked", async () => {
     const { text } = await copyFor(harnessData({ mode: "live" }));
     expect(ask(text, FRESH)).toBe("Sunday, November 22 has 2 open spots across 2 roles. 1 person is pending, and Planning Center shows the request hasn't been sent yet. "
@@ -133,6 +144,18 @@ describe("the answer to \"sunday\"", () => {
       + "Checked in Planning Center on Friday, November 20 at 10:00 AM. Open Ozzie to check the next Sunday.");
   });
 
+  it("goes by the end of that day at the church when the copy says it, whatever this Mac's date is (Codex review 3, M6)", async () => {
+    const { envelopes } = await copyFor(harnessData({ mode: "live" }));
+    const text = edited(envelopes[0]!, p => { p["sunday"] = "2026-11-22T23:59:59-08:00"; });
+    // 12:30 AM Monday on this Mac, still Sunday evening at the church; then midnight there.
+    expect(ask(text, "2026-11-23T05:30:00Z")).toContain("Sunday, November 22 had 2 open spots");
+    expect(ask(text, "2026-11-23T07:59:59Z")).not.toContain("has passed");
+    expect(ask(text, "2026-11-23T08:00:00Z")).toMatch(/^Ozzie's last check was for Sunday, November 22, which has passed\. /u);
+    // A church ahead of this Mac: passed there first.
+    const ahead = edited(envelopes[0]!, p => { p["sunday"] = "2026-11-22T23:59:59+09:00"; });
+    expect(ask(ahead, "2026-11-22T15:00:00Z")).toContain("which has passed");
+  });
+
   it("labels a check with reads that didn't complete as worth a look", async () => {
     const data = FIXTURES.find(([label]) => label === "a read that didn't complete")![1]();
     const { text } = await copyFor(data);
@@ -160,6 +183,10 @@ describe("the answer to \"sunday\"", () => {
     const overview = envelopes[0]!;
     const none = edited(overview, p => { p["findings"] = []; p["needs_a_decision"] = 0; p["worth_a_look"] = 0; });
     expect(ask(none, FRESH)).toBe("No roles for Sunday, November 22 still need people. Checked in Planning Center today at 10:00 AM.");
+    // Something wasn't read: only of the roles Ozzie could count (Codex review 3, M4).
+    const partly = edited(overview, p => { p["findings"] = []; p["needs_a_decision"] = 0; p["worth_a_look"] = 0; p["reads_not_completed"] = 1; }, "partial");
+    expect(ask(partly, FRESH)).toBe("None of the roles Ozzie could count for Sunday, November 22 still need people. "
+      + "Worth a look: part of the check couldn't be read, so this may be incomplete. Checked in Planning Center today at 10:00 AM.");
     const unknown = edited(overview, p => { for (const f of p["findings"] as Record<string, unknown>[]) if (f["kind"] === "needs people") f["remaining"] = "not known"; });
     expect(ask(unknown, FRESH)).toMatch(/^Sunday, November 22 has 2 roles that still need people\. /u);
     const one = edited(overview, p => { p["findings"] = (p["findings"] as Record<string, unknown>[]).filter(f => f["role"] !== "[Role 2]"); });
@@ -197,6 +224,26 @@ describe("the answer to \"sunday\"", () => {
     // Never that anyone was asked when no request went out.
     const unsent = await copyFor(harnessData({ mode: "live" }));
     expect(ask(unsent.text, FRESH)).not.toMatch(/accepted|answered|sent and/u);
+  });
+
+  it("never says a saved check's roles all have everyone when one couldn't be counted (Codex review 7, #8)", async () => {
+    // One opening only: Greeter at each of two service times, so how many more it needs in all isn't known.
+    const capture = nov22Capture(), rows = (c: string) => capture.reads.find(r => r.collection === c)!.body!;
+    const times = rows("plan_times").data as { id: string; attributes: Record<string, unknown> }[];
+    const need = (rows("needed_positions").data as { id: string; relationships: { time: { data: { id: string; type: string } } } }[])[0]!;
+    times.push({ ...times[0]!, id: "9002", attributes: { ...times[0]!.attributes, starts_at: "2026-11-22T17:00:00Z", ends_at: "2026-11-22T18:00:00Z" } });
+    rows("needed_positions").data = [need, { ...structuredClone(need), id: "303", relationships: { ...need.relationships, time: { data: { ...need.relationships.time.data, id: "9002" } } } }];
+    for (const [mode, lead] of [["recording", "still needed"], ["live", "still need"]] as const) {
+      const data = harnessData({ mode, capture });
+      expect(data.brief!.positions.filter(p => p.remaining !== 0).map(p => [p.name, p.remaining])).toEqual([["Greeter", null]]);
+      const said = ask((await copyFor(data)).text, FRESH);
+      expect(said, mode).toContain(`None of the roles Ozzie could count for Sunday, November 22 ${lead} people.`);
+      expect(said, mode).not.toContain("No roles for");
+      expect(said, mode).toContain("so this may be incomplete.");
+    }
+    // Everything counted: a saved copy says so as before.
+    const full = edited((await copyFor(harnessData({ mode: "recording" }))).envelopes[0]!, p => { p["findings"] = []; });
+    expect(ask(full, FRESH)).toContain("No roles for Sunday, November 22 still needed people.");
   });
 
   it("warns that a recording with reads that didn't complete may be incomplete (review K M2)", async () => {

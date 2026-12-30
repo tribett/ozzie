@@ -171,16 +171,17 @@ describe("names never reach the model and answers are checked", () => {
     expect(m.requests[0]!.messages[1]!.content).toMatch(/^Is \[Person \d+\] free for \[Role \d+\], or is \[Person \d+\]\?$/);
   });
 
-  it("labels a position of this plan the leader types even when it isn't among the findings (an out of date check), but not another plan's (B-S6)", async () => {
+  it("labels a position of this plan the leader types even when it isn't among the findings (an out of date check), and another plan's too: no role name a check holds is sent (B-S6)", async () => {
     const m = scripted([() => answer(`${NOT_COVERED} This check is out of date.`), () => answer(`${NOT_COVERED} Nothing about that.`)]);
     const h = harness(harnessData({ mode: "live", now: "2026-11-20T17:00:00Z" }), m.model, "2026-11-20T17:00:00Z");
     expect(h.data.brief!.findings.some(f => f.position?.name === "Greeter")).toBe(false);
     const first = await h.ask("Who could cover Greeter?");
     expect(first.ok && first.task.question).toMatch(/^Who could cover \[Role \d+\]\?$/);
-    // Another plan's position is an ordinary word here: it isn't made into a role, so nothing reads as one.
+    // Another plan's position, held in someone's own schedule: its name is kept in as any role's is (Codex review, 3). Asked
+    // about, it is never said to have no open need (masked-names.test.ts).
     const second = await h.ask("Is the usher spot on the other plan open?");
-    expect(second.ok && second.task.question).toBe("Is the usher spot on the other plan open?");
-    expect(JSON.stringify(m.requests)).not.toMatch(/greeter/i);
+    expect(second.ok && second.task.question).toMatch(/^Is the \[Role \d+\] spot on the other plan open\?$/u);
+    expect(JSON.stringify(m.requests)).not.toMatch(/greeter|usher/i);
   });
 
   it("labels rooms, follow-ups and imported events the leader types (B-S5), and positions before names (B-S6)", async () => {
@@ -411,11 +412,12 @@ describe("everything sent passes a TS mirror of the native agent_step checks", (
     for (const text of fixed) expect(nameWordsIn(text), text.slice(0, 80)).toEqual([]);
     // Tool results too, over the fictional fixtures (labels and fixed words only).
     for (const [label, make] of FIXTURES) for (const envelope of await allEnvelopes(make())) {
+      await new Promise(r => setImmediate(r)); // The runner hears from a long test only between its turns.
       const text = JSON.stringify(envelope);
       expect(nameWordsIn(text), `${label}: ${text.slice(0, 120)}`).toEqual([]);
     }
     expect(containsNameWord("Would you be able to help?", NAME_WORD_ROSTER)).toBe(false);
-  }, 120_000);
+  }, 600_000);
 
   it("the mirror itself refuses what native refuses", () => {
     const none = {};

@@ -37,6 +37,13 @@ describe("note to the team's leader", () => {
     expect(draft.text).not.toMatch(/\b(pray|bless|god|lord|scripture)/i);
   });
 
+  it("never says the team was checked where its list wasn't read (Codex review 12, #6)", () => {
+    const draft = escalationDraft({ finding: nursery, leader_id: PEOPLE.nurseryLeader, unlisted: true });
+    expect(draft.text).toContain("still needs one more person.");
+    expect(draft.text).not.toContain("I checked the team");
+    expect(draft.text).toContain("Could you help me think of who to ask");
+  });
+
   it("restores the leader's first name, the role and the sender locally", () => {
     const ctx = { finding: nursery, leader_id: PEOPLE.nurseryLeader };
     const text = restoreEscalation(escalationDraft(ctx), ctx, capture.names, "Pat");

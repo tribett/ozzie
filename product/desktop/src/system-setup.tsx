@@ -602,7 +602,7 @@ function SystemResult({ view, day, system, aiOffered, onNext }: { view: SystemRe
   const checked = brief.checked_at ? formatAt(brief.checked_at, { hour: "numeric", minute: "2-digit" }) : null;
   const source = `${words.name}${checked ? ` · checked ${checked}` : ""}`;
   const people = systemCounts(view.capture);
-  const partial = brief.sources.failed.length > 0 || brief.findings.some(f => f.kind === "worth-a-look");
+  const partial = brief.sources.failed.length > 0 || brief.partial === true || brief.findings.some(f => f.kind === "worth-a-look");
   // Breeze shares no number of people a role needs: Ozzie can't call the service covered, so it says so and who is on it
   // (round 4: the first result said who was scheduled, the service's page never did).
   const roster = brief.roster && brief.roster.roles.length > 0 && brief.roster.roles.every(r => r.needed === null) ? brief.roster : null;

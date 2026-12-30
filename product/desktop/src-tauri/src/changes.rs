@@ -2,14 +2,14 @@
 //! The one change: add one person a Sunday check listed as able to help to an open role in Planning
 //! Center, unconfirmed, with Planning Center's request waiting and not sent; and its undo.
 //!
-//! These six commands are the only way the page reaches it, and core decides everything:
+//! These seven commands are the only way the page reaches it, and core decides everything:
 //!
 //! - `changes_status` and `changes_set`: the switch for the church in use (core `ChangeSwitch`, off
 //!   by default, saved by organization id in the app's data folder).
 //! - Planning Center only (owner decision 2026-11-21): while this Mac keeps a key for B1 Church or
 //!   Breeze (the church plans its services there, and Ozzie only reads it), every command below
 //!   refuses before the switch, a renewal, a turn or a read (`other_system_in_use`), whatever the
-//!   page sends. A church on Genesis as its system has no Planning Center sign-in (switching to it
+//!   page sends (`change_roles` only reads this Mac's own record). A church on Genesis as its system has no Planning Center sign-in (switching to it
 //!   disconnects Planning Center, which turns its switch off), so nothing is on there either.
 //! - `change_prepare`: the page names an open role (its team and Planning Center's name for the
 //!   position, as the check on screen read them) and one person; core checks them against the
@@ -20,6 +20,7 @@
 //! - `change_undo`: takes off again a row this session made, while it is still unconfirmed with the
 //!   request unsent. The only caller of `Changes::undo`.
 //! - `change_history`: the church's records for What happened (ids, codes and times only).
+//! - `change_roles`: every role those records name, so the page keeps them from an AI. Read only, needing no church.
 //!
 //! Each change reads and writes through the session's connection with its sign-in renewed first when
 //! needed (`renewed_auth`); core checks the church with Planning Center before it reads or writes. No
@@ -349,6 +350,17 @@ pub(crate) async fn change_history(
             crate::bound_church(&consumer).as_deref(),
             limit,
         )
+    })
+    .await
+    .map_err(|_| SwitchError::Unavailable)?
+}
+/// Every role this Mac's record of changes still names, whichever church it was made for and whether or not one is
+/// connected (core `ChangeLog::roles`): the page keeps each from a question that goes to an AI (Codex review 20, #5).
+#[tauri::command]
+pub(crate) async fn change_roles(app: tauri::AppHandle) -> Result<Vec<String>, SwitchError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = app.path().app_data_dir().ok().ok_or(SwitchError::Unavailable)?;
+        Ok(ChangeLog::at(&dir).roles())
     })
     .await
     .map_err(|_| SwitchError::Unavailable)?

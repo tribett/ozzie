@@ -381,6 +381,12 @@ export function AskPanel(props: {
   modelReady: boolean; onOpen: (page: Page) => void;
   /** How Planning Center stands, for the nothing-checked line: Connect is offered only when it isn't connected. */
   connection?: "connected" | "checking" | "unchecked" | "not-connected";
+  /** No service watched counts, but something was read: each one's own line, instead of saying nothing was checked (issue 229; watched-state.ts). */
+  waiting?: string | null;
+  /** The same for one question, which may name one of them: its line alone (harness-bridge.ts `notCountedText`). */
+  unanswered?: ((typed: string) => string | null) | undefined;
+  /** The answer to a question about the church's follow-ups while no service counts, on this Mac; null for any other question. */
+  followUps?: (typed: string) => AskTurn | null;
   /** The page on screen beside the panel, so it never offers a button to where the person already is. */
   page?: string;
   /** Turns to start with (tests and restored views). */
@@ -417,6 +423,8 @@ export function AskPanel(props: {
    * names the service of a role two of them hold ("Greeter (Weekend Service)"). Asking it sends labels only.
    */
   services?: ChipServices | undefined;
+  /** What a question may use: each service watched, the plan or service chosen, and the connection. One in progress stops when any of them goes. */
+  uses?: readonly string[] | undefined;
   /** What the person settled since the check (settledRoles): suggested questions move on to a role still open. */
   settled?: ReadonlySet<string> | undefined;
   /** With more than one service watched: every watched service's findings, the first service's first, for the suggested questions. */
@@ -531,6 +539,12 @@ export function AskPanel(props: {
   }, [focusShown, current?.id]);
   // A question still running when the panel goes away is stopped.
   useEffect(() => () => running.current?.abort(), []);
+  // So is one when anything it could use when it was asked is taken away (a service no longer watched, another one chosen,
+  // Planning Center disconnected): it is answered over the check held then (Harness.forQuestion; Codex reviews 45 and 46).
+  const uses = useRef<readonly string[] | undefined>(undefined);
+  useEffect(() => {
+    if (uses.current?.some(u => !props.uses?.includes(u))) running.current?.abort();
+  }, [props.uses]);
   // Each time Ask opens: can this Mac listen? (Checking never asks the person anything.)
   // Closing Ask while listening stops it and keeps nothing.
   useEffect(() => {
@@ -604,7 +618,13 @@ export function AskPanel(props: {
       case "help": return local({ state: "help", checked: props.here ? props.here.checked : Boolean(brief) });
       case "cards": return local({ state: "cards" });
       case "plan": return local({ state: "plan", parsed: route.parsed });
-      case "start": return local({ state: "start" });
+      // (Something was read, but no service watched counts: what the panel says above, or the one asked about's own line,
+      // never that nothing was.)
+      // The church's follow-ups still count with none of them read or to come: those are answered from what is held.
+      case "start": {
+        const text = props.unanswered?.(question) ?? props.waiting;
+        return local(props.followUps?.(question) ?? (text ? { state: "refused", text } : { state: "start" }));
+      }
       case "no-model": return local({ state: "no-model" });
       case "loading": return local({ state: "refused", text: ASK_LOADING });
       case "ask": break;
@@ -613,6 +633,7 @@ export function AskPanel(props: {
     const id = nextId.current++;
     const controller = new AbortController();
     running.current = controller;
+    uses.current = props.uses;
     setInput("");
     setShownId(id);
     setTurns(all => [...all, { id, question, ...(several ? { several: true } : {}), state: "asking" }]);
@@ -679,7 +700,8 @@ export function AskPanel(props: {
         <p>Nothing has been read from Genesis yet. Check Genesis on {pageRef()}, or ask what Ozzie can do.</p>
         {props.page !== "sunday" && <div><button type="button" className="btn btn-secondary btn-sm" onClick={() => props.onOpen("sunday")}>{OPEN_SERVICES}</button></div>}</div></div>}
       {!brief && !props.notHere && !props.answerHere && <div className="panel-info"><Icon name="info" /><div className="stack-tight">
-        <p>{words.say(props.connection === "checking" ? `Nothing has been checked yet. Ozzie is checking Planning Center now. You can also open the fictional example on ${pageRef()}, or ask what Ozzie can do.`
+        <p>{words.say(props.waiting ? `${props.waiting} You can open the fictional example on ${pageRef()}, or ask what Ozzie can do.`
+          : props.connection === "checking" ? `Nothing has been checked yet. Ozzie is checking Planning Center now. You can also open the fictional example on ${pageRef()}, or ask what Ozzie can do.`
           : props.connection === "unchecked" ? `Nothing has been checked yet, and Ozzie couldn't check Planning Center just now. You can open the fictional example on ${pageRef()}, or ask what Ozzie can do.`
           : props.connection === "connected" ? `Nothing has been checked yet. Check Planning Center on ${pageRef()}. You can also open the fictional example there, or ask what Ozzie can do.`
           : `Nothing has been checked yet. Connect Planning Center in Settings, or check Planning Center on ${pageRef()}. You can also open the fictional example there, or ask what Ozzie can do.`)}</p>

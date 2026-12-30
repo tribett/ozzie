@@ -6,9 +6,9 @@ import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "rea
 import { evaluateAttentionImport, type AttentionFinding, type Message, type CalendarEvent } from "../../../core/src/attention-import/index.js";
 import { exampleAttention } from "../../../core/src/example.js";
 import { exampleMoment, exampleNow, exampleStore } from "./example-now.js";
-import { roleWithService, rosterNeedsYou, rosterSummary, serviceOfTeam, sundayShownCount, unnumberedRoster, type Roster, type RosterRole, type SundayBrief } from "../../../core/src/sunday-brief.js";
+import { readShort, roleWithService, rosterNeedsYou, rosterSummary, serviceOfTeam, sundayShownCount, teamUnlisted, unnumberedRoster, type Roster, type RosterRole, type SundayBrief } from "../../../core/src/sunday-brief.js";
 import { useAlsoOperations, useTeamServices } from "./team-labels.js";
-import { partKey, withOthers } from "./services-merge.js";
+import { MANY_SERVICES, partKey, withOthers } from "./services-merge.js";
 import { partsUnread, type AlsoOperations, type SundayOperations } from "../../../core/src/operations-capture.js";
 import { applyDecisions, type SundayDecision } from "../../../core/src/sunday-decisions.js";
 import { Icon } from "./icons.js";
@@ -19,13 +19,13 @@ import { NoticedCard, SwitchQuestionCard, watchLine, WriteUpBlock } from "./resp
 import { jobTitle, noticedChanges, noticedTitle, switchQuestionText, whenText } from "./responsibility-words.js";
 import { browserStore, type KeyValueStore } from "./proactive.js";
 import {
-  ageText, backText, deadlineCap, CAN_SET_ASIDE, checkedText, checkIsOld, countText, decisionLines, DECISIONS_NAMED, eventDayText, firstStart, GROUP_OF, groupToday, ledeText, markText, newestCheck, notesReadyText, oldestCheck, pageNotes, serviceChecks,
+  ageText, backText, deadlineCap, CAN_SET_ASIDE, checkedText, checkIsOld, countText, decisionLines, DECISIONS_NAMED, eventDayText, firstStart, followUpsId, isFollowUps, followUpsText, GROUP_OF, groupToday, ledeText, markText, newestCheck, notesReadyText, oldestCheck, pageNotes, serviceChecks,
   progressEmptyText, regularLine, regularMissedText, setAsideChoices, sundayCountText, todayItems, todayMemory, type GroupId, type LedeDecision, type RegularCheck, type SundayShown,
   type TodayItem, type TodaySunday,
 } from "./today-groups.js";
 import { correctionFor, type FeedbackEntry, type FeedbackTarget } from "../../../core/src/finding-feedback.js";
 import { FindingFeedback, useFeedback, type FeedbackControls, type FeedbackSource } from "./finding-feedback.js";
-import { BriefingPreview, briefingPreviewTimes, SundayReadyBrief } from "./sunday-ready.js";
+import { BriefingPreview, briefingPreviewTimes, SundayReadyBrief, type SundayReady } from "./sunday-ready.js";
 import type { CalendarRead } from "../../../core/src/calendar/events.js";
 import { CalendarGroup } from "./calendar-today.js";
 import { AskedNote, CHECK_CONNECTION, CHECKING_LINE, checkLimit, HeadStatus, partNotChecked, STUCK_LINE, type AskedLine } from "./sunday-page.js";
@@ -115,8 +115,11 @@ function EmailCard({ finding, sources, titleId, age, now, zone, feedback = null,
 const yourService = (d: DayWords) => d.kind === "weekday" ? `your ${d.day}` : d.kind === "unknown" ? "your service" : "your services";
 /** The not-connected card's title (spec §2, after the failures table), named by the watched service's day. */
 export const connectTitle = (d: DayWords, system = "Planning Center") => `Connect ${system} to see ${yourService(d)}`;
-/** Its body: what connecting is, then the promise (promises.ts, never retyped). Another system connects with its own key. */
-export const connectBody = (w?: SystemWords) => w?.unchosen
+/**
+ * Its body: what connecting is, then the promise (promises.ts, never retyped). Another system connects with its own key.
+ * `read`: a check of the church is still held (its connection ended while Ozzie is open), so the page may show some of it.
+ */
+export const connectBody = (w?: SystemWords, read = false): string => read ? connectBody(w).replace(/^Nothing on this page is about your church yet\. /u, "") : w?.unchosen
   ? `Nothing on this page is about your church yet. ${promise("systemsRead")}`
   // A phone's Planning Center sign-in page opens in a sheet over Ozzie, or in the browser where there is none (2026-12-10).
   : onPhone() && (!w || w.system === "planning-center")
@@ -147,6 +150,7 @@ function itemTitle(item: TodayItem, now: string, d: DayWords, w: SystemWords = s
     // More than one service watched (owner decision 2026-11-19): the count is across them all, so no one day is named.
     case "sunday": return many || severalDays(d) ? `${many ? "Your services" : DayName(d)} have ${sundayCountText(s.decisions)}.` : `${DayName(d)} has ${sundayCountText(s.decisions)}.`;
     case "sunday-unchecked": return d.question;
+    case "follow-ups": return followUpsText(s.count);
     case "connect": return w.unchosen ? `Choose what your church uses to see ${yourService(d)}` : w.system === "genesis" ? "Connect Genesis to see what it shares" : connectTitle(d, w.name);
     case "choose-plan": return CHOOSE_PLAN;
     case "noticed": return noticedTitle(s.item, now, d);
@@ -212,16 +216,18 @@ const NO_NAMES: Record<string, string> = {};
 const NO_DECISIONS: readonly SundayDecision[] = [];
 const NO_ENTRIES: readonly FeedbackEntry[] = [];
 const NO_ASKED: readonly AskedLine[] = [];
+/** Where the church's follow-ups are read from, as Ask's sources name it (core harness tools.ts). */
+const FOLLOW_UPS_FROM = "Planning Center People";
 /** A saved check shown on Today, with the time it was made (the service page's own words for it). */
 export const savedLine = (iso: string) => `Saved copy of the check from ${new Date(iso).toLocaleString("en-US", { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}.`;
 export const START_TITLE = "Ozzie isn't set to start with this Mac";
 export const START_BODY = "Ozzie can only check Planning Center while it is running, so after this Mac restarts nothing is checked until you open it. Start Ozzie with this Mac?";
 
 export function TodayPage({ brief, onSunday, names = NO_NAMES, sundayDecisions = NO_DECISIONS, operations = null, watch = null, now: nowProp, zone: zoneProp, store: storeProp,
-  feedback = null, example = false, church = null, calendar = null, regular = null, notConnected = null, asked = NO_ASKED, onSundayCard,
+  feedback = null, example = false, church = null, calendar = null, regular = null, notConnected = null, passedAll = null, asked = NO_ASKED, onSundayCard,
   startQuestion = null, finish = null, moment = null, waiting = null, checking = false, stuck = null, services = 1, serviceLess = null, choosePlan = null,
   churchName = null, onFinding, skips = null, firstRead = null, notYours = null, startCards, onCheckNow = null, checkBusy = false, checkProblem = null,
-  alsoChecks = NO_CHECKS, alsoUnread = false }: {
+  alsoChecks = NO_CHECKS, alsoUnread = false, notCounted, countedPlan, followUpsAt = null, organization = null }: {
   /**
    * Checks the watched service now: offered on the Sunday card when its check is older than the regular check's interval
    * (FLO-3488 F2). Null where no check can be started from here (the fictional example, not connected).
@@ -234,11 +240,19 @@ export function TodayPage({ brief, onSunday, names = NO_NAMES, sundayDecisions =
    * Sunday card says the oldest check (F2), compares by the newest (F3), and is never set aside past any service's start (F9).
    */
   alsoChecks?: readonly AlsoCheck[];
+  /** When the church's follow-ups were read, when that was by the check of a service that has passed: what is said is as old as they are. */
+  followUpsAt?: string | null;
+  /** The church the check is of, by its Planning Center id: its follow-ups are set aside for it alone. */
+  organization?: string | null;
   /**
    * Another service watched whose check isn't on the card (not read yet since Ozzie opened, failed, or still of a plan it
    * moved on from): the card can't vouch for it, so Today says the picture isn't full and nothing about it leaves Today.
    */
   alsoUnread?: boolean;
+  /** What is said of each service watched that isn't counted, for the briefings (core spoken-briefing.ts `notCounted`). */
+  notCounted?: readonly string[] | undefined;
+  /** The plan the first service is counted by (today-groups.ts TodayInput `countedPlan`). */
+  countedPlan?: string | null | undefined;
   /** A phone's title line: the church in use, beside today's date (phone-native design 2). Null when none is known. */
   churchName?: string | null;
   /**
@@ -293,7 +307,9 @@ export function TodayPage({ brief, onSunday, names = NO_NAMES, sundayDecisions =
   /** "Looks good — I'll send it" marks for the Sunday shown (App.tsx keeps them): said quietly on the Sunday card, with Undo. */
   asked?: readonly AskedLine[];
   /** Planning Center isn't connected and the example isn't on: Today says what to do next, with these two ways on. */
-  notConnected?: { onConnect: () => void; onExample: () => void } | null;
+  notConnected?: { onConnect: () => void; onExample: () => void; read?: boolean } | null;
+  /** What is said of the service watched when it was read and its day has passed, waited for or not (watched-state.ts `uncountedLine`). */
+  passedAll?: string | null;
   /** The launch's check of this Mac's saved sign-in is under way: a quiet polite line, and never "not connected". */
   checking?: boolean;
   /** That check had no answer after 20 seconds: said, with "Check the connection" (review L6). */
@@ -343,15 +359,18 @@ export function TodayPage({ brief, onSunday, names = NO_NAMES, sundayDecisions =
   // With more than one service watched, each other service's own rooms and group meetings (services-merge.ts), counted
   // and said with its service as the Services page shows them; undefined with one service, which reads as before.
   const also = useAlsoOperations();
+  const left = notCounted?.join("\n");
+  // One of several services read in part is one not read whole, for the spoken line too (Codex review 5, M2).
+  const inPart = alsoUnread || (services > 1 && Boolean(brief?.partial));
   const spoken = useMemo(() => {
-    const more = also ? { alsoOperations: also } : {};
+    const more = { ...(also ? { alsoOperations: also } : {}), ...(left && !example ? { notCounted: left.split("\n") } : {}), ...(inPart && !example ? { unread: true } : {}) };
     if (!example) return { attention: null, sunday: brief, decided, ignoredInstructions: 0, quietCount: 0, operations, ...more };
     if (!report.ok) return null;
     const flagged = new Set(report.findings.flatMap(f => f.source_ids));
     const ignored = input.assertions.filter(a => a.kind === "untrusted-instruction").map(a => a.message_id);
     return { attention: report, sunday: brief, decided, ignoredInstructions: ignored.length,
       quietCount: report.sources.filter(s => !flagged.has(s.id) && !ignored.includes(s.id)).length, operations, ...more };
-  }, [report, input, brief, decided, operations, example, also]);
+  }, [report, input, brief, decided, operations, example, also, left, inPart]);
 
   const memory = useMemo(() => todayMemory(store), [store]);
   const [setAside, setSetAside] = useState(() => memory.setAside());
@@ -381,9 +400,10 @@ export function TodayPage({ brief, onSunday, names = NO_NAMES, sundayDecisions =
     if (!decided) return null;
     const { ops, rooms } = cardOperations(operations, also);
     // A phone lists every one as a row (phone-today.tsx); the Mac's Sunday card names the first few.
-    const lines = decisionLines(decided.items, ops, brief?.time_zone ?? zone, words, teamServices, rooms, phone ? Infinity : DECISIONS_NAMED);
+    const lines = decisionLines(decided.items, ops, brief?.time_zone ?? zone, words, teamServices, rooms, phone ? Infinity : DECISIONS_NAMED,
+      f => !!brief && teamUnlisted(brief, f));
     return { ...lines, looks: withOthers(sundayShownCount(decided, operations), also?.also ?? []).looks };
-  }, [decided, operations, brief?.time_zone, zone, words, teamServices, also, phone]);
+  }, [decided, operations, brief, zone, words, teamServices, also, phone]);
   const toCard = onSundayCard ?? (() => onSunday());
   // What a newer check changed on the Sunday card since Today last showed it (FLO-3488 F3), until Services is opened.
   const values = named?.values;
@@ -398,10 +418,13 @@ export function TodayPage({ brief, onSunday, names = NO_NAMES, sundayDecisions =
   const shownSunday: SundayShown | null = useMemo(() => brief && values && !phone && !readWhole ? memory.sundayShown() : brief && values && !phone ? memory.showSunday({ plan_id: brief.plan.id, checked_at: newestCheck(brief.completed_at, alsoChecks.map(c => c.completed_at)), values, checks: checks!, unknown }) : null,
     [shownKey, memory, readWhole]);
   const marks = shownSunday && brief && shownSunday.plan_id === brief.plan.id ? shownSunday.marks : {};
+  // No service counted (its day has passed): the church's follow-ups are said on their own, as many as the one count holds.
+  const followUps = brief ? 0 : cardOperations(operations, undefined).ops.followUps;
   const items = useMemo(() => todayItems({
-    now, sunday, watch: watch?.view ?? null, firstSeen, regular, notConnected: Boolean(notConnected) && !example, noService: Boolean(serviceLess) && !notConnected, choosePlan: example ? null : choosePlan?.line ?? null,
+    now, sunday, followUps, church: organization, watch: watch?.view ?? null, firstSeen, regular, notConnected: Boolean(notConnected) && !example, noService: Boolean(serviceLess) && !notConnected, choosePlan: example ? null : choosePlan?.line ?? null,
+    ...(countedPlan === undefined ? {} : { countedPlan }),
     attention: example && report.ok ? { findings: report.findings, messages: report.sources.filter(isMessage), evaluated_at: report.evaluated_at, zone: attentionZone } : null,
-  }), [now, sunday, watch?.view, firstSeen, report, example, regular, notConnected, Boolean(serviceLess), choosePlan?.line]);
+  }), [now, sunday, followUps, organization, watch?.view, firstSeen, report, example, regular, notConnected, Boolean(serviceLess), choosePlan?.line, countedPlan]);
   const grouped = groupToday(items, setAside, now);
   // An item set aside past an hour before its deadline (set aside before the deadline was known, or before it moved
   // earlier) has its stored time brought to that hour as soon as the deadline is known, and within that hour is back for
@@ -431,13 +454,15 @@ export function TodayPage({ brief, onSunday, names = NO_NAMES, sundayDecisions =
   // there, so its going is sure (Fable round 10).
   const onToday = items.filter(i => i.onToday).map(i => i.id).join("|");
   const unknownKey = unknown.join("\n");
+  // The follow-ups' own item goes only once a check read them all, whether or not any service's is on the card.
+  const followUpsRead = operations !== null && !unknown.includes("follow-ups");
   useEffect(() => {
     const unread = unknownKey ? unknownKey.split("\n") : [];
     const changed = memory.noteSeen(onToday ? onToday.split("|") : [], now,
-      (id, then) => SUNDAY_ITEM.test(id) && (!readWhole || unread.some(k => !then.includes(k))), unread);
+      (id, then) => isFollowUps(id) ? !followUpsRead || id !== followUpsId(organization) : SUNDAY_ITEM.test(id) && (!readWhole || unread.some(k => !then.includes(k))), unread);
     if (changed) setFirstSeen(changed);
     // Runs when what is on Today changes, or what a check read, not on every tick of `now`.
-  }, [onToday, memory, readWhole, unknownKey]);
+  }, [onToday, memory, readWhole, unknownKey, followUpsRead, organization]);
   // After setting an item aside or bringing it back, focus lands on its group's heading rather than nowhere.
   useEffect(() => { if (focusGroup) { headings.current[focusGroup]?.focus(); setFocusGroup(null); } }, [focusGroup]);
 
@@ -490,8 +515,10 @@ export function TodayPage({ brief, onSunday, names = NO_NAMES, sundayDecisions =
   const injected = input.assertions.filter(a => a.kind === "untrusted-instruction");
   const quiet = report.ok ? report.sources.filter(s => !flagged.has(s.id) && !injected.some(a => a.message_id === s.id)) : [];
   const open = watch?.onOpen ?? ((page: "sunday" | "automatic" | "connection") => { if (page === "sunday") onSunday(); });
-  // Thursday's briefing carries the full Sunday Ready brief from the Sunday on screen (NoticedCard shows it only there).
-  const sundayReady = <SundayReadyBrief brief={brief} decisions={sundayDecisions} operations={operations} names={names} onSunday={onSunday} />;
+  // Thursday's briefing carries the full Sunday Ready brief from the Sunday on screen (NoticedCard shows it only there), and
+  // the preview of a briefing shows the same one.
+  const ready: SundayReady = { brief, decisions: sundayDecisions, operations, names, onSunday, waiting: waiting ?? passedAll, notCounted, unread: alsoUnread };
+  const sundayReady = <SundayReadyBrief {...ready} />;
 
   /**
    * Setting an item aside, for one that waits on the person: its choices, each described by the item's title, and none
@@ -505,7 +532,7 @@ export function TodayPage({ brief, onSunday, names = NO_NAMES, sundayDecisions =
     </div>;
   };
   /** Where a service was read, and when (FLO-3488 F2): "Planning Center Services · Checked 8:06 AM", in one run of words. */
-  const checkedAt = brief ? oldestCheck(brief.completed_at, alsoChecks.map(c => c.completed_at)) : null;
+  const checkedAt = brief ? oldestCheck(brief.completed_at, [...alsoChecks.map(c => c.completed_at), ...(followUpsAt ? [followUpsAt] : [])]) : null;
   const old = checkedAt ? checkIsOld(checkedAt, now, regular) : false;
   const where = checkedAt ? `${w.services} · ${checkedText(checkedAt, now, zone)}` : w.services;
   // After Check now succeeds its button goes: focus moves to the new time, which a screen reader then says (FLO-3488 F2).
@@ -589,14 +616,22 @@ export function TodayPage({ brief, onSunday, names = NO_NAMES, sundayDecisions =
       </article> : <article key={item.id} className="find" aria-labelledby={titleId}>
         <div className="find-top"><span className="badge b-muted"><Icon name="sun" small />{words.page}</span><span className="find-where">{w.services}</span></div>
         <h3 id={titleId} className="find-title">{words.question}</h3>
-        <p className="find-body">{DayName(words)} hasn't been checked yet.</p>
+        <p className="find-body">{passedAll ?? `${DayName(words)} hasn't been checked yet.`}</p>
         <div className="find-next"><button type="button" className="btn btn-secondary btn-sm" aria-describedby={titleId} onClick={onSunday}>{OPEN_SERVICES}</button></div>
+        {later}
+      </article>;
+      // With no service to count: the church's follow-ups in the Sunday card's own line, opened where that line opens them.
+      case "follow-ups": return <article key={item.id} className="find" aria-labelledby={titleId}>
+        <div className="find-top"><span className="badge b-attn" aria-hidden="true"><Icon name="flag" small />Needs a decision</span>{age && <span className="find-age">{age}</span>}
+          {followUpsAt && <span className="find-where">{`${FOLLOW_UPS_FROM} · ${checkedText(followUpsAt, now, zone)}`}</span>}</div>
+        <h3 id={titleId} className="find-title">{itemTitle(item, now, words, w)}<HeadStatus words="Needs a decision" /></h3>
+        <div className="find-next"><button type="button" className="btn btn-secondary btn-sm" aria-describedby={titleId} onClick={() => toCard("follow-ups")}>{`Open in ${SERVICES_PAGE}`}</button></div>
         {later}
       </article>;
       case "connect": return notConnected && <article key={item.id} className="find today-connect" aria-labelledby={titleId}>
         <div className="find-top"><span className="badge b-muted"><Icon name="link" small />Not connected yet</span><span className="find-where">{w.name}</span></div>
         <h3 id={titleId} className="find-title">{itemTitle(item, now, words, w, null, services > 1)}</h3>
-        <p className="find-body">{connectBody(w)}</p>
+        <p className="find-body">{connectBody(w, notConnected.read)}</p>
         <div className="find-next">
           <button type="button" className="btn btn-primary btn-sm" aria-describedby={titleId} onClick={notConnected.onConnect}>{w.connect}</button>
           <button type="button" className="btn btn-secondary btn-sm" onClick={notConnected.onExample}>See an example church first</button>
@@ -624,8 +659,7 @@ export function TodayPage({ brief, onSunday, names = NO_NAMES, sundayDecisions =
             <button type="button" className="btn btn-secondary btn-sm" aria-expanded={previewing === r.id} aria-controls={`${titleId}-preview`} aria-describedby={titleId}
               onClick={() => setPreviewing(previewing === r.id ? null : r.id)}>{previewing === r.id ? "Hide the preview" : "Preview this briefing"}</button></div>}
           {r.template === "morning-briefing" && previewing === r.id && <div id={`${titleId}-preview`}>
-            <BriefingPreview {...briefingPreviewTimes(r, now, zone, r.status === "active" && !watch?.view.paused_all ? watch?.view.next[r.id] ?? null : null)}
-              brief={brief} decisions={sundayDecisions} operations={operations} names={names} onSunday={onSunday} /></div>}
+            <BriefingPreview {...briefingPreviewTimes(r, now, zone, r.status === "active" && !watch?.view.paused_all ? watch?.view.next[r.id] ?? null : null)} {...ready} /></div>}
         </article>;
       }
       case "regular": {
@@ -676,12 +710,17 @@ export function TodayPage({ brief, onSunday, names = NO_NAMES, sundayDecisions =
   // A check out of date or read in part (its Services, its rooms or follow-ups, or another service's check) can't vouch for
   // "nothing": the lede and the empty attention line say what Ozzie can check, as the calm line says why (Fable round 9,
   // Antigravity round 10).
-  const partUnread = unknown.length > 0 || alsoUnread;
+  // One of several services read in part says so too, as Services' line of them all does (Codex review 5, M2); one alone
+  // as its own page's headline says it, and a phone names the gap itself (owner decision 2026-12-09).
+  // (On a Mac, one read short by more than a repeating blockout too, as its page's headline says: Codex review 7, #11.)
+  const partUnread = unknown.length > 0 || alsoUnread || (!phone && Boolean(brief && (services > 1 ? brief.partial : readShort(brief))));
   // A saved copy that is old is out of date as a live check is (Antigravity round 11).
   const limitBrief = brief && brief.mode === "recording" && old ? { ...brief, stale: true } : brief;
+  // Another service's is said of them all, never of the day of the one service counted.
+  const partWords = partNotChecked(alsoUnread ? MANY_SERVICES : words);
   const limited = Boolean(limitBrief && (checkLimit(limitBrief, words) || partUnread));
   const sundayCalm = brief && sunday && sunday.decisions === 0 && !sunday.unknownNeed?.needsYou && <><p className="today-calm"><Icon name="sun" small />
-    <span>{checkLimit(limitBrief, words) ?? (partUnread ? partNotChecked(words) : roster ? `On ${dayName(words)}, ${lowerFirst(rosterSummary(roster))} ${brief.source ?? w.name} doesn't share how many people each role needs, so Ozzie can't say whether ${words.thisOne} is covered.`
+    <span>{checkLimit(limitBrief, words) ?? (partUnread ? partWords : roster ? `On ${dayName(words)}, ${lowerFirst(rosterSummary(roster))} ${brief.source ?? w.name} doesn't share how many people each role needs, so Ozzie can't say whether ${words.thisOne} is covered.`
       : services > 1 ? "Nothing in your services needs a decision." : `Nothing on ${dayName(words)} needs a decision.`)}</span>
     {/* As of an old check, or one out of date, that says when it was, as the card would (FLO-3488 F2). A check out of date
         or read in part says so, as Services' lede does (checkLimit), never "nothing needs a decision" (Fable, Antigravity
@@ -708,9 +747,9 @@ export function TodayPage({ brief, onSunday, names = NO_NAMES, sundayDecisions =
   })() : null;
   // A phone's answer: for a checked service whose roles say how many they need (a roster's card stays as it is).
   const phoneAnswer = phone && brief && decided && sunday && named && !roster ? <PhoneAnswer brief={brief} items={decided.items} lines={named.named}
-    decisions={sunday.decisions} looks={named.looks} names={names} words={words} w={w} zone={brief.time_zone ?? zone} many={services > 1}
+    decisions={sunday.decisions} looks={named.looks} names={names} words={words} w={w} zone={brief.time_zone ?? zone} many={services > 1} unread={partUnread ? partWords : null}
     source={brief.mode === "recording" ? savedLine(brief.completed_at)
-      : `${brief.source ?? w.name} · Checked ${new Date(brief.completed_at).toLocaleString("en-US", { weekday: "short", hour: "numeric", minute: "2-digit" })}`}
+      : `${brief.source ?? w.name} · Checked ${new Date(checkedAt ?? brief.completed_at).toLocaleString("en-US", { weekday: "short", hour: "numeric", minute: "2-digit" })}`}
     onRow={onFinding ?? toCard} onServices={onSunday} asked={asked} report={phoneReport} skips={skips} title={phoneTitle} afterAnswer={startCards?.(phoneTitle)} /> : null;
   /**
    * The decisions the lede names, as the cards count them (FLO-3488 F4): the email's event by its day ("Tonight's volunteer

@@ -182,7 +182,7 @@ describe("what Siri and Shortcuts say, word for word", () => {
 
   it("Breeze with every number but answers it couldn't read: the count, and that part couldn't be verified", async () => {
     const { siri } = await copiesOf(breezeCapture());
-    expect(ask(siri, "2026-11-20T15:12:00Z")).toBe("No roles for Sunday, November 22 still need people. Worth a look: part of the check couldn't be verified, so this may be incomplete. Checked in Breeze today at 9:00 AM.");
+    expect(ask(siri, "2026-11-20T15:12:00Z")).toBe("None of the roles Ozzie could count for Sunday, November 22 still need people. Worth a look: part of the check couldn't be verified, so this may be incomplete. Checked in Breeze today at 9:00 AM.");
   });
 
   it("each system's example says it is one, naming no check of that system", async () => {

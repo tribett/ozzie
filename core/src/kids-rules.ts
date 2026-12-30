@@ -14,7 +14,7 @@
 //
 // Findings carry person ids only; names resolve on this Mac at render time.
 import { localDate } from "./church-time.js";
-import type { ServingInterval } from "./coverage.js";
+import { covering, type ServingInterval } from "./coverage.js";
 import type { Finding, SundayBrief } from "./sunday-brief.js";
 import type { KidsTeamSetting, SundayCapture, SundayRead, SundayRules } from "./sunday-capture.js";
 import { SUNDAY_WORDS, type DayWords } from "./service-day.js";
@@ -27,7 +27,28 @@ export const KIDS_MAX_MIN = 10;
 export const KIDS_MAX_TEAMS = 10;
 /** Every "What I didn't check" line about background checks starts so; models never see them (forModels). */
 export const BACKGROUND_LINE = "Background checks";
+/** Said where none of one check's kids teams could be counted. */
+export const KIDS_UNCOUNTED = "Kids team counts weren't checked, because who is scheduled didn't fully load.";
 const SOURCE = "Planning Center People";
+/** Why a background finding is Worth a look when no check showed for anyone: true of one check's own kids teams only. */
+export const NONE_FOR_ANYONE = "Planning Center People showed no current background checks for anyone on your kids teams. That can mean none are on file, or that your Planning Center login can't see them.";
+/**
+ * Several services' checks together: "for anyone on your kids teams" is kept only where every one of them bears it out
+ * (Codex review 11, #M6). Where one's doesn't (`kids_checks_not_all_missing`), the line goes from the others' findings,
+ * which then say what is so of the person alone. No fact about the person changed, so each keeps its own words for a
+ * print of it (ownWords): a card skipped on this phone stays skipped.
+ */
+export function anyoneAcross<B extends Pick<SundayBrief, "findings" | "hidden" | "kids_checks_not_all_missing">>(briefs: readonly B[]): B[] {
+  if (briefs.length < 2 || !briefs.some(b => b.kids_checks_not_all_missing)) return [...briefs];
+  const own = (f: Finding): Finding => f.why.includes(NONE_FOR_ANYONE) ? { ...f, why: f.why.filter(w => w !== NONE_FOR_ANYONE), why_alone: f.why } : f;
+  return briefs.map(b => ({ ...b, findings: b.findings.map(own), ...(b.hidden ? { hidden: b.hidden.map(h => ({ ...h, finding: own(h.finding) })) } : {}) }));
+}
+/** A finding as its own check has it (anyoneAcross), for a print of its facts: never for what a page or an answer says. */
+export function ownWords(f: Finding): Finding {
+  if (!f.why_alone) return f;
+  const { why_alone, ...rest } = f;
+  return { ...rest, why: why_alone };
+}
 /** How rule 1's line starts when confirmed people Planning Center doesn't place at a time might serve this one. */
 const UNPLACED_LINE = "Planning Center doesn't show which service time";
 /**
@@ -96,6 +117,9 @@ export function forModels(brief: SundayBrief): SundayBrief {
     not_checked: brief.not_checked.filter(line => !line.startsWith(BACKGROUND_LINE)),
     ...(brief.hidden ? { hidden: brief.hidden.filter(h => h.finding.kind !== "background-check") } : {}) };
   delete models.standing_gaps;
+  delete models.kids_checks_not_all_missing;
+  // (Who each counted line counts.)
+  delete models.counted;
   return models;
 }
 /** Rule 2 applies once a kids team is set, unless the church turned it off. */
@@ -113,6 +137,25 @@ const statusOf = (v: unknown) => v === "C" || v === "Confirmed" ? "C" : v === "U
 const allOk = (reads: SundayRead[]) => reads.length > 0 && reads.every(r => r.outcome === "ok" && r.body);
 /** Person ids, each once, in English number order ("9" before "10"), whatever the phone's language. */
 export const unique = (ids: Iterable<string>) => [...new Set(ids)].sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
+/**
+ * A line that counts people (or teams), kept with whom it counts, on this Mac only, so several services' lines are one line
+ * with each counted once: never sentences added, or one dropped for reading like another (Codex review 10, #M2).
+ */
+export interface CountedLine { line: string; head: string; one: string; many: string; tail: string; ids: string[] }
+export const countedLine = (head: string, counted: Iterable<string>, one: string, many: string, tail: string): CountedLine => {
+  const ids = unique(counted);
+  return { line: `${head}${plural(ids.length, one, many)}${tail}`, head, one, many, tail, ids };
+};
+/** Several checks' "What I didn't check" lines as one list, each once, those that count people counted from them all. */
+export function joinLines(parts: readonly ({ readonly not_checked: readonly string[]; readonly counted?: readonly CountedLine[] | undefined } | null | undefined)[]): { not_checked: string[]; counted?: CountedLine[] } {
+  const held = parts.flatMap(p => p ? [p] : []), lines = held.flatMap(p => p.not_checked);
+  const same = (c: CountedLine) => JSON.stringify([c.head, c.one, c.many, c.tail]);
+  // (A part's count of a line it no longer holds, left out on the way, counts nothing.)
+  const counted = held.flatMap(p => (p.counted ?? []).filter(c => p.not_checked.includes(c.line)));
+  const joined = new Map(counted.map(c => [same(c), countedLine(c.head, counted.filter(o => same(o) === same(c)).flatMap(o => o.ids), c.one, c.many, c.tail)] as const));
+  const of = new Map(counted.map(c => [c.line, joined.get(same(c))!.line] as const));
+  return { not_checked: [...new Set(lines.map(l => of.get(l) ?? l))], ...(joined.size ? { counted: [...joined.values()] } : {}) };
+}
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 export interface KidsContext {
@@ -127,6 +170,10 @@ export interface KidsContext {
 }
 export interface KidsResult {
   findings: Finding[]; not_checked: string[];
+  /** The lines of those that count people, with whom (joinLines). */
+  counted?: CountedLine[];
+  /** This check's kids teams don't bear out "no current background checks for anyone on your kids teams" (anyoneAcross). */
+  notAllMissing?: true;
   /** Background checks for someone scheduled weren't read whole (not made, not answered, cut short): their findings can't show. */
   unread?: true;
   /**
@@ -197,7 +244,7 @@ export function kidsFindings(capture: SundayCapture, rules: SundayRules, ctx: Ki
 
   // Rule 1: confirmed people at each service time, only when who is scheduled and the times were fully read.
   const counted = allOk(memberReads) && allOk(timeReads);
-  if (onPlan.length && !counted) not_checked.push("Kids team counts weren't checked, because who is scheduled didn't fully load.");
+  if (onPlan.length && !counted) not_checked.push(KIDS_UNCOUNTED);
   if (offPlan && counted) not_checked.push(`${plural(offPlan, "kids team")} ${offPlan === 1 ? "isn't" : "aren't"} on ${d.kind === "spread" ? "these services' plan" : `${d.thisOne}'s plan`}, so ${offPlan === 1 ? "it wasn't" : "they weren't"} counted.`);
   for (const team of counted ? onPlan : []) {
     const name = ctx.teamNames.get(team.team_id) ?? "A kids team";
@@ -259,25 +306,32 @@ export function kidsFindings(capture: SundayCapture, rules: SundayRules, ctx: Ki
   const kidsIds = new Set(teams.map(t => t.team_id));
   const scheduled = new Map<string, Row>();
   const unreadOnly = new Set<string>();
+  const kidsTimes = new Map<string, string[]>();
   for (const status of [["C", "U"], ["?"]]) {
     for (const m of members) {
       const person = relIds(m, "person")[0];
-      if (!person || !kidsIds.has(teamOf(m) ?? "") || !status.includes(statusOf(m.attributes?.status)) || scheduled.has(person)) continue;
+      if (!person || !kidsIds.has(teamOf(m) ?? "") || !status.includes(statusOf(m.attributes?.status)) || status[0] === "?" && scheduled.has(person) && !unreadOnly.has(person)) continue;
+      kidsTimes.set(person, [...(kidsTimes.get(person) ?? []), ...relIds(m, "times").filter(id => times.has(id))]);
+      if (scheduled.has(person)) continue;
       scheduled.set(person, m);
       if (status[0] === "?") unreadOnly.add(person);
     }
   }
-  if (!scheduled.size) return { findings, not_checked };
+  // Whether this check's kids teams bear out "none for anyone" (anyoneAcross): not where who is on them didn't load whole,
+  // nor where someone there has a check, or one not read (Codex review 11, #M6).
+  const notAll = { notAllMissing: true as const };
+  if (!scheduled.size) return { findings, not_checked, ...(allOk(memberReads) ? {} : notAll) };
   const reads = capture.reads.filter(r => r.collection === BACKGROUND_CHECKS);
   // The native check reads background checks for the same people, confirmed and pending first (sunday_check.rs
   // `background_people`), but its Services read refuses a page with a status it doesn't know, so in practice no read is made
   // for someone whose answer couldn't be read. With no one confirmed or pending here nothing was read, and the others are
   // named by number, never "check again". No read is never a gap a phone names (`standing`): it may clear next time.
-  if (!reads.length) return { findings, unread: true,
-    not_checked: [...not_checked, unreadOnly.size === scheduled.size
-      ? `Background checks for ${plural(unreadOnly.size, "person", "people")} weren't part of this check.`
-      : "Background checks weren't part of this check. Check Planning Center again to include them."] };
-  if (reads.every(r => r.outcome === "not-requested")) return { findings, unread: true, standing: unique([...scheduled.keys()]), not_checked: [...not_checked,
+  if (!reads.length) {
+    const only = unreadOnly.size === scheduled.size ? countedLine("Background checks for ", unreadOnly, "person", "people", " weren't part of this check.") : null;
+    return { findings, unread: true, ...notAll, ...(only ? { counted: [only] } : {}),
+      not_checked: [...not_checked, only?.line ?? "Background checks weren't part of this check. Check Planning Center again to include them."] };
+  }
+  if (reads.every(r => r.outcome === "not-requested")) return { findings, unread: true, standing: unique([...scheduled.keys()]), ...notAll, not_checked: [...not_checked,
     "Background checks weren't checked: this Planning Center connection doesn't include People. Reconnect with Calendar, People and Groups in Settings to check them."] };
 
   type Outcome = { person: string; state: "on-file" | "none-current" | "expires-before-sunday" | "expires-on-sunday" | "no-date"; checked_at: string; rows: number };
@@ -337,23 +391,25 @@ export function kidsFindings(capture: SundayCapture, rules: SundayRules, ctx: Ki
       id: `background-check:${r.person}`, key: JSON.stringify(["background-check", r.person]), kind: "background-check", tone: look ? "look" : "decision",
       person_id: r.person, check: r.state, source: SOURCE, checked_at: r.checked_at,
       position: { id: `kids:${team}`, team_id: team, name: ctx.teamNames.get(team) ?? "A kids team", interval: time ? times.get(time)! : null },
+      ...covering((kidsTimes.get(r.person) ?? []).map(id => times.get(id)!)),
       why: [
         "Your Church rules ask for a current background check before anyone serves on a kids team.",
         ...(unreadOnly.has(r.person) ? [MAY_BE_SERVING] : []),
         r.state === "none-current" ? "Planning Center People shows no current background check on file for this person."
           : r.state === "expires-before-sunday" ? `Planning Center People shows the background check on file expires before ${d.thisOne}.`
             : "Planning Center People shows the background check on file expires on the day of this service, so it may not count that day.",
-        ...(nothingVisible ? ["Planning Center People showed no current background checks for anyone on your kids teams. That can mean none are on file, or that your Planning Center login can't see them."] : []),
+        ...(nothingVisible ? [NONE_FOR_ANYONE] : []),
         "Ozzie never shows a background check's details, and it only sees checks your Planning Center login can see.",
       ],
     });
   }
-  const GAP_TEXT: Record<string, (n: number) => string> = {
-    "weren't part of this check": n => `Background checks for ${plural(n, "person", "people")} weren't part of this check.`,
-    denied: n => `Background checks for ${plural(n, "person", "people")}: Planning Center didn't allow it. Your Planning Center login might not be able to see background checks.`,
-    "no-date": n => `Background checks for ${plural(n, "person", "people")}: the expiry date couldn't be compared with ${dateOf}.`,
+  const GAP_TEXT: Record<string, string> = {
+    "weren't part of this check": " weren't part of this check.",
+    denied: ": Planning Center didn't allow it. Your Planning Center login might not be able to see background checks.",
+    "no-date": `: the expiry date couldn't be compared with ${dateOf}.`,
   };
-  for (const [text, people] of gaps) not_checked.push((GAP_TEXT[text] ?? (n => `Background checks for ${plural(n, "person", "people")}: ${text}.`))(people.size));
-  return { findings, not_checked, ...(gaps.size ? { unread: true as const } : {}), ...(unfinished ? { unfinished: true as const } : {}),
+  const lines = [...gaps].map(([text, people]) => countedLine("Background checks for ", people, "person", "people", GAP_TEXT[text] ?? `: ${text}.`));
+  not_checked.push(...lines.map(c => c.line));
+  return { findings, not_checked, ...(nothingVisible && allOk(memberReads) ? {} : notAll), ...(lines.length ? { counted: lines } : {}), ...(gaps.size ? { unread: true as const } : {}), ...(unfinished ? { unfinished: true as const } : {}),
     ...(gaps.size && !unfinished && !notRead ? { standing: unique([...standing]) } : {}) };
 }

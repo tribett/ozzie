@@ -10,13 +10,15 @@ import { serviceOn } from "./draft-request.js";
  * `sunday`: the church-local date (YYYY-MM-DD) of the service checked, on whatever day it is, named when the service time
  * wasn't read. `zone`: the church's time zone, so the service time is on the church's clock (serviceOn).
  */
-export interface EscalationContext { finding: Finding; leader_id: string; sunday?: string | null; zone?: string | null }
+/** `unlisted`: the team's list wasn't read (sunday-brief.ts teamUnlisted), so the note never says the team was checked. */
+export interface EscalationContext { finding: Finding; leader_id: string; sunday?: string | null; zone?: string | null; unlisted?: boolean }
 export interface EscalationDraft { readonly kind: "no-one-clear" | "lead-missing"; readonly text: string; readonly role: string }
 
 /** Nobody on the team is clear (no suggestion and no possible conflict), or a required lead is missing, and Planning Center lists a leader. */
 export function canEscalate(finding: Finding): boolean {
   if (!finding.leaders?.length || !finding.position) return false;
-  if (finding.kind === "lead-missing") return true;
+  // (Someone scheduled to lead who hasn't accepted is someone scheduled: this note would say there is no one, Codex review 14, #9.)
+  if (finding.kind === "lead-missing") return !finding.pending_leads?.length;
   return finding.kind === "needs-people" && !!finding.people && finding.people.suggestions.length + finding.people.conflicts.length === 0;
 }
 
@@ -40,7 +42,7 @@ export function escalationDraft(ctx: EscalationContext): EscalationDraft {
     kind: "no-one-clear" as const, role,
     text: [
       "Hi [Leader A],",
-      `[Role] ${on} still needs ${n === 1 ? "one more person" : `${n} more people`}. I checked the team in Planning Center and couldn't find anyone else on the team who is clear for that time.`,
+      `[Role] ${on} still needs ${n === 1 ? "one more person" : `${n} more people`}.${ctx.unlisted ? "" : " I checked the team in Planning Center and couldn't find anyone else on the team who is clear for that time."}`,
       "Could you help me think of who to ask, or let me know if it's covered another way?",
       "Thank you,\n[Your name]",
     ].join("\n\n"),

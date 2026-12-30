@@ -16,7 +16,8 @@
 // the visit). Only App.tsx imports this module and hands Today its keys and Undo; nothing that builds a model request, a
 // notice, the copy for other AI apps or Siri can reach it (product/desktop/test/phone-skips.test.ts). Pure apart from the
 // small store it is given. The Mac has no "Skip it": it keeps no skips and reads none.
-import type { Finding, SundayBrief } from "../../../core/src/sunday-brief.js";
+import { asBefore, cardKeys, everyCard, plainKey, savedCard, type Finding, type SundayBrief } from "../../../core/src/sunday-brief.js";
+import { ownWords } from "../../../core/src/kids-rules.js";
 import { isTimeZone, localDate } from "../../../core/src/church-time.js";
 import { keptOf } from "./kept-list.js";
 import type { KeyValueStore } from "./proactive.js";
@@ -43,8 +44,9 @@ export const skipChurch = (mode: SundayBrief["mode"], organization: string): str
   JSON.stringify([mode === "fictional" ? "fictional" : "church", organization]);
 const isExample = (church: string) => church.startsWith('["fictional",');
 
-/** Left out of a finding's print: its row-order id, its key (kept beside the print) and when its facts were read. */
-const NOT_FACTS: ReadonlySet<string> = new Set(["id", "key", "checked_at"]);
+/** Left out of a finding's print: its row-order id, its key (kept beside the print), when its facts were read, and
+ *  `role_gaps`, which repeats its "Why I flagged this" lines: a card skipped before an update stays skipped. */
+const NOT_FACTS: ReadonlySet<string> = new Set(["id", "key", "checked_at", "role_gaps", "was", "several", "led_elsewhere"]);
 /**
  * The facts as one text, the same whatever order they were listed in: object keys sorted, lists sorted, nothing absent.
  * A list's order isn't a fact about a finding (Planning Center's row order can move between checks); what is in it is.
@@ -70,7 +72,15 @@ function cyrb53(text: string, seed: number): string {
  * key and when it was read. Only the hash is kept: nothing of the facts (a person id, a role) can be read back from it.
  */
 export function skipPrint(finding: Finding, plan_id: string): string {
-  const text = `${JSON.stringify(plan_id)}|${canonical(finding, true)}`;
+  const position: Partial<NonNullable<Finding["position"]>> = { ...finding.position };
+  // (Where its role is in Planning Center's order isn't a fact about it, nor which role a team's lead is said beside.)
+  delete position.id;
+  if (finding.kind.startsWith("lead-")) delete position.name;
+  return printOf({ ...ownWords(finding), ...(finding.position ? { position } : {}) }, plan_id);
+}
+/** (Exported for the tests that keep a skip as an earlier version printed it.) */
+export const printOf = (facts: object, plan_id: string): string => {
+  const text = `${JSON.stringify(plan_id)}|${canonical(facts, true)}`;
   return `${cyrb53(text, 0)}-${cyrb53(text, 0x9e3779b9)}`;
 }
 
@@ -91,14 +101,31 @@ export function skipOf(church: string, brief: Pick<SundayBrief, "plan" | "times"
   return isSkip(skip) ? skip : null;
 }
 
+/**
+ * Whether a skip is of this finding as it reads now. One made before a team's leads at two times, or two roles of one name,
+ * had keys of their own is kept by the one they shared: it is of the card whose facts print as they did then, its time and
+ * role among them, so never of the other (Codex review 14).
+ */
+const holds = (s: Pick<Skip, "key" | "print">, f: Finding, plan_id: string): boolean => s.key === f.key && skipPrint(f, plan_id) === s.print
+  || s.key === plainKey(f.key) && printedBefore(ownWords(asBefore(f)), plan_id, s.print);
+/** As that version printed it: with the role's place in Planning Center's list, which a role added or moved since changes. */
+const printedBefore = (f: Finding, plan_id: string, print: string): boolean => {
+  const { position } = f;
+  if (printOf(f, plan_id) === print) return true;
+  if (!position || !/^position:\d+$/u.test(position.id)) return false;
+  for (let row = 1; row <= ROWS; row++) if (printOf({ ...f, position: { ...position, id: `position:${row}` } }, plan_id) === print) return true;
+  return false;
+};
+/** The most roles a check can hold: three pages of a hundred open positions and as many of who is scheduled (core/native-auth sunday_check.rs MAX_PAGES). */
+const ROWS = 600;
 /** The keys (as `brief` has them) of the findings this church skipped on this plan whose facts still print the same. */
-export function skippedKeys(skips: readonly Skip[], church: string | null, brief: Pick<SundayBrief, "plan" | "findings"> | null): Set<string> {
+export function skippedKeys(skips: readonly Skip[], church: string | null, brief: Pick<SundayBrief, "plan" | "findings" | "hidden"> | null): Set<string> {
   const keys = new Set<string>();
   if (!church || !brief) return keys;
   for (const s of skips) {
     if (s.church !== church || s.plan_id !== brief.plan.id) continue;
-    const f = brief.findings.find(x => x.key === s.key);
-    if (f && skipPrint(f, brief.plan.id) === s.print) keys.add(s.key);
+    const f = savedCard(everyCard(brief), s.key, x => holds(s, x, brief.plan.id));
+    if (f) keys.add(f.key);
   }
   return keys;
 }
@@ -143,13 +170,16 @@ export function skipMemory(store: KeyValueStore, today: () => string, example = 
   };
   const textOf = (skips: Skip[]) => JSON.stringify({ version: 1, skips: skips.slice(-KEPT) });
   const write = (skips: Skip[]) => { store.set(KEY, textOf(skips)); return skips.slice(-KEPT); };
+  const without = (skip: Pick<Skip, "church" | "plan_id" | "key">, finding?: Finding) => read().filter(s => !same(s, skip)
+    && !(finding && s.church === skip.church && s.plan_id === skip.plan_id && holds(s, finding, s.plan_id)));
   /** Whether this store keeps `skip`: never one whose plan's last day has passed (App offers no "Skip it" then). */
   const takes = (skip: Skip): boolean => isSkip(skip) && ours(skip) && current(skip);
   return {
     all: read,
     takes,
-    add: (skip: Skip): Skip[] => takes(skip) ? write([...read().filter(s => !same(s, skip)), skip]) : read(),
-    undo: (skip: Pick<Skip, "church" | "plan_id" | "key">): Skip[] => write(read().filter(s => !same(s, skip))),
+    /** `finding`: as the check shows it, so a skip kept by an earlier key goes too. */
+    add: (skip: Skip, finding?: Finding): Skip[] => takes(skip) ? write([...without(skip, finding), skip]) : read(),
+    undo: (skip: Pick<Skip, "church" | "plan_id" | "key">, finding?: Finding): Skip[] => write(without(skip, finding)),
     /**
      * After a live check of one church's plan, that plan's skips that no longer hold are forgotten for good, so one never
      * hides again when the facts change back. One whose finding the check shows with other facts, after a current check
@@ -162,15 +192,15 @@ export function skipMemory(store: KeyValueStore, today: () => string, example = 
      * a check read whole (`checkedWhole`), for what it didn't read isn't gone. Other plans' and churches' are kept, and a
      * saved copy of a check forgets nothing.
      */
-    settle(church: string, brief: Pick<SundayBrief, "plan" | "findings" | "mode" | "stale" | "partial" | "background_checks_unfinished" | "sources">): Skip[] {
+    settle(church: string, brief: Pick<SundayBrief, "plan" | "findings" | "hidden" | "mode" | "stale" | "partial" | "background_checks_unfinished" | "sources">): Skip[] {
       const all = read();
       if (brief.mode !== "live") return all;
       const whole = checkedWhole(brief), current = !brief.stale && brief.sources.failed.length === 0;
       const seen = (f: Finding) => current && !(f.kind === "background-check" && brief.background_checks_unfinished);
       const next = all.filter(s => {
         if (s.church !== church || s.plan_id !== brief.plan.id) return true;
-        const f = brief.findings.find(x => x.key === s.key);
-        return f ? !seen(f) || skipPrint(f, brief.plan.id) === s.print : !whole;
+        const theirs = everyCard(brief).filter(x => cardKeys(x.key).includes(s.key));
+        return theirs.length ? theirs.some(f => !seen(f) || holds(s, f, brief.plan.id)) : !whole;
       });
       return next.length === all.length ? all : write(next);
     },

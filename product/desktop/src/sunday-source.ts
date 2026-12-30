@@ -2,11 +2,13 @@ import { invoke } from "@tauri-apps/api/core";
 import type { SundayCapture, SundayRules } from "../../../core/src/sunday-capture.js";
 import { backgroundCheckTeamIds } from "../../../core/src/kids-rules.js";
 import { checkInsEvent, formIdsForCheck } from "../../../core/src/church-reads/rules.js";
+import { checkRead } from "./checks-read.js";
 import { promise } from "./promises.js";
 import { onPhone } from "./phone.js";
 import { myDevice, onThisPhone } from "./phone-words.js";
 import { deviceStorage } from "./device-storage.js";
-import { RULES, rulesOf, SETTINGS, settingsOf, type Settings } from "./stored-values.js";
+import { churchUsed } from "./connection.js";
+import { RULES, rulesOf, SETTINGS, settingsOf, typedIn, type Settings } from "./stored-values.js";
 import { notRenewed, ORGANIZATION_UNCONFIRMED } from "./sunday-problem.js";
 export { defaultRules, type Settings } from "./stored-values.js";
 export { CHECK_REFUSED, ORGANIZATION_UNCONFIRMED, REFUSED, sundayProblem } from "./sunday-problem.js";
@@ -23,6 +25,8 @@ function planIdsOf(answer: unknown): string[] {
   const ids = Array.isArray(answer) ? answer.filter((p): p is string => typeof p === "string" && /^[1-9]\d{0,31}$/u.test(p)) : [];
   return ids.sort((a, b) => b.length - a.length || (a < b ? 1 : a > b ? -1 : 0)).slice(0, 1024);
 }
+/** A check native answered with, its names told at once (checks-read.ts). */
+const told = (capture: SundayCapture): SundayCapture => { checkRead({ capture }); return capture; };
 /** Native Sunday reads. Every read is a GET inside the native allowlist; nothing here can change Planning Center. */
 export const sundaySource = {
   /**
@@ -35,14 +39,14 @@ export const sundaySource = {
     const kidsTeamIds = backgroundCheckTeamIds(rules);
     const formIds = formIdsForCheck(rules), checkinsEventId = checkInsEvent(rules);
     return invoke<SundayCapture>("check_sunday", { serviceTypeId, planId, ...(kidsTeamIds.length ? { kidsTeamIds } : {}), ...(formIds ? { formIds } : {}),
-      ...(checkinsEventId ? { checkinsEventId } : {}) });
+      ...(checkinsEventId ? { checkinsEventId } : {}) }).then(told);
   },
   /** Choosing the Sunday in setup: the church's service types, then one type's upcoming plans. Nothing is saved natively. */
   serviceTypes: () => invoke<Choices<ServiceTypeChoice>>("list_service_types"),
   upcomingPlans: (serviceTypeId: string) => invoke<Choices<PlanChoice>>("list_upcoming_plans", { serviceTypeId }),
   /** Saved recordings are bound to one organization; another org's recordings are never listed or loaded. */
   recordings: (organization: string) => invoke<RecordingSummary[]>("list_sunday_recordings", { organization }),
-  loadRecording: (organization: string, pathId: string) => invoke<SundayCapture>("load_sunday_recording", { organization, pathId }),
+  loadRecording: (organization: string, pathId: string) => invoke<SundayCapture>("load_sunday_recording", { organization, pathId }).then(told),
   deleteRecordings: (organization: string) => invoke<void>("delete_sunday_recordings", { organization }),
   /**
    * Stop watching a service: every saved check that says it was of that service type, however old, and of those plans
@@ -67,15 +71,18 @@ export const sundaySource = {
 
 function save(key: string, value: unknown) { try { deviceStorage()?.setItem(key, JSON.stringify(value)); } catch { /* per-device convenience only */ } }
 const stored = (key: string) => { try { return deviceStorage()?.getItem(key); } catch { return null; } };
-export const loadSettings = () => settingsOf(stored(SETTINGS));
+/** Settings as kept, of the church used (what 0.18.1 kept may name one only typed); `loadTyped`: with the IDs in their own boxes. */
+export const loadSettings = () => churchUsed(settingsOf(stored(SETTINGS)));
+export const loadTyped = () => typedIn(stored(SETTINGS));
 /** As `loadSettings`, but null when they can't be read just now, storage blocked included (never the defaults in their
  *  place). */
 export const loadSettingsStrict = (): Settings | null => {
   let raw: string | null;
   try { const store = deviceStorage(); if (!store) return null; raw = store.getItem(SETTINGS); } catch { return null; }
-  return settingsOf(raw);
+  return churchUsed(settingsOf(raw));
 };
-export const saveSettings = (s: Settings) => save(SETTINGS, s);
+export const saveSettings = (s: Settings, typed: Settings = s) => save(SETTINGS, typed.organization === s.organization && typed.clientId === s.clientId ? s
+  : { ...s, typed: { clientId: typed.clientId, organization: typed.organization } });
 export const loadRules = () => rulesOf(stored(RULES));
 export const saveRules = (r: SundayRules) => save(RULES, r);
 

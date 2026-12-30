@@ -2,20 +2,21 @@
 // everything still open for the Sunday on screen, in one place, with what wasn't checked and when it
 // was read. Built only from the brief, the person's decisions and the rooms / follow-ups check the
 // Sunday page shows; names resolve on this Mac only. Read-only: decisions happen on the Sunday page.
-import { blockoutRoles, blockoutWhen, findingService, roleReasons, rolesUnchecked, rosterSummary, shownUncertainties, sundayShownCount, serviceOfTeam, unnumberedRoster, withServices,
+import { blockoutRoles, blockoutWhen, findingService, leadTime, leadWaiting, roleReasons, rolesUnchecked, rosterSummary, shownUncertainties, sundayShownCount, serviceOfTeam, unnumberedRoster, withServices,
   type Finding, type FindingServices, type SundayBrief, type TeamServices } from "../../../core/src/sunday-brief.js";
-import type { SundayOperations } from "../../../core/src/operations-capture.js";
+import { partsUnread, type SundayOperations } from "../../../core/src/operations-capture.js";
+import { joinLines } from "../../../core/src/kids-rules.js";
 import { applyDecisions, type SundayDecision } from "../../../core/src/sunday-decisions.js";
 import { includesSundayReady, scheduledSlots, type Scheduled } from "../../../core/src/harness/responsibilities.js";
 import { isTimeZone } from "../../../core/src/church-time.js";
 import { Icon } from "./icons.js";
-import { backgroundTitle, fewConfirmedTitle } from "./sunday-page.js";
+import { backgroundTitle, checkLimit, clock, fewConfirmedTitle, partNotChecked } from "./sunday-page.js";
 import { keptLines } from "./responsibility-words.js";
 import type { NoticedItem } from "./responsibility-runner.js";
 import { SUNDAY_WORDS, useDay, type DayWords } from "./day-words.js";
 import { dayName, DayName, OPEN_SERVICES, pageRef } from "./day-phrases.js";
 import { useAlsoOperations, useFindingServices, useTeamServices } from "./team-labels.js";
-import { withOthers } from "./services-merge.js";
+import { MANY_SERVICES, withOthers } from "./services-merge.js";
 
 type Names = Readonly<Record<string, string>>;
 const nameOf = (names: Names, id: string | undefined) => (id && Object.hasOwn(names, id) && names[id]) || "Someone on the team";
@@ -40,8 +41,10 @@ export function sundayReadyLine(found: Finding, names: Names, d: DayWords = SUND
       : f.notification === undefined && f.source ? `${f.source} doesn't say whether the request was sent.` : `${f.source ?? "Planning Center"} shows the request hasn't been sent.`}`;
     case "streak": return `${nameOf(names, f.person_id)} is scheduled ${f.sundays} weeks in a row. Your Church rules suggest a check-in.`;
     // Said with its own service, the role needs no day words (every service's, "your services").
-    case "lead-missing": return `No one is scheduled to lead ${pos}${serviceOfTeam(f.position?.team_id, services) ? "" : ` ${d.thisOne}`}.`;
-    case "lead-unverified": return `The scheduled lead for ${pos} couldn't be confirmed.`;
+    case "lead-missing": case "lead-unverified": {
+      const at = leadTime(f), when = at ? ` at ${clock(at.starts_at, zone)}` : "";
+      return f.kind === "lead-unverified" || leadWaiting(f) ? `The scheduled lead for ${pos}${when} couldn't be confirmed.` : `No one is scheduled to lead ${pos}${when || (serviceOfTeam(f.position?.team_id, services) ? "" : ` ${d.thisOne}`)}.`;
+    }
     // The kids rules read as on the Sunday page: which team, which time, and (on this Mac only) who.
     // In the service's own day words (it said "this Sunday" for every service), or none once said with its own service.
     case "too-few-confirmed": return fewConfirmedTitle(f, d, Boolean(serviceOfTeam(f.position?.team_id, services)), zone);
@@ -56,9 +59,14 @@ export function sundayReadyLine(found: Finding, names: Names, d: DayWords = SUND
   }
 }
 
-export function SundayReadyBrief({ brief, decisions = [], operations = null, names, onSunday }: {
+export interface SundayReady {
   brief: SundayBrief | null; decisions?: readonly SundayDecision[]; operations?: SundayOperations | null; names: Names; onSunday: () => void;
-}) {
+  /** The line Today says while the service waits for its next plan, in place of "hasn't been checked yet" (issue 229). */
+  waiting?: string | null;
+  /** What is said of each service watched that isn't counted, and whether one of them isn't read yet (today-page.tsx). */
+  notCounted?: readonly string[] | undefined; unread?: boolean;
+}
+export function SundayReadyBrief({ brief, decisions = [], operations = null, names, onSunday, waiting = null, notCounted = [], unread = false }: SundayReady) {
   const d = useDay();
   const services = useTeamServices();
   const findingNames = useFindingServices();
@@ -67,8 +75,11 @@ export function SundayReadyBrief({ brief, decisions = [], operations = null, nam
   const also = useAlsoOperations();
   if (!brief) return <div className="sunday-ready panel-sunken">
     <p className="bold">{readyTitle(d)}</p>
-    <p className="small">{DayName(d)} hasn't been checked yet, so this brief isn't here. Check it on {pageRef()}.</p>
+    <p className="small">{waiting ?? `${DayName(d)} hasn't been checked yet, so this brief isn't here. Check it on ${pageRef()}.`}</p>
   </div>;
+  // (Rooms or follow-ups a check set out to read and couldn't are a part not read too: Codex review 7, the sweep.)
+  const unreadOps = [operations, ...(also?.also ?? []).map(o => o.operations)].some(o => partsUnread(o).length > 0);
+  const limit = unread ? partNotChecked(MANY_SERVICES) : checkLimit(brief, d) ?? (brief.partial || unreadOps ? partNotChecked(d) : null);
   const view = applyDecisions(brief, decisions);
   const open = view.items.filter(i => i.state !== "resolved");
   const decide = open.filter(i => i.finding.tone === "decision"), looks = open.filter(i => i.finding.tone === "look");
@@ -90,8 +101,8 @@ export function SundayReadyBrief({ brief, decisions = [], operations = null, nam
   };
   const setAside = (brief.hidden?.length ?? 0) + (operations?.hidden?.length ?? 0) + (also?.also ?? []).reduce((n, o) => n + (o.operations?.hidden?.length ?? 0), 0);
   const others = [...lines(operations, also?.first ?? null, true), ...(also?.also ?? []).flatMap(o => lines(o.operations, o.service, false))];
-  const unchecked = also ? [...new Set([...brief.not_checked, ...(operations?.not_checked ?? []), ...also.also.flatMap(o => o.operations?.not_checked ?? [])])]
-    : [...brief.not_checked, ...(operations?.not_checked ?? [])];
+  const unchecked = also ? joinLines([{ not_checked: notCounted }, brief, operations, ...also.also.map(o => o.operations)]).not_checked
+    : [...notCounted, ...brief.not_checked, ...(operations?.not_checked ?? [])];
   const list = (lines: string[]) => <ul className="list">{lines.map(l => <li key={l}><Icon name="dot" small />{l}</li>)}</ul>;
   return <section className="sunday-ready" aria-label={readyTitle(d)}>
     {/* Several services at once (services-merge.ts MANY_SERVICES): no one plan's date is said for all of them. */}
@@ -99,6 +110,10 @@ export function SundayReadyBrief({ brief, decisions = [], operations = null, nam
     {brief.mode === "fictional" && <p className="small">Fictional example. No church data is shown.</p>}
     {/* Never "nothing needs a decision" where the system shares no number needed (Breeze, round 5). */}
     {unnumberedRoster(brief) && !counts.decisions ? <p className="small">{rosterSummary(unnumberedRoster(brief)!)} {brief.source ?? "The church system"} doesn't share how many people each role needs, so Ozzie can't say whether {d.thisOne} is covered.
+      {counts.looks ? ` ${counts.looks} ${counts.looks === 1 ? "is" : "are"} worth a look.` : ""}
+      {counts.resolved ? ` You resolved ${counts.resolved} yourself.` : ""}{setAside ? ` ${setAside} hidden by you.` : ""}</p>
+    // Nor while another service isn't read yet, or one was read in part or long ago, as Today's calm line says it.
+    : limit && !counts.decisions ? <p className="small">{limit}
       {counts.looks ? ` ${counts.looks} ${counts.looks === 1 ? "is" : "are"} worth a look.` : ""}
       {counts.resolved ? ` You resolved ${counts.resolved} yourself.` : ""}{setAside ? ` ${setAside} hidden by you.` : ""}</p>
     : <p className="small">{counts.decisions ? `${counts.decisions === 1 ? "One thing needs" : `${counts.decisions} things need`} a decision` : "Nothing needs a decision"}
@@ -147,16 +162,15 @@ export function briefingPreviewTimes(r: Scheduled & { zone?: string | null }, no
 
 /**
  * "Preview this briefing": what the morning briefing will include on its next run, from Ozzie's last check. Nothing is
- * read or sent to make it. When the next run isn't Thursday's, it also shows the Sunday Ready brief Thursday's will carry.
+ * read or sent to make it. When the next run isn't Thursday's, it also shows the Sunday Ready brief Thursday's will carry:
+ * that very brief, from all it is given (`SundayReady`), so the preview never says what Thursday's wouldn't.
  */
-export function BriefingPreview({ next, thursday, zone, brief, decisions = [], operations = null, names, onSunday }: {
-  next: string | null; thursday: string | null; zone: string; brief: SundayBrief | null; decisions?: readonly SundayDecision[];
-  operations?: SundayOperations | null; names: Names; onSunday: () => void;
-}) {
+export function BriefingPreview({ next, thursday, zone, ...sundayReady }: { next: string | null; thursday: string | null; zone: string } & SundayReady) {
+  const { brief } = sundayReady;
   const d = useDay();
   const fullBrief = `the full “${readyTitle(d)}” brief`;
   const nextIsThursday = next !== null && thursday !== null && next === thursday;
-  const ready = <SundayReadyBrief brief={brief} decisions={decisions} operations={operations} names={names} onSunday={onSunday} />;
+  const ready = <SundayReadyBrief {...sundayReady} />;
   return <section className="briefing-preview" aria-label="Briefing preview">
     <p className="bold">{next ? `Next briefing: ${zoned(next, zone)}` : "No briefing is scheduled right now"}</p>
     <p className="small">It brings together what still needs you before {dayName(d)}, and anything that came up overnight.

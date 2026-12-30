@@ -1,12 +1,14 @@
 // Structured answers (review 2026-11-14 section C): the model only chooses fact ids, and Ozzie writes the answer on
 // this Mac from fixed sentences, in its own order, with drafts only ever the drafting tool's text. Fictional data.
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { AgentStepReply, AgentStepRequest, ModelStep, ToolEnvelope } from "../../src/harness/contract.js";
 import { bundledSkills } from "../../src/harness/bundled-skills.js";
 import {
-  ALSO_ON_SUNDAY, alsoOnPage, backgroundSentence, BACKGROUND_OFF, BACKGROUND_ON_FILE, BACKGROUND_UNCONFIRMED, chosenSources, composeAnswer, DECISION_QUESTION, decisionsLeftOut, DRAFT_INTRO, isDecisionQuestion, KEPT_HERE,
-  kidsAnswer, kidsQuestion, kidsWording, MEMBERS_UNREAD, NO_KIDS_TEAM, NOBODY_SCHEDULED, nobodyScheduled, NOTHING_OPEN, ON_SUNDAY, onPage, openDecisions, setAside, NOT_COVERED_MORE, CANT_TELL, NOT_FREE, NOT_RANKED, NOTHING_TO_DECIDE,
+  ALSO_ON_SUNDAY, alsoOnPage, backgroundSentence, BACKGROUND_OFF, BACKGROUND_ON_FILE, BACKGROUND_UNCONFIRMED, chosenSources, composeAnswer, DECISION_QUESTION, decisionsLeftOut, DRAFT_INTRO, followUpsAnswer, isDecisionQuestion, KEPT_HERE,
+  kidsAnswer, kidsQuestion, kidsWording, KIDS_MEMBERS_UNREAD, MEMBERS_UNREAD, NO_KIDS_TEAM, NOBODY_SCHEDULED, nobodyScheduled, NOTHING_IN_WHAT_WAS_READ, NOTHING_OPEN, ON_SUNDAY, onPage, openDecisions, setAside, NOT_COVERED_MORE, CANT_TELL, NOT_FREE, NOT_RANKED, NOTHING_TO_DECIDE, composeFacts,
 } from "../../src/harness/compose.js";
+import { anyoneAcross } from "../../src/kids-rules.js";
 import { envelopeProblems } from "../../src/harness/fixed.js";
 import { Harness } from "../../src/harness/index.js";
 import { HarnessSession, restoreLabels, showTimes } from "../../src/harness/session.js";
@@ -18,9 +20,10 @@ import { buildSundayBrief, sundayShownCount, type Finding } from "../../src/sund
 import { sundayOperations } from "../../src/operations-capture.js";
 import { dayWords, SUNDAY_WORDS, UNKNOWN_WORDS, type DayWords } from "../../src/service-day.js";
 import { wednesdayWithEverything } from "../fixtures/service-days/wednesday.js";
-import type { CorrectionEntry } from "../../src/finding-feedback.js";
+import { briefTarget, followUpTarget, roomTarget, type CorrectionEntry } from "../../src/finding-feedback.js";
 import { applyDecisions, decide } from "../../src/sunday-decisions.js";
-import { allEnvelopes, crowded, FIXTURES, FRESH, harnessData, KIDS_RULES, LEAD_RULES, RULES } from "./fixtures.js";
+import { choiceOf, KEPT_EVERY, kidsAsks } from "./kids-questions.js";
+import { allEnvelopes, crowded, FIXTURES, FRESH, harnessData, KIDS_RULES, LEAD_RULES, RULES, twoServices } from "./fixtures.js";
 
 const skills = await bundledSkills();
 const signal = new AbortController().signal;
@@ -432,12 +435,18 @@ describe("every fact every tool gives has a sentence", () => {
 
 describe("a sentence two tools both give is said once", () => {
   it("drops a need repeated at the start of a fuller sentence, and an exact repeat", () => {
-    const evidence = [
-      { tool: "sunday.open_needs", payload: { needs: [{ fact: "f1", kind: "needs people", role: "[Role 1]", time: { starts_at: "[Time 1]" }, remaining: 1, confirmed: ["[Person 1]"] }] } },
-      { tool: "sunday.who_could_help", payload: { times: [{ fact: "f2", role: "[Role 1]", time: { starts_at: "[Time 1]" }, remaining: 1 }, { fact: "f3", role: "[Role 1]", time: { starts_at: "[Time 1]" }, remaining: 1 }] } },
-    ] as unknown as ToolEnvelope[];
-    const c = composeAnswer('{"answer":"facts","facts":["f1","f2","f3"]}', evidence);
-    expect(c.paragraphs).toEqual(["[Role 1] at [Time 1] still needs 1 more person, by Planning Center's count. Already confirmed: [Person 1]."]);
+    const row = (fact: string) => ({ fact, role: "[Role 1]", time: { starts_at: "[Time 1]" }, remaining: 1 });
+    const fuller = { tool: "sunday.open_needs", payload: { needs: [{ ...row("f1"), kind: "needs people", confirmed: ["[Person 1]"] }] } };
+    const help = (...facts: string[]) => ({ tool: "sunday.who_could_help", payload: { times: facts.map(row) } });
+    const said = (...evidence: unknown[]) => composeAnswer('{"answer":"facts","facts":["f1","f2","f3"]}', evidence as ToolEnvelope[]).paragraphs;
+    const once = ["[Role 1] at [Time 1] still needs 1 more person, by Planning Center's count. Already confirmed: [Person 1]."];
+    // The same need looked up twice.
+    expect(said(fuller, help("f2"), help("f3"))).toEqual(once);
+    // Two rows of one result that read the same are two openings (Codex review 11, #M1): the longer line says one of them.
+    expect(said(fuller, help("f2", "f3"))).toEqual([...once, "[Role 1] at [Time 1] still needs 1 more person, by Planning Center's count."]);
+    // And where both results hold both, each is said in the longer words, never four times.
+    const twice = { tool: "sunday.open_needs", payload: { needs: ["f1", "f4"].map(f => ({ ...row(f), kind: "needs people", confirmed: ["[Person 1]"] })) } };
+    expect(composeAnswer('{"answer":"facts","facts":["f1","f4","f2","f3"]}', [twice, help("f2", "f3")] as unknown as ToolEnvelope[]).paragraphs).toEqual([...once, ...once]);
   });
 });
 
@@ -455,6 +464,8 @@ function allCleared(): SundayCapture {
     attributes: { status: "complete_clear", current: true, expires_on: null }, relationships: { person: { data: { type: "Person", id: r.people_person_id } } } }] } } : r);
   return c;
 }
+/** A check as HarnessData `captures` holds it, of a service with this name. */
+const of = (capture: SundayCapture, service: string | null = null) => ({ service, capture });
 /** The brief with these findings set aside by Church rules ("This isn't right"), as buildSundayBrief moves them. */
 function setAsideIn(data: HarnessData, pick: (f: Finding) => boolean): HarnessData {
   const brief = data.brief!;
@@ -470,6 +481,97 @@ async function local(typed: string, data = kidsData(), macZone = "America/New_Yo
   const restore = (t: string) => restoreLabels(t, tools.session, { names: data.capture!.names, organization: data.capture!.organization, timeZone: data.brief!.time_zone, macZone });
   return { ...out, restored: out.paragraphs.map(t => out.fill(restore(t))), tools };
 }
+
+describe("a background check question about one team or one service (Codex review 5)", () => {
+  const cleared = () => harnessData({ mode: "live", rules: KIDS_RULES, capture: allCleared() });
+  const without = (outcome: string, ...collections: string[]) => { const c = allCleared(); c.reads = c.reads.map(r => collections.includes(r.collection) ? { ...r, outcome, body: undefined } as unknown as typeof r : r); return c; };
+  const about = async (data: HarnessData, teams: readonly string[], scope: readonly string[] = []) => {
+    const q = { ...kidsQuestion("Any background check problems?", data)!, teams: [...teams] };
+    return kidsAnswer(new HarnessTools(data, new HarnessSession(), { now: () => FRESH }), q, signal, scope);
+  };
+  it("never says every kids team is fine from one team's checks, with something found on another (H5)", async () => {
+    const data = kidsData(), found = data.brief!.findings.filter(f => f.kind === "background-check").map(f => f.position?.team_id);
+    // Something found on the nursery alone: a question about the other kids team says nothing of "everyone".
+    const nurseryOnly = { ...data, brief: { ...data.brief!, findings: data.brief!.findings.filter(f => f.kind !== "background-check" || f.position?.team_id === TEAMS.nursery) } };
+    expect(found).toContain(TEAMS.nursery);
+    expect((await about(nurseryOnly, [TEAMS.lyrics])).paragraphs).toEqual([BACKGROUND_UNCONFIRMED]);
+    // Set aside there is found there too.
+    expect((await about(setAsideIn(nurseryOnly, f => f.kind === "background-check"), [TEAMS.lyrics])).paragraphs).toEqual([BACKGROUND_UNCONFIRMED]);
+    expect((await about(cleared(), [TEAMS.lyrics])).paragraphs).toEqual([BACKGROUND_ON_FILE]);
+    // Nobody on the team asked about is not nobody on any.
+    const nobodyThere = allCleared();
+    nobodyThere.reads = nobodyThere.reads.map(r => r.collection === "team_members" ? { ...r, body: { data: (r.body!.data as { relationships: { team: { data: { id: string } } } }[]).filter(p => p.relationships.team.data.id !== TEAMS.lyrics) } } as unknown as typeof r : r);
+    expect((await about(harnessData({ mode: "live", rules: KIDS_RULES, capture: nobodyThere }), [TEAMS.lyrics])).paragraphs).toEqual([BACKGROUND_ON_FILE]);
+  });
+  it("says what one service named didn't read from its own check, never another's (M4)", async () => {
+    const [FIRST, SECOND] = ["Canary Weekend Service", "Canary Youth Night"], unread = without("timeout", "team_members");
+    const data = { ...cleared(), captures: [of(allCleared(), FIRST), of(unread, SECOND)] };
+    const teams = [TEAMS.nursery, TEAMS.lyrics];
+    expect((await about(data, teams, [FIRST])).gaps).not.toContain(MEMBERS_UNREAD);
+    expect((await about(data, teams, [SECOND])).gaps).toContain(MEMBERS_UNREAD);
+    // (Of both, one's background checks were made: Codex review 32, #2.)
+    expect((await about(data, teams)).gaps).toEqual(expect.arrayContaining([KIDS_MEMBERS_UNREAD]));
+    // A service watched that isn't read yet says nothing of the one named; "everyone" still waits for it.
+    const waiting = await about({ ...cleared(), captures: [of(allCleared(), FIRST)], unread: true }, teams, [FIRST]);
+    expect(waiting.gaps).not.toContain(MEMBERS_UNREAD);
+    expect(waiting.paragraphs).toEqual([BACKGROUND_UNCONFIRMED]);
+    // One named that is among none of those held (its day passed while it was asked, or it was never read) isn't read (Codex review 6, H4).
+    expect((await about({ ...cleared(), captures: [of(allCleared(), FIRST)] }, teams, [SECOND])).gaps).toContain(MEMBERS_UNREAD);
+  });
+  it("never says background checks, or kids teams, weren't checked at all when another service's were (Codex review 32, #2)", async () => {
+    const teams = [TEAMS.nursery, TEAMS.lyrics], NOT_AT_ALL = /weren't (?:checked|part of this check)/u, WHY = "Background checks weren't part of this check. Check Planning Center again to include them.";
+    // Two services, as the app joins them: the first read whole, with a check missing; `other` isn't.
+    const both = (other: SundayCapture, first = nurseryVolunteer()) => {
+      const one = harnessData({ mode: "live", rules: KIDS_RULES, capture: first }), two = harnessData({ mode: "live", rules: KIDS_RULES, capture: other });
+      return { ...one, captures: [of(first), of(other)], brief: { ...one.brief!, not_checked: [...new Set([...one.brief!.not_checked, ...two.brief!.not_checked])], partial: true as const } } as HarnessData;
+    };
+    const never = nurseryVolunteer(); never.reads = never.reads.filter(r => r.collection !== "people_background_checks");
+    const cut = nurseryVolunteer(); cut.reads = cut.reads.map(r => r.collection === "team_members" ? { ...r, outcome: "truncated" } : r);
+    const noPeople = nurseryVolunteer(); noPeople.reads = noPeople.reads.map(r => r.collection === "people_background_checks" ? { ...r, outcome: "not-requested", body: undefined } as unknown as typeof r : r);
+    const decided = async (data: HarnessData) => openDecisions(new HarnessTools(data, new HarnessSession(), { now: () => FRESH }), signal);
+    for (const [other, says] of [[without("timeout", "team_members"), KIDS_MEMBERS_UNREAD], [cut, KIDS_MEMBERS_UNREAD], [never, BACKGROUND_UNCONFIRMED], [noPeople, BACKGROUND_UNCONFIRMED]] as const) {
+      for (const data of [both(other), { ...both(other), unread: true }]) {
+        expect(data.brief!.not_checked.join(" ")).toMatch(NOT_AT_ALL);
+        for (const said of [await about(data, teams), await decided(data)]) {
+          expect(said.paragraphs.join(" ")).toMatch(/background check/u);
+          expect(said.gaps.join(" ")).not.toMatch(NOT_AT_ALL);
+          expect(said.gaps).toContain(says);
+        }
+      }
+    }
+    // One not read at all, beside one that was: the same.
+    expect((await about({ ...kidsData(), captures: [of(nurseryVolunteer())], unread: true }, teams)).gaps).toEqual([KIDS_MEMBERS_UNREAD]);
+    // Both read in part, with each one's background checks made.
+    expect((await about(both(cut, cut), teams)).gaps).toEqual([KIDS_MEMBERS_UNREAD]);
+    // Where none was made, it is still said so, and what to do.
+    expect((await about(both(never, never), teams)).gaps).toContain(WHY);
+    expect((await about(both(without("timeout", "team_members"), without("timeout", "team_members")), teams)).gaps).toContain(MEMBERS_UNREAD);
+  });
+  it("confirms everyone's background check by the reads that rests on alone, and says once when it can't (Codex review 34, #2, #3)", async () => {
+    const teams = [TEAMS.nursery, TEAMS.lyrics];
+    const decided = (data: HarnessData) => openDecisions(new HarnessTools(data, new HarnessSession(), { now: () => FRESH }), signal);
+    const live = (capture: SundayCapture) => harnessData({ mode: "live", rules: KIDS_RULES, capture });
+    const lost = (collection: string, outcome = "timeout") => { const c = allCleared(); c.reads = c.reads.map(r => r.collection === collection ? { ...r, outcome, body: undefined } as unknown as typeof r : r); return c; };
+    // Someone's blockouts, other schedules, or the open roles not read: nothing to do with a background check, though the check isn't whole.
+    for (const collection of ["person_blockouts", "person_schedules", "needed_positions"]) {
+      const data = live(lost(collection));
+      expect(data.capture!.reads.some(r => r.collection === collection), collection).toBe(true);
+      expect((await about(data, teams)).paragraphs, collection).toEqual([BACKGROUND_ON_FILE]);
+      const all = await decided(data);
+      expect(all.paragraphs, collection).toContain(BACKGROUND_ON_FILE);
+      expect([...all.paragraphs, ...all.gaps], collection).not.toContain(BACKGROUND_UNCONFIRMED);
+      expect(all.paragraphs, collection).not.toContain(NOTHING_OPEN);
+    }
+    // What it does rest on: who is scheduled, when, and each one's own background checks, one person's among them.
+    const one = allCleared(), first = one.reads.findIndex(r => r.collection === "people_background_checks");
+    one.reads = one.reads.map((r, i) => i === first ? { ...r, outcome: "timeout", body: undefined } as unknown as typeof r : r);
+    const gone = allCleared(); gone.reads = gone.reads.filter((_, i) => i !== first);
+    const never = allCleared(); never.reads = never.reads.filter(r => r.collection !== "people_background_checks");
+    for (const data of [live(lost("team_members")), live(lost("plan_times")), live(one), live(gone), { ...live(allCleared()), captures: [of(allCleared()), of(never)], brief: { ...live(allCleared()).brief!, not_checked: live(never).brief!.not_checked } } as HarnessData]) {
+      for (const said of [await about(data, teams), await decided(data)]) expect([...said.paragraphs, ...said.gaps].filter(l => l === BACKGROUND_UNCONFIRMED)).toHaveLength(1);
+    }
+  });
+});
 
 describe("why “Is the nursery ready for Sunday?” wasn't answered in the release app", () => {
   it("reached the model with no label for the nursery and without the background check, so no fact it could choose answered it", async () => {
@@ -507,6 +609,120 @@ describe("kids teams and background checks, answered on this Mac without the AI"
     // Without kids rules a kids word still answers here, for the teams it names; any other question goes to Ask.
     expect(kidsQuestion("Is the nursery ready?", kidsData(RULES))).toMatchObject({ teams: [TEAMS.nursery], marked: false });
     expect(kidsQuestion("Is Greeter ready?", kidsData(RULES))).toBeNull();
+  });
+
+  it("asks about one team where \"kids roles\" are said of it (Codex review 11, #M2)", () => {
+    const data = kidsData();
+    const teams = (typed: string) => kidsQuestion(typed, data)?.teams;
+    for (const typed of ["Are the kids roles in Nursery covered?", "How is the kids team Nursery?", "Are the kids in Nursery covered?", "Are the Nursery kids roles covered?",
+      "Are the nursery's kids roles filled?", "Are the kids' roles for our Nursery covered?", "Are the kids roles covered in the Nursery?",
+      "Are the kids roles covered? How is Nursery?"]) expect(teams(typed), typed).toEqual([TEAMS.nursery]);
+  });
+
+  it("is about the team it names, whatever it says of its volunteers, services, times or spots (Codex review 13, #M5)", () => {
+    const names = ["Nursery", "Preschool", "First Steps", "Kids Check-In", "Toddlers 1"];
+    const id = (i: number) => `900${i}`;
+    const base = kidsData(), data = { ...base, brief: { ...base.brief!, findings: [], positions: [] }, rules: { ...RULES, kidsTeams: names.map((name, i) => ({ team_id: id(i), min_confirmed: 1, name })) } };
+    const teams = (typed: string) => kidsQuestion(typed, data)?.teams;
+    const one = [
+      ["Does Nursery have all its volunteers?", 0], ["Is Nursery covered at every service time?", 0], ["Does the nursery have all the volunteers it needs?", 0],
+      ["Are all of the Nursery volunteers confirmed?", 0], ["Is Nursery covered at all service times?", 0], ["Is every spot in Nursery filled?", 0], ["Are all spots taken in the nursery?", 0],
+      ["Is there anyone for each service in Nursery?", 0], ["Does Preschool have enough people at every time?", 1], ["Is First Steps covered each week?", 2],
+      ["Do we have all the helpers for Preschool?", 1], ["Are all the leaders for Nursery confirmed?", 0], ["Does Nursery have every volunteer it asked for?", 0],
+      ["Has each volunteer in Nursery answered?", 0], ["Are all of First Steps' kids spots covered?", 2], ["Is Toddlers 1 short for any of the services?", 4],
+      ["Are the kids in Nursery covered for all services?", 0], ["Does the kids team Nursery have all its people?", 0], ["Is each kids volunteer in Nursery confirmed?", 0],
+      ["Do all the kids volunteers in Preschool have background checks?", 1], ["Are all the kids workers in Nursery cleared?", 0], ["Are all the kids in Toddlers 1 covered?", 4],
+      ["Are all kids spots in Nursery filled?", 0], ["Is every class in Nursery staffed?", 0], ["Are all the rooms in First Steps covered?", 2], ["Are all the nursery teams ready?", 0],
+      ["Is there someone else for every service in the nursery?", 0], 
+      ["Is Preschool ready, with all times covered?", 1], ["I'd like to know if every Nursery spot is filled", 0], ["Have all the people in Nursery answered?", 0],
+      // (Review 16, #6 and #7: no kids teams as such in these, so the team they name.)
+      ["How about each class, Nursery included?", 0], ["Are all the classes staffed, not just Nursery?", 0], ["Is every room covered, Nursery too?", 0], ["Are all areas of kids ministry ready? Is Preschool?", 1],
+      ["Is Preschool full, and how are the others?", 1], ["Nursery and the rest?", 0], ["Is First Steps staffed, and all of them?", 2], ["Are kids roles covered in areas like the nursery?", 0], ["Nursery: and all the others?", 0],
+      ["Are the Toddlers 1 volunteers all confirmed?", 4], ["Is all of Preschool covered?", 1], ["Is every team slot in Nursery filled?", 0], ["Do the kids in Nursery all have someone?", 0],
+      ["Is the nursery team ready, all of it?", 0], ["Are all the kids covered in Nursery?", 0], ["Is every single spot in Nursery filled?", 0], ["Is every one of the Nursery volunteers confirmed?", 0],
+    ] as const;
+    expect(one.filter(([typed, i]) => JSON.stringify(teams(typed)) !== JSON.stringify([id(i)])).map(([typed]) => typed)).toEqual([]);
+  });
+
+  it("a question that names a kids team is about it (Codex review 15, #7)", () => {
+    const names = ["Nursery", "Preschool", "First Steps"], base = kidsData();
+    const data = { ...base, brief: { ...base.brief!, findings: [], positions: [] }, rules: { ...RULES, kidsTeams: names.map((name, i) => ({ team_id: `900${i}`, min_confirmed: 1, name })) } };
+    const own: readonly (readonly [string, ...string[]])[] = [
+      ["Have the Nursery volunteers answered, all of them?", "Nursery"], ["Are the Nursery volunteers ready, especially the Nursery leaders?", "Nursery"],
+      ["Are all of the Nursery helpers confirmed?", "Nursery"], ["Is every Nursery volunteer confirmed?", "Nursery"],
+      ["Are the Nursery volunteers confirmed, and the others?", "Nursery"], ["Have the volunteers in Nursery answered, and the rest?", "Nursery"],
+      ["Is Nursery staffed at both services, all of them?", "Nursery"], ["Are the Nursery spots filled, all of them?", "Nursery"],
+      ["Are the Nursery leaders confirmed, particularly the Nursery leader at 9:00?", "Nursery"], ["Is Nursery short of helpers besides the Nursery leaders?", "Nursery"],
+      ["Who on the Nursery team has said yes, and who are the others?", "Nursery"], ["Have the people in First Steps replied, all of them?", "First Steps"],
+      ["Are the Preschool workers confirmed, except the Preschool leaders?", "Preschool"], ["Is the Nursery team ready, other than the Nursery leaders?", "Nursery"],
+      ["Do the Nursery volunteers like Nursery?", "Nursery"], ["Are the helpers for Nursery confirmed, all of them?", "Nursery"],
+      ["How is it looking this week, especially Nursery?", "Nursery"], ["Are the Nursery team's volunteers confirmed, all of them?", "Nursery"],
+      ["Are the Nursery kids covered, especially by the Nursery leaders?", "Nursery"], ["Is Preschool covered along with Nursery?", "Nursery", "Preschool"],
+      // (Review 16, #6 and #7: no kids teams as such in these.)
+      ["Is Nursery ready, and the others?", "Nursery"], ["Is Nursery covered, and the rest?", "Nursery"], ["Are the kids volunteers confirmed, especially in Nursery?", "Nursery"], ["Who is short besides Nursery?", "Nursery"],
+      ["Does Nursery have enough people, and the others?", "Nursery"], ["Is Nursery short of volunteers, and the rest?", "Nursery"], ["Which teams other than Nursery still need helpers?", "Nursery"],
+      ["Have all of them in Nursery answered?", "Nursery"], ["Are all of them confirmed in Nursery?", "Nursery"], ["Is Nursery's team ready, especially Nursery's leaders?", "Nursery"],
+    ];
+    const asked = (typed: string) => [typed, ...(kidsQuestion(typed, data)?.teams ?? []).map(t => names[Number(t.slice(-1))]!)];
+    expect(own.map(([typed]) => asked(typed))).toEqual(own.map(q => [...q]));
+  });
+
+  it("words that only say what kind of role it is name no other team beside a kids team (Codex reviews 17, #8 and 18, part A, M1)", () => {
+    const base = kidsData(), role = (team_id: string, name: string) => ({ team_id, name, remaining: 1, pending: 0, lead: "not-required" as const });
+    const data = (kids: Record<string, string | null>, positions: [string, string][]) => ({ ...base, brief: { ...base.brief!, findings: [], positions: positions.map(p => role(...p)) },
+      rules: { ...RULES, kidsTeams: Object.entries(kids).map(([team_id, name]) => ({ team_id, min_confirmed: 1, ...(name ? { name } : {}) })) } });
+    const teams = (typed: string, d: ReturnType<typeof data>) => kidsQuestion(typed, d)?.teams ?? null;
+    // (Whether or not the Church rules keep a name for the kids team itself.)
+    for (const name of [null, "Nursery"]) for (const [lead, typed] of [data({ 9000: name }, [["9000", "Nursery Team Lead"], ["800", "Team Lead"], ["801", "Greeter"], ["802", "Greeter Host"], ["9000", "Nursery Greeter"]])].flatMap(d => ["Is the nursery team lead covered?", "Is the Nursery's team lead covered?", "Who could be the nursery team lead?"].map(q => [d, q] as const))) expect(teams(typed, lead), typed).toEqual(["9000"]);
+    const lead = data({ 9000: null }, [["9000", "Nursery Team Lead"], ["800", "Team Lead"], ["801", "Greeter"], ["802", "Greeter Host"], ["9000", "Nursery Greeter"]]);
+    // Asked about beside it, it is: Ask answers. (Not "team lead", which only says what kind of role it is: Codex review 18, part A, M1.)
+    expect(teams("Is the nursery team lead covered, and the team lead?", lead)).toEqual(["9000"]);
+    for (const typed of ["Is Nursery covered, and the greeter?", "Are the greeter and the nursery greeter covered?", "Is the nursery greeter covered?"]) expect(teams(typed, lead), typed).toBeNull();
+    // Words that only say what kind of role it is name no other team beside kids or a kids team (Codex review 18, part A, M1)...
+    for (const name of [null, "Nursery"]) for (const kind of ["Team Lead", "Team Leader", "Volunteer Leader", "Team Helper", "Lead Volunteer"]) {
+      const d = data({ 9000: name, 9001: "Preschool" }, [["9000", "Nursery"], ["9001", kind], ["800", kind], ["801", "Greeter"]]), k = kind.toLowerCase();
+      for (const typed of [`Who could be the ${k} for Nursery?`, `Is there a ${k} in the nursery?`, `Nursery: who is the ${k}?`, `Does the nursery have its ${k}?`]) expect(teams(typed, d), typed).toEqual(["9000"]);
+      expect(teams(`Who could be the ${k} for the kids?`, d)).toEqual(["9000", "9001"]);
+      expect(teams(`Who could be the ${k} for Nursery, or a greeter?`, d)).toBeNull();
+      // ... and alone they name whose it is, as before: another team's too, so Ask answers.
+      expect(teams(`Is the ${k} covered?`, d)).toBeNull();
+      expect(kidsQuestion(`Who could be the ${k} for Nursery?`, { ...d, rules: RULES })?.teams).toEqual(["9000"]);
+    }
+    // (A kids team's name of such words alone names every one: it has no word of its own.)
+    for (const d of [data({ 9000: "Kids Helpers", 9001: "Nursery" }, [["800", "Team Helper"]]), data({ 9000: null, 9001: "Nursery" }, [["9000", "Kids Helpers"], ["800", "Team Helper"]])]) {
+      expect(teams("Are the Kids Helpers covered?", d)).toEqual(["9000", "9001"]);
+      expect(teams("Who could be a team helper in the nursery?", d)).toEqual(["9001"]);
+    }
+  });
+
+  it("which kids teams a question is about is what version 0.18.1's own code chose (Codex review 22, #3, #4)", () => {
+    // (kids-questions-0181.json: its choices, recorded once from its real code, one letter for each question.)
+    const { chose } = JSON.parse(readFileSync(new URL("./kids-questions-0181.json", import.meta.url), "utf8")) as { chose: string[] }, wrong: string[] = [];
+    let i = 0;
+    for (const { setup, data, questions } of kidsAsks(KEPT_EVERY)) {
+      const kept = chose[i++]!;
+      expect(kept, setup).toHaveLength(questions.length);
+      questions.forEach((q, k) => { const now = choiceOf(data, kidsQuestion(q, data)); if (now !== kept[k]) wrong.push(`${setup} ${q}: ${now}, and 0.18.1 ${kept[k]}`); });
+    }
+    expect(i).toBe(chose.length);
+    expect(wrong.slice(0, 5)).toEqual([]);
+  });
+
+  it("a number that says how many, or letters with \"through\" between, leave no team out (Codex review 22, #3, #4)", async () => {
+    // Two confirmed on the first and last, one where two are asked for on the other.
+    const about = async (names: readonly string[], short: string, typed: string) => {
+      const c = nov22Capture(), row = c.reads.find(r => r.collection === "team_members")!, one = (row.body!.data as Record<string, unknown>[])[0]!;
+      const on = names.flatMap((name, i) => Array.from({ length: name === short ? 1 : 2 }, (_, k) => ({ ...one, id: `8${i}${k}`, attributes: { ...one["attributes"] as object, status: "C", team_position_name: name },
+        relationships: { ...one["relationships"] as object, person: { data: { type: "Person", id: `7${i}${k}` } }, team: { data: { type: "Team", id: `90${i}` } } } })));
+      c.reads = c.reads.map(r => r.collection === "team_members" ? { ...r, body: { data: on } } as unknown as typeof r : r.collection === "needed_positions" ? { ...r, body: { data: [] } } as unknown as typeof r : r);
+      const out = (await local(typed, harnessData({ mode: "live", capture: c, rules: { ...RULES, kidsBackgroundChecks: false, kidsTeams: names.map((name, i) => ({ team_id: `90${i}`, min_confirmed: 2, name })) } })))!;
+      return out.restored.join("\n");
+    };
+    for (const [names, short, typed] of [[["Nursery 1", "Nursery 2"], "Nursery 2", "Is the nursery one person short?"], [["Kids A Helpers", "Kids B", "Kids C"], "Kids B", "Are Kids A through C covered?"]] as const) {
+      const said = await about(names, short, typed);
+      expect(said, typed).toMatch(new RegExp(`${short} .*has 1 confirmed person, and your Church rules ask for at least 2`, "u"));
+      expect(said, typed).not.toContain("found nothing");
+    }
   });
 
   it("Is the nursery ready for Sunday? Every Nursery item the Sunday page shows, the background check from local data, kept on this Mac", async () => {
@@ -589,6 +805,39 @@ describe("kids teams and background checks, answered on this Mac without the AI"
     ]);
   });
 
+  it("never says no one else is on the team where its service wasn't read whole (Codex review 11, #H5)", async () => {
+    const data = kidsData();
+    const partly = { ...data, brief: { ...data.brief!, sources: { ...data.brief!.sources, failed: [{ collection: "team_members", outcome: "timeout" as const }] } } };
+    const out = (await local("Who could cover the nursery?", partly))!.restored;
+    expect(out).not.toContain("The check found no one else on the team for Nursery volunteer.");
+    expect(out).toContain(CANT_TELL);
+    // Only the reads it rests on: the team's list and who is scheduled, never blockouts or team leaders.
+    const said = async (collection: string) => (await local("Who could cover the nursery?", { ...data, brief: { ...data.brief!, sources: { ...data.brief!.sources, failed: [{ collection, outcome: "timeout" as const }] } } }))!.restored;
+    expect(await said("team_position_assignments")).toContain(CANT_TELL);
+    for (const other of ["person_blockouts", "person_schedules", "team_leaders"]) expect(await said(other), other).toContain("The check found no one else on the team for Nursery volunteer.");
+  });
+
+  it("another team's list not read takes nothing from the nursery's \"no one else\" (Codex review 12, #7)", async () => {
+    const data = kidsData();
+    const said = async (team_id: string) => (await local("Who could cover the nursery?", { ...data,
+      brief: { ...data.brief!, sources: { ...data.brief!.sources, failed: [{ collection: "team_position_assignments", outcome: "timeout", team_id }] } } }))!.restored;
+    expect(await said(TEAMS.greeter)).toContain("The check found no one else on the team for Nursery volunteer.");
+    expect(await said(TEAMS.nursery)).not.toContain("The check found no one else on the team for Nursery volunteer.");
+    expect(await said(TEAMS.nursery)).toContain(CANT_TELL);
+  });
+
+  it("says \"for anyone on your kids teams\" only where the finding's own why says it (Codex review 11, #M6)", async () => {
+    const none = JSON.parse(JSON.stringify(withFictionalBackgroundChecks(nov22Capture()))) as SundayCapture;
+    for (const r of none.reads) if (r.collection === "people_background_checks") r.body = { data: [], meta: { count: 0, total_count: 0 } };
+    const data = harnessData({ mode: "live", rules: KIDS_RULES, capture: none });
+    const sentences = async (d: HarnessData) => (await local("Any background check problems?", d))!.restored.join(" ");
+    expect(await sentences(data)).toContain("for anyone on your kids teams");
+    // Another service's kids team has someone with a current check (kids-rules.ts anyoneAcross takes the line out).
+    const [, mine] = anyoneAcross([{ findings: [], kids_checks_not_all_missing: true as const }, data.brief!]);
+    expect(await sentences({ ...data, brief: mine as typeof data.brief })).not.toContain("for anyone on your kids teams");
+    expect(await sentences({ ...data, brief: mine as typeof data.brief })).toContain("Worth a look: ");
+  });
+
   it("Who could cover the nursery? The open role and the people on its team, in label order, with what no overlap doesn't mean", async () => {
     const out = (await local("Who could cover the nursery?"))!;
     expect(out.restored).toEqual([
@@ -609,14 +858,111 @@ describe("kids teams and background checks, answered on this Mac without the AI"
       "Casey Pemberly has a possible conflict for Greeter: pending elsewhere at this time.",
       "Drew Halvorsen's availability for Greeter needs confirmation: a blockout couldn't be checked.",
       NOT_FREE, NOT_RANKED,
+      // A check-in suggested for someone on the team is theirs too (Codex review 9).
+      expect.stringMatching(/^Worth a look: Avery Brightwater is scheduled 3 weeks in a row\./u),
     ]);
   });
 
+  it("never says it found nothing for a kids team that wasn't read whole (Codex review 7, #9)", async () => {
+    const rules: SundayRules = { ...RULES, kidsTeams: [{ team_id: TEAMS.nursery, min_confirmed: 1 }], kidsBackgroundChecks: false };
+    // Nursery asked for at two service times, its one volunteer confirmed for both: how many more it needs isn't known.
+    const twice = (): SundayCapture => {
+      const c = nov22Capture(), rows = (n: string) => c.reads.find(r => r.collection === n)!.body!;
+      const times = rows("plan_times").data as { id: string; attributes: Record<string, unknown> }[];
+      times.push({ ...times[0]!, id: "9002", attributes: { ...times[0]!.attributes, starts_at: "2026-11-22T17:00:00Z", ends_at: "2026-11-22T18:00:00Z" } });
+      const needs = rows("needed_positions").data as { id: string; relationships: { time: { data: { id: string; type: string } } } }[], need = needs.find(n => n.id === "302")!;
+      needs.push({ ...structuredClone(need), id: "303", relationships: { ...need.relationships, time: { data: { ...need.relationships.time.data, id: "9002" } } } });
+      const member = (rows("team_members").data as { id: string; relationships: Record<string, unknown> }[]).find(m => m.id === "402")!;
+      member.relationships["times"] = { data: ["9001", "9002"].map(id => ({ type: "PlanTime", id })) };
+      return c;
+    };
+    const data = harnessData({ mode: "live", rules, capture: twice() });
+    expect(data.brief!.positions.find(p => p.name === "Nursery")!.remaining).toBeNull();
+    const found = "This check found nothing for Nursery that needs a decision or is worth a look.";
+    const out = (await local("Is Nursery covered?", data))!;
+    expect(out.restored).toEqual([CANT_TELL]);
+    // (Why it can't, both ways: its number, and that it has no one serving time, Codex review 10, #H6.)
+    expect(out.gaps).toEqual(["Planning Center didn't say how many people Nursery needs, so Ozzie doesn't count it as full.",
+      "Nursery isn't tied to a service time in Planning Center, so Ozzie can't tell when it serves. Set the role's time in Planning Center to have it checked."]);
+    // Everything read and counted: said, as before.
+    const whole = harnessData({ mode: "live", rules, capture: (() => { const c = nov22Capture(); (c.reads.find(r => r.collection === "needed_positions")!.body!.data as { id: string; attributes: { quantity: number } }[]).find(n => n.id === "302")!.attributes.quantity = 0; return c; })() });
+    expect((await local("Is Nursery covered?", whole))!.restored).toEqual([found]);
+    // A read that didn't complete, an out-of-date check, and a background check the rules ask for that couldn't be read: none is "nothing".
+    const failed = { ...whole, brief: { ...whole.brief!, sources: { ...whole.brief!.sources, failed: [{ collection: "needed_positions", outcome: "timeout" as const }] } } };
+    const stale = { ...whole, brief: { ...whole.brief!, stale: true } };
+    const unchecked = { ...whole, brief: { ...whole.brief!, not_checked: ["Background checks for 1 person: took too long."] } };
+    for (const [name, gone] of [["failed", failed], ["stale", stale], ["background checks unread", unchecked]] as const) {
+      expect((await local("Is Nursery covered?", gone))!.restored, name).toEqual([CANT_TELL]);
+    }
+    // One marked since its check, which made no such read: answered with that said beside it, as in 0.18.1 (Codex review 25, #3).
+    const since = "Background checks weren't part of this check. Check Planning Center again to include them.";
+    const marked = (await local("Is Nursery covered?", { ...whole, brief: { ...whole.brief!, not_checked: [since] } }))!;
+    expect([marked.restored, marked.gaps]).toEqual([[found], [since]]);
+  });
+
+  it("never says it found nothing for a kids team over blockouts or group meetings it didn't read, or a group meeting at serving time (Codex review 8, #4)", async () => {
+    const rules: SundayRules = { ...RULES, kidsTeams: [{ team_id: TEAMS.nursery, min_confirmed: 1 }], kidsBackgroundChecks: false };
+    const found = "This check found nothing for Nursery that needs a decision or is worth a look.";
+    type Row = { id: string; type: string; attributes: Record<string, unknown> };
+    // Nursery needs no one more, no one has a blockout, and no group meets while anyone serves.
+    const quiet = (meetingAt = "2026-11-22T22:00:00Z"): SundayCapture => {
+      const c = nov22Capture(), rows = (r: SundayCapture["reads"][number]) => (r.body?.data ?? []) as Row[];
+      (rows(c.reads.find(r => r.collection === "needed_positions")!).find(n => n.id === "302")!).attributes["quantity"] = 0;
+      for (const r of c.reads) if (r.collection === "person_blockouts") r.body = { ...r.body!, data: [] };
+      const added = harnessData({ mode: "live", rules, capture: c }).capture!;
+      for (const r of added.reads) if (r.collection === "groups_group_events") for (const e of rows(r)) Object.assign(e.attributes, { starts_at: meetingAt, ends_at: new Date(Date.parse(meetingAt) + 3_600_000).toISOString() });
+      return added;
+    };
+    const data = (capture: SundayCapture) => ({ ...harnessData({ mode: "live", rules }), capture,
+      brief: buildSundayBrief(capture, rules, FRESH), operations: sundayOperations(capture, rules, { now: FRESH }) });
+    expect((await local("Is Nursery covered?", data(quiet())))!.restored).toEqual([found]);
+    // A blockout of theirs that couldn't be read.
+    const nursery = data(quiet()).brief.positions.find(p => p.name === "Nursery")!;
+    const unreadable = quiet();
+    for (const r of unreadable.reads) if (r.collection === "person_blockouts") r.body = { ...r.body!, data: [{ type: "Blockout", id: "899", attributes: { starts_at: "soon", ends_at: "2026-11-22T17:00:00Z", repeat_frequency: "no_repeat" } }] as never };
+    expect(data(unreadable).brief.partial, nursery.name).toBe(true);
+    expect((await local("Is Nursery covered?", data(unreadable)))!.restored).toEqual([CANT_TELL]);
+    // (The fixtures' one group member, put on Nursery.)
+    const onNursery = (c: SundayCapture) => {
+      for (const r of c.reads) if (r.collection === "team_members") {
+        const m = (r.body!.data as unknown as (Row & { relationships: Record<string, unknown> })[]).find(x => x.id === "403")!;
+        Object.assign(m.attributes, { team_position_name: "Nursery", status: "C" });
+        m.relationships["team"] = { data: { type: "Team", id: TEAMS.nursery } };
+      }
+      return c;
+    };
+    // Group meetings that weren't read, of someone on Nursery (of anyone else, they take nothing from it: Codex review 24, #6).
+    const gone = quiet();
+    for (const r of gone.reads) if (r.collection === "groups_group_events") r.outcome = "timeout";
+    expect((await local("Is Nursery covered?", data(structuredClone(gone))))!.restored).toEqual([found]);
+    expect((await local("Is Nursery covered?", data(onNursery(gone))))!.restored).toEqual([CANT_TELL]);
+    // Someone on Nursery whose group meets while they serve: said, never "nothing".
+    const serving = onNursery(quiet("2026-11-22T14:30:00Z"));
+    const out = (await local("Is Nursery covered?", data(serving)))!;
+    expect(out.restored).not.toContain(found);
+    expect(out.restored).toContainEqual(expect.stringMatching(/^Worth a look: .*Nursery .*group meets/u));
+  });
+
+  it("counts a finding that touches several roles for the kids team of any of them (Codex review 8, #7)", async () => {
+    const rules: SundayRules = { ...RULES, kidsTeams: [{ team_id: TEAMS.nursery, min_confirmed: 1 }], kidsBackgroundChecks: false };
+    const capture = nov22Capture();
+    (capture.reads.find(r => r.collection === "needed_positions")!.body!.data as { id: string; attributes: { quantity: number } }[]).find(n => n.id === "302")!.attributes.quantity = 0;
+    const data = harnessData({ mode: "live", rules, capture });
+    // Someone on Greeter, listed first, and on Nursery, whose blockout overlaps both: one finding (sunday-brief.ts).
+    const serving = [{ name: "Greeter", team_id: TEAMS.greeter }, { name: "Nursery", team_id: TEAMS.nursery }].map(s => ({ ...s, status: "confirmed" as const, interval: null }));
+    const blocked: Finding = { id: "blockout:P9", key: "blockout:P9", kind: "blockout", tone: "look", person_id: Object.keys(capture.names)[0]!, serving, why: [],
+      position: { id: "position:1", team_id: TEAMS.greeter, name: "Greeter", interval: null } };
+    const out = (await local("Is Nursery covered?", { ...data, brief: { ...data.brief!, findings: [...data.brief!.findings, blocked] } }))!;
+    expect(out.restored.join(" ")).not.toContain("found nothing for");
+    expect(out.restored).toEqual([expect.stringMatching(/^Worth a look: .*Greeter \(confirmed\) and Nursery \(confirmed\)/u)]);
+  });
+
   it("says plainly when nothing was found, what it didn't check, and when no kids team is marked", async () => {
-    // Nothing on the kids team: said, never left blank, with what wasn't counted as Worth a look.
+    // A kids team that isn't on the plan wasn't looked at: never "found nothing" for it, never blank, with what wasn't
+    // counted as Worth a look (Codex review 11, #H6).
     const quiet = harnessData({ mode: "live", rules: { ...RULES, kidsTeams: [{ team_id: "7599999", min_confirmed: 2 }] } });
     const clear = (await local("Are the kids teams ready?", quiet))!;
-    expect(clear.restored).toEqual(["This check found nothing for your kids teams that needs a decision or is worth a look."]);
+    expect(clear.restored).toEqual([CANT_TELL]);
     expect(clear.gaps).toEqual(["1 kids team isn't on this Sunday's plan, so it wasn't counted."]);
     // Background checks that weren't part of the check are Worth a look, never "on file".
     const unread = harnessData({ mode: "live", rules: KIDS_RULES });
@@ -641,6 +987,263 @@ describe("kids teams and background checks, answered on this Mac without the AI"
   });
 });
 
+describe("a kids team's answer comes from everyone on it (Codex review 9)", () => {
+  type Member = { id: string; attributes: Record<string, unknown>; relationships: Record<string, { data: unknown }> };
+  type Need = { attributes: Record<string, unknown>; relationships: Record<string, { data: unknown }> };
+  const kids = (...teams: string[]): SundayRules => ({ ...RULES, kidsTeams: teams.map(team_id => ({ team_id, min_confirmed: 1 })), kidsBackgroundChecks: false });
+  const found = (team: string) => `This check found nothing for ${team} that needs a decision or is worth a look.`;
+  /** Puts a scheduled row on a team and role, at the plan's 9:30 time ("9001") or its second ("9002"). */
+  const put = (m: Member, team: string, role: string, times: string[] = ["9001"], status = "C") => {
+    Object.assign(m.attributes, { team_position_name: role, status });
+    Object.assign(m.relationships, { team: { data: { type: "Team", id: team } }, times: { data: times.map(id => ({ type: "PlanTime", id })) } });
+  };
+  /** "403" (Cameron) is the fixtures' one group member; their group meets at 9:30 (`serving`) or well after. */
+  const serving = "2026-11-22T14:30:00Z";
+  const row = (members: Member[], id: string) => members.find(m => m.id === id)!;
+  /** A second time on the plan, no one more needed, no blockouts, and no group meeting at serving time unless asked. */
+  function quiet(edit: (members: Member[], needs: Need[]) => void = () => {}, meetingAt = "2026-11-22T22:00:00Z"): SundayCapture {
+    const c = nov22Capture(), data = (n: string) => c.reads.find(r => r.collection === n)!.body!.data;
+    const times = data("plan_times") as { id: string; attributes: Record<string, unknown> }[];
+    times.push({ ...times[0]!, id: "9002", attributes: { ...times[0]!.attributes, starts_at: "2026-11-22T16:00:00Z", ends_at: "2026-11-22T17:00:00Z" } });
+    const needs = data("needed_positions") as unknown as Need[];
+    for (const n of needs) n.attributes["quantity"] = 0;
+    for (const r of c.reads) if (r.collection === "person_blockouts") r.body = { ...r.body!, data: [] };
+    edit(data("team_members") as unknown as Member[], needs);
+    const added = harnessData({ mode: "live", capture: c }).capture!;
+    for (const r of added.reads) if (r.collection === "groups_group_events") for (const e of r.body!.data as { attributes: Record<string, unknown> }[]) {
+      Object.assign(e.attributes, { starts_at: meetingAt, ends_at: new Date(Date.parse(meetingAt) + 1_800_000).toISOString() });
+    }
+    return added;
+  }
+  const dataOf = (capture: SundayCapture, rules: SundayRules): HarnessData => ({ ...harnessData({ mode: "live", rules }), capture,
+    brief: buildSundayBrief(capture, rules, FRESH), operations: sundayOperations(capture, rules, { now: FRESH }) });
+  const said = async (data: HarnessData, typed = "Is the nursery ready?") => (await local(typed, data))!.restored;
+
+  it("says a background check of someone whose finding names their other kids team (Codex review 9, #H3)", async () => {
+    const rules = { ...kids(TEAMS.lyrics, TEAMS.nursery), kidsBackgroundChecks: true };
+    // Blake: Lyrics at 9:30, listed first, and Nursery at 11:00, with no current background check.
+    const capture = withFictionalBackgroundChecks(quiet((members, needs) => {
+      needs[1]!.relationships.time = { data: { type: "PlanTime", id: "9002" } };
+      put(row(members, "402"), TEAMS.nursery, "Nursery", ["9002"]);
+      const first = structuredClone(row(members, "402"));
+      first.id = "404";
+      put(first, TEAMS.lyrics, "Lyrics");
+      members.unshift(first);
+    }));
+    const data = dataOf(capture, rules), blake = data.brief!.findings.filter(f => f.kind === "background-check" && f.person_id === "502");
+    expect(blake.map(f => f.position!.team_id)).toEqual([TEAMS.lyrics]);
+    const sentence = expect.stringMatching(/^Needs a decision: Blake Ashgrove has no current background check on file\. Scheduled for Nursery at 11:00/u);
+    for (const typed of ["Is the nursery ready?", "Any background check problems in the nursery?"]) expect(await said(data, typed), typed).toEqual([sentence]);
+    // Set aside, it is counted there too.
+    const aside = setAsideIn(data, f => f.kind === "background-check" && f.person_id === "502");
+    expect(await said(aside)).toEqual([setAside(1)]);
+    expect(await said(aside, "Any background check problems in the nursery?")).toContain(setAside(1, "background check"));
+  });
+
+  it("a time is said with their roles only when it is each one's own (Codex review 18, #6)", async () => {
+    const rules = { ...kids(TEAMS.lyrics, TEAMS.nursery), kidsBackgroundChecks: true };
+    // Blake: Lyrics at 9:30, listed first; Nursery and Nursery Welcome at these times.
+    const at = (nursery: string[], welcome: string[]) => dataOf(withFictionalBackgroundChecks(quiet((members, needs) => {
+      needs[1]!.relationships.time = { data: { type: "PlanTime", id: "9002" } };
+      const first = structuredClone(row(members, "402")), second = structuredClone(first);
+      put(row(members, "402"), TEAMS.nursery, "Nursery", nursery);
+      first.id = "404"; put(first, TEAMS.lyrics, "Lyrics");
+      second.id = "405"; put(second, TEAMS.nursery, "Nursery Welcome", welcome);
+      members.unshift(first); members.push(second);
+    })), rules);
+    const where = async (data: HarnessData) => (await said(data, "Any background check problems in the nursery?")).map(l => /Scheduled for ([^.]*)\./u.exec(l)?.[1]);
+    expect(await where(at(["9002"], ["9001"]))).toEqual(["Nursery, Nursery Welcome this Sunday"]);
+    expect(await where(at(["9001"], ["9002"]))).toEqual(["Nursery, Nursery Welcome this Sunday"]);
+    for (const [nursery, welcome] of [[["9002"], ["9002"]], [["9002"], ["9001", "9002"]]] as const) expect(await where(at([...nursery], [...welcome]))).toEqual(["Nursery, Nursery Welcome at 11:00 AM on November 22"]);
+  });
+
+  it("says their own service times on the team asked about, never another team's, a setup's or a rehearsal's (Codex review 28, #2)", async () => {
+    const rules = { ...kids(TEAMS.lyrics, TEAMS.nursery), kidsBackgroundChecks: true };
+    // The plan's services at 9:30, 11:00 and 1:00, a setup at 8:00 and a rehearsal at 7:00.
+    const CLOCK: Record<string, string> = { "9001": "9:30 AM", "9002": "11:00 AM", "9003": "1:00 PM" };
+    const at = (lyrics: string[], nursery: string[], first: "lyrics" | "nursery", typed: boolean) => dataOf(withFictionalBackgroundChecks(((c: SundayCapture) => {
+      const times = c.reads.find(r => r.collection === "plan_times")!.body!.data as { id: string; attributes: Record<string, unknown> }[];
+      const add = (id: string, hour: string, time_type?: string) => { times.unshift({ ...times[0]!, id, attributes: { ...times[0]!.attributes, starts_at: `2026-11-22T${hour}:00:00Z`, ends_at: `2026-11-22T${hour}:45:00Z`, ...(time_type ? { time_type } : {}) } }); };
+      add("9003", "18"); add("9004", "13", "other"); add("9005", "12", "rehearsal");
+      if (!typed) for (const t of times) if (t.attributes["time_type"] === "service") delete t.attributes["time_type"];
+      return c;
+    })(quiet(members => {
+      const other = structuredClone(row(members, "402"));
+      put(row(members, "402"), TEAMS.nursery, "Nursery", nursery);
+      other.id = "404"; put(other, TEAMS.lyrics, "Lyrics", lyrics);
+      if (first === "lyrics") members.unshift(other); else members.push(other);
+    }))), rules);
+    const wrong: string[] = [];
+    let asked = 0, several = 0;
+    for (const services of [[], ["9001"], ["9002"], ["9001", "9002"], ["9002", "9001"], ["9003", "9001", "9002"]]) for (const beside of [[], ["9004"], ["9005"], ["9005", "9004"]]) for (const own of beside.length ? [[...beside, ...services], [...services, ...beside]] : [services])
+      for (const lyrics of [["9001"], ["9004", "9003"], ["9005"]]) for (const first of ["lyrics", "nursery"] as const) for (const typed of [true, false]) {
+        const line = (await said(at(lyrics, own, first, typed), "Any background check problems in the nursery?")).find(l => l.startsWith("Needs a decision: Blake Ashgrove")) ?? "";
+        const where = /Scheduled for ([^.]*)\./u.exec(line)?.[1], clocks = [...services].sort().map(id => CLOCK[id]!), all = clocks.length < 2 ? clocks.join("") : `${clocks.slice(0, -1).join(", ")} and ${clocks.at(-1)!}`;
+        // (A finding that names this team itself says the first of them, as the kids rule put it there.)
+        const want = !clocks.length ? "Nursery this Sunday" : first === "lyrics" ? `Nursery at ${all.replace(/M/u, "M on November 22")}` : `Nursery at ${CLOCK[services[0]!]!} on November 22`;
+        asked++; if (clocks.length > 1) several++;
+        if (where !== want) wrong.push(`${own.join()} beside ${lyrics.join()}, ${first} first: ${where}, not ${want}`);
+      }
+    expect(wrong).toEqual([]);
+    expect([asked, several]).toEqual([504, 252]);
+  });
+
+  it("says a check-in suggested for someone on the team, which names no team (Codex review 9, #H3)", async () => {
+    const data = dataOf(quiet(), { ...kids(TEAMS.nursery), checkInAfterSundaysInARow: 2 });
+    expect(data.brief!.findings.filter(f => f.kind === "streak").map(f => [f.person_id, f.position])).toEqual([["501", undefined], ["502", undefined]]);
+    expect(await said(data)).toEqual([expect.stringMatching(/^Worth a look: Blake Ashgrove /u)]);
+    expect(await said(setAsideIn(data, f => f.kind === "streak" && f.person_id === "502"))).toEqual([setAside(1)]);
+    // Someone on another team alone isn't this team's.
+    expect(await said(dataOf(quiet(), { ...kids(TEAMS.greeter), checkInAfterSundaysInARow: 2 }), "Are the kids teams ready?")).toEqual([expect.stringMatching(/^Worth a look: Avery Brightwater /u)]);
+  });
+
+  it("says a scheduled lead's group meeting, though the lead is checked with another role (Codex review 9, #H4)", async () => {
+    const rules = { ...kids(TEAMS.nursery), sundayLeads: [{ team_id: TEAMS.nursery, lead_position: "Nursery Lead" }] };
+    const data = dataOf(quiet(members => put(row(members, "403"), TEAMS.nursery, "Nursery Lead"), serving), rules);
+    expect(data.brief!.positions.map(p => p.name)).not.toContain("Nursery Lead");
+    expect(await said(data)).toEqual([expect.stringMatching(/^Worth a look: .*Nursery Lead.*group meets/u)]);
+  });
+
+  it("says a group meeting of someone on a team named when no kids team is marked (Codex review 9, #H4)", async () => {
+    const data = dataOf(quiet(members => put(row(members, "403"), TEAMS.nursery, "Nursery"), serving), { ...RULES });
+    const out = await said(data);
+    expect(out).toEqual([NO_KIDS_TEAM, expect.stringMatching(/^Worth a look: Cameron Larkspur.*group meets/u)]);
+  });
+
+  it("goes by who is on the team, never by a role's name or the same person's other assignment (Codex review 9, #M3)", async () => {
+    const helpers = (members: Member[], needs: Need[]) => {
+      put(row(members, "401"), TEAMS.greeter, "Helper");
+      put(row(members, "402"), TEAMS.nursery, "Helper");
+      for (const n of needs) n.attributes["team_position_name"] = "Helper";
+    };
+    // Another team's "Helper" meets while greeting.
+    const other = quiet((members, needs) => { helpers(members, needs); put(row(members, "403"), TEAMS.greeter, "Helper"); }, serving);
+    expect(await said(dataOf(other, kids(TEAMS.nursery)))).toEqual([found("Helper")]);
+    // Greeting at 9:30, when their group meets, and on the nursery only at 11:00: the meeting isn't the nursery's.
+    const both = (nursery: string) => quiet((members, needs) => {
+      helpers(members, needs);
+      // (The nursery's role at that one time: at two, it couldn't be counted, Codex review 10, #H6.)
+      needs[1]!.relationships.time = { data: { type: "PlanTime", id: nursery } };
+      put(row(members, "402"), TEAMS.nursery, "Helper", [nursery]);
+      put(row(members, "403"), TEAMS.greeter, "Helper");
+      const also = structuredClone(row(members, "403"));
+      also.id = "404";
+      put(also, TEAMS.nursery, "Helper", [nursery]);
+      members.push(also);
+    }, serving);
+    expect(await said(dataOf(both("9002"), kids(TEAMS.nursery)))).toEqual([found("Helper")]);
+    expect(await said(dataOf(both("9001"), kids(TEAMS.nursery)))).toEqual([expect.stringMatching(/^Worth a look: Cameron Larkspur.*group meets/u)]);
+  });
+
+  it("never says it found nothing beside an answer on the team that couldn't be read (Codex review 9, #H5)", async () => {
+    const data = dataOf(quiet(members => put(row(members, "403"), TEAMS.nursery, "Nursery", ["9001"], "X")), kids(TEAMS.nursery));
+    expect(data.brief!.findings.some(f => f.kind === "worth-a-look")).toBe(true);
+    expect(await said(data)).toEqual([CANT_TELL]);
+  });
+
+  it("is held back only by a read it needed: another team's list, or someone else's, takes nothing from the nursery (Codex review 24, #6)", async () => {
+    const rules = { ...kids(TEAMS.nursery), checkInAfterSundaysInARow: 9, kidsBackgroundChecks: true };
+    const clear = () => { const c = withFictionalBackgroundChecks(quiet()), mine = new Set(on(c)); for (const r of c.reads) if (r.collection === "people_background_checks" && mine.has(r.people_person_id!)) r.body = structuredClone(allCleared().reads.find(x => x.collection === r.collection && x.people_person_id === r.people_person_id)!.body!); return c; };
+    const on = (c: SundayCapture, status?: string) => (c.reads.find(r => r.collection === "team_members")!.body!.data as unknown as Member[])
+      .filter(m => (m.relationships["team"]!.data as { id: string }).id === TEAMS.nursery && m.attributes["status"] !== "D" && (!status || m.attributes["status"] === status)).map(m => (m.relationships["person"]!.data as { id: string }).id);
+    expect(await said(dataOf(clear(), rules))).toEqual([found("Nursery")]);
+    const mine = new Set(on(clear())), sure = new Set(on(clear(), "C")), wrong: string[] = [];
+    const groupsOf = (c: SundayCapture) => new Set(c.reads.filter(r => r.collection === "groups_person_memberships" && mine.has(r.groups_person_id!)).flatMap(r => (r.body?.data ?? []) as Member[]).map(m => (m.relationships["group"]!.data as { id: string }).id));
+    let given = 0, kept = 0;
+    for (const [i, r] of clear().reads.entries()) {
+      const c = clear(), own = groupsOf(c);
+      Object.assign(c.reads[i]!, { outcome: "timeout" }); delete (c.reads[i] as { body?: unknown }).body;
+      // What "found nothing" rests on: who is scheduled, when and how many are needed (and the church's zone, for the day groups
+      // meet); and of these people alone their blockouts, weeks in a row, groups and background checks.
+      const needed = ["organization", "plan", "plan_times", "needed_positions", "team_members"].includes(r.collection) || (r.collection === "person_blockouts" && mine.has(r.person_id!)) || (r.collection === "person_schedules" && sure.has(r.person_id!))
+        || (r.collection === "people_background_checks" && mine.has(r.people_person_id!)) || (r.collection === "groups_person_memberships" && mine.has(r.groups_person_id!)) || (r.collection === "groups_group_events" && own.has(r.group_id!));
+      const out = await said(dataOf(c, rules));
+      if (needed) kept++; else given++;
+      if (JSON.stringify(out) !== JSON.stringify([needed ? CANT_TELL : found("Nursery")])) wrong.push(`${r.collection} ${r.team_id ?? r.person_id ?? r.groups_person_id ?? r.people_person_id ?? r.group_id ?? ""}: ${out.join(" ")}`);
+    }
+    expect(wrong).toEqual([]);
+    expect(Math.min(given, kept)).toBeGreaterThan(4);
+  });
+
+  it("asks of a team's own times whether its group meetings were read, never of the person's other serving (Codex review 27, #1)", async () => {
+    // Cameron, confirmed on the nursery and for greeting; "9003" is the following evening, whose group meetings are never read, and "9004" no time of the plan.
+    const at = (nursery: string[], greeting: string[], edit: (c: SundayCapture) => void = () => {}) => {
+      const c = quiet((members, needs) => {
+        needs[1]!.relationships.time = { data: { type: "PlanTime", id: nursery[0]! } };
+        for (const id of ["402", "403"]) put(row(members, id), TEAMS.nursery, "Nursery", nursery);
+        const also = structuredClone(row(members, "403"));
+        also.id = "404"; put(also, TEAMS.greeter, "Greeter", greeting); members.push(also);
+      });
+      const times = c.reads.find(r => r.collection === "plan_times")!.body!.data as { id: string; attributes: Record<string, unknown> }[];
+      times.push({ ...times[0]!, id: "9003", attributes: { ...times[0]!.attributes, starts_at: "2026-11-23T23:00:00Z", ends_at: "2026-11-24T00:30:00Z" } });
+      edit(c);
+      return said(dataOf(c, { ...kids(TEAMS.nursery), checkInAfterSundaysInARow: 0 }));
+    };
+    const unread = (collection: string) => (c: SundayCapture) => { for (const r of c.reads) if (r.collection === collection) { r.outcome = "timeout"; delete r.body; } };
+    for (const greeting of [["9002"], ["9003"], ["9002", "9003"], ["9004"], []]) expect.soft(await at(["9001"], greeting), greeting.join()).toEqual([found("Nursery")]);
+    // Its own time unread, or anything read of the person that all their times rest on.
+    for (const [nursery, greeting] of [[["9003"], ["9001"]], [["9001", "9003"], ["9001"]], [["9003"], ["9003"]]] as const) expect.soft(await at([...nursery], [...greeting]), nursery.join()).toEqual([CANT_TELL]);
+    for (const collection of ["groups_person_memberships", "groups_group_events"]) expect.soft(await at(["9001"], ["9003"], unread(collection)), collection).toEqual([CANT_TELL]);
+  });
+
+  it("never finds a team that isn't on the plan clear, and names only those it looked at (Codex review 11, #H6)", async () => {
+    const off = "1 kids team isn't on this Sunday's plan, so it wasn't counted.";
+    const alone = (await local("Are the kids teams ready?", dataOf(quiet(), kids("7599999"))))!;
+    expect(alone.restored).toEqual([CANT_TELL]);
+    expect(alone.gaps).toEqual([off]);
+    // With one on the plan and clear, it is named; "your kids teams" would take in the other.
+    const both = (await local("Are the kids teams ready?", dataOf(quiet(), kids(TEAMS.nursery, "7599999"))))!;
+    expect(both.restored).toEqual([found("Nursery")]);
+    expect(both.gaps).toEqual([off]);
+    // Every one asked about on the plan: said of your kids teams, as before.
+    expect(await said(dataOf(quiet(), { ...kids(TEAMS.nursery, TEAMS.greeter), checkInAfterSundaysInARow: 0 }), "Are the kids teams ready?")).toEqual([found("your kids teams")]);
+  });
+
+  it("says a blockout that couldn't be checked beside \"found nothing\" (Codex review 9, #H5)", async () => {
+    const capture = quiet();
+    capture.reads.find(r => r.collection === "person_blockouts" && r.person_id === "502")!.body =
+      { data: [{ type: "Blockout", id: "899", attributes: { starts_at: "2026-10-04T13:00:00Z", ends_at: "2026-10-04T17:00:00Z", repeat_frequency: "every_1_week" } }] } as never;
+    const data = dataOf(capture, kids(TEAMS.nursery)), line = "Blockouts for 1 scheduled person couldn't be checked for this service time.";
+    expect(data.brief).toMatchObject({ partial: true, only_repeating: true });
+    const out = (await local("Is the nursery ready?", data))!;
+    expect([out.restored, out.gaps]).toEqual([[found("Nursery")], [line]]);
+    // The Sunday's open decisions with none to list: the same line, and why no background check was made (Codex review 33, #1).
+    const clear = await openDecisions(new HarnessTools({ ...data, operations: null }, new HarnessSession(), { now: () => FRESH }), signal);
+    expect([clear.paragraphs, clear.gaps]).toEqual([[NOTHING_IN_WHAT_WAS_READ, BACKGROUND_OFF], [line]]);
+  });
+
+  it("counts what the group meetings, rooms and follow-ups set aside, as the Services page does (Codex review 9, #M4)", async () => {
+    const stop = (kind: string, scope: object) => ({ type: "stop", id: kind, kind, at: CHECKED, scope, labels: {} }) as never;
+    const meeting = stop("group-meeting", { person_id: "503" });
+    const mine = quiet(members => put(row(members, "403"), TEAMS.nursery, "Nursery"), serving);
+    const data = dataOf(mine, { ...kids(TEAMS.nursery), feedback: [meeting] });
+    expect(data.operations!.hidden).toHaveLength(1);
+    expect(await said(data)).toEqual([setAside(1)]);
+    // Set aside while greeting at 9:30, on the nursery only at 11:00: not the nursery's.
+    const elsewhere = quiet((members, needs) => {
+      // (The nursery's role at that one time: at two, it couldn't be counted, Codex review 10, #H6.)
+      needs[1]!.relationships.time = { data: { type: "PlanTime", id: "9002" } };
+      put(row(members, "402"), TEAMS.nursery, "Nursery", ["9002"]);
+      put(row(members, "403"), TEAMS.greeter, "Greeter");
+      const also = structuredClone(row(members, "403"));
+      also.id = "404";
+      put(also, TEAMS.nursery, "Nursery", ["9002"]);
+      members.push(also);
+    }, serving);
+    expect(await said(dataOf(elsewhere, { ...kids(TEAMS.nursery), feedback: [meeting] }))).toEqual([found("Nursery")]);
+    // The Sunday's: the meeting, the room and the follow-up, each set aside, are all counted.
+    const all = sundayOperations(mine, RULES, { now: FRESH })!.result!.findings;
+    const feedback = [meeting, ...all.map(f => stop(f.kind, f.kind === "room-overlap" ? roomTarget(f, "x").scope : followUpTarget(f, "x").scope))];
+    const three = dataOf(mine, { ...RULES, feedback });
+    expect(three.operations!.hidden).toHaveLength(3);
+    expect((await openDecisions(new HarnessTools(three, new HarnessSession(), { now: () => FRESH }), signal)).paragraphs).toContain(setAside(3));
+    // With no service counted, the follow-ups answer counts the follow-up set aside.
+    const only: HarnessData = { ...three, brief: null, followUpsOnly: true };
+    expect(followUpsAnswer(only, "What still needs a decision?")!.paragraphs).toEqual([setAside(1)]);
+    expect(followUpsAnswer(only, "Any follow-ups without an owner?")!.paragraphs).toEqual([expect.any(String), setAside(1)]);
+  });
+});
+
 describe("a decision question: open decisions the answer left out are added on this Mac", () => {
   it("an overview cut for length: every open decision on the page, each said as its own finding, none mistaken for another (review item 6)", async () => {
     const data = crowded();
@@ -648,7 +1251,9 @@ describe("a decision question: open decisions the answer left out are added on t
     const shown = sundayShownCount(applyDecisions(data.brief!, data.decisions), data.operations);
     const listed = (await openDecisions(tools, signal)).paragraphs;
     expect(listed[0]).toBe(onPage(SUNDAY_WORDS));
-    const items = listed.slice(1);
+    // (Then why no background check was made; Codex review 33, #1.)
+    expect(listed.at(-1)).toBe(NO_KIDS_TEAM);
+    const items = listed.slice(1, -1);
     expect(items).toHaveLength(shown.decisions);
     // The roles in the page's order, then the room and the follow-up from their own tools. The heading says they need a
     // decision, so no item says it again (owner's read of 0.3.2); nothing above names the date, so each time keeps it.
@@ -805,6 +1410,21 @@ describe("review Q: never an implied all clear, never blank, decided and set-asi
     expect(one.restored).toEqual([expect.stringMatching(/^Needs a decision: Cameron Larkspur's background check/u),
       "One background check is set aside by your Church rules, so it isn't listed here; it's on the Services page."]);
     // An out-of-date check, and a saved recording, aren't current.
+    // With more than one service counted, of every one of them (Codex review 4, M6).
+    const cleared = harnessData({ mode: "live", rules: KIDS_RULES, capture: allCleared() });
+    const without = (outcome: string, ...collections: string[]) => { const c = allCleared(); c.reads = c.reads.map(r => collections.includes(r.collection) ? { ...r, outcome, body: undefined } as unknown as typeof r : r); return c; };
+    const nobody = allCleared(); nobody.reads = nobody.reads.map(r => r.collection === "team_members" ? { ...r, body: { data: [] } } : r);
+    const empty = harnessData({ mode: "live", rules: KIDS_RULES, capture: nobody });
+    const each = async (data: HarnessData, ...captures: SundayCapture[]) => (await ask({ ...data, captures: captures.map(c => of(c)) })).restored;
+    expect(await each(cleared, allCleared(), allCleared())).toEqual([BACKGROUND_ON_FILE]);
+    // A service with nobody on a kids team that day has no checks to read.
+    expect(await each(cleared, allCleared(), nobody)).toEqual([BACKGROUND_ON_FILE]);
+    expect(await each(cleared, allCleared(), without("timeout", "team_members"))).toEqual([BACKGROUND_UNCONFIRMED]);
+    expect(await each(cleared, allCleared(), without("not-requested", "people_background_checks"))).toEqual([BACKGROUND_UNCONFIRMED]);
+    // Nobody at the first service is not nobody anywhere.
+    expect(await each(empty, nobody, without("not-requested", "people_background_checks"))).toEqual([BACKGROUND_UNCONFIRMED]);
+    expect((await ask({ ...cleared, captures: [of(allCleared())], unread: true })).restored).toEqual([BACKGROUND_UNCONFIRMED]);
+    expect((await ask({ ...empty, captures: [of(nobody)], unread: true })).restored).toEqual([BACKGROUND_UNCONFIRMED]);
     const stale = await ask(harnessData({ mode: "live", rules: KIDS_RULES, capture: allCleared(), now: "2026-11-20T17:00:00Z" }));
     expect(stale.restored).toEqual([BACKGROUND_UNCONFIRMED]);
     expect(stale.evidence.map(e => [e.tool, e.completeness])).toEqual([["sunday.not_checked", "stale"]]);
@@ -883,12 +1503,18 @@ describe("review Q: never an implied all clear, never blank, decided and set-asi
     const kind = (p: string) => p.endsWith(KEPT_HERE) ? "background check" : p.startsWith("Room use needs review: ") ? "room"
       : p.endsWith(" has no owner.") ? "follow-up" : /^[A-Z][\w ]+ at 9:30 AM on November 22 (?:still needs 1 more person|has (?:no|\d+) confirmed (?:person|people))/u.test(p) ? "decision" : p;
     expect(shown.slice(1).map(kind)).toEqual(["decision", "decision", "decision", "decision", "background check", "background check", "room", "follow-up"]);
-    // Every role filled and no rooms or follow-ups read: nothing open, said plainly (with its gaps, never as all clear).
-    const capture = nov22Capture();
+    // Every role filled and no rooms or follow-ups read: nothing open, said plainly (with its gaps, never as all clear) once every check was read, and else only of what was (Codex review 33, #1).
+    const capture = allCleared();
     capture.reads = capture.reads.map(r => r.collection === "needed_positions" ? { ...r, body: { ...r.body!, data: [] } } : r);
-    const empty = harnessData({ mode: "live", capture, operationsOff: true });
-    const none = await openDecisions(new HarnessTools(empty, new HarnessSession(), { now: () => FRESH }), signal);
-    expect(none.paragraphs[0]).toBe(NOTHING_OPEN);
+    const none = async (rules: SundayRules) => (await openDecisions(new HarnessTools(harnessData({ mode: "live", capture, rules, operationsOff: true }), new HarnessSession(), { now: () => FRESH }), signal)).paragraphs;
+    const nursery: SundayRules = { ...RULES, kidsTeams: [{ team_id: TEAMS.nursery, min_confirmed: 1 }] };
+    expect(await none(nursery)).toEqual([NOTHING_OPEN, BACKGROUND_ON_FILE]);
+    expect(await none({ ...nursery, kidsBackgroundChecks: false })).toEqual([NOTHING_IN_WHAT_WAS_READ, BACKGROUND_OFF]);
+    expect(await none(RULES)).toEqual([NOTHING_IN_WHAT_WAS_READ, NO_KIDS_TEAM]);
+    // Set aside: background checks are said as that, as when only they are asked about, and all else apart, so nothing is counted twice.
+    const notices = async (pick: (f: Finding) => boolean) => (await openDecisions(new HarnessTools(setAsideIn(kidsData(), pick), new HarnessSession(), { now: () => FRESH }), signal)).paragraphs.filter(p => p.includes("set aside"));
+    expect(await notices(f => f.kind === "background-check")).toEqual([setAside(2, "background check")]);
+    expect(await notices(f => f.position?.team_id === TEAMS.nursery)).toEqual([setAside(1, "background check"), setAside(2)]);
   });
 });
 
@@ -987,5 +1613,110 @@ describe("a Wednesday church's answers never say Sunday (decision 18)", () => {
     expect(nobodyScheduled(weekend)).toBe("No one is confirmed or pending on your kids teams this weekend, so there were no background checks to look at.");
     expect(nobodyScheduled(UNKNOWN_WORDS)).toBe("No one is confirmed or pending on your kids teams for your service, so there were no background checks to look at.");
     expect(setAside(2, "finding", UNKNOWN_WORDS)).toBe("2 findings are set aside by your Church rules, so they aren't listed here; they're on the Services page.");
+  });
+});
+
+describe("the open roles' own summary never says none of what wasn't told (Codex review 7, sweep)", () => {
+  const NONE = "none without a scheduled lead.";
+  const said = async (data: HarnessData) => {
+    const e = await new HarnessTools(data, new HarnessSession(), { now: () => FRESH }).run("sunday.open_needs", {}, new AbortController().signal, "t");
+    expect(envelopeProblems(e)).toEqual([]);
+    return composeFacts([...Array.from({ length: 20 }, (_, i) => `f${i + 1}`)], [e]).join(" ");
+  };
+  const unneeded = (c: SundayCapture): SundayCapture => ({ ...c, reads: c.reads.map(r => r.collection === "needed_positions" ? { ...r, body: { data: [], meta: { count: 0, total_count: 0 } } } : r) });
+
+  it("a role whose need isn't known", async () => {
+    // Greeter at each of two service times: how many it needs in all isn't known.
+    const capture = nov22Capture(), rows = (c: string) => capture.reads.find(r => r.collection === c)!.body!;
+    const times = rows("plan_times").data as { id: string; attributes: Record<string, unknown> }[];
+    const need = (rows("needed_positions").data as { id: string; relationships: { time: { data: { id: string; type: string } } } }[])[0]!;
+    times.push({ ...times[0]!, id: "9002", attributes: { ...times[0]!.attributes, starts_at: "2026-11-22T17:00:00Z", ends_at: "2026-11-22T18:00:00Z" } });
+    rows("needed_positions").data = [need, { ...structuredClone(need), id: "303", relationships: { ...need.relationships, time: { data: { ...need.relationships.time.data, id: "9002" } } } }] as never;
+    const data = harnessData({ mode: "live", capture });
+    expect(data.brief!.positions.some(p => p.remaining === null)).toBe(true);
+    expect(await said(data)).toBe(CANT_TELL);
+  });
+
+  it("a read that didn't complete", async () => {
+    const capture = nov22Capture();
+    capture.reads = capture.reads.map(r => r.collection === "needed_positions" ? { ...r, outcome: "timeout" } as typeof r : r);
+    expect(await said(harnessData({ mode: "live", capture }))).not.toContain(NONE);
+  });
+
+  it("a missing lead the Church rules set aside; with everything told and nothing set aside, it is said as before", async () => {
+    const capture = unneeded(nov22Capture());
+    const whole = harnessData({ mode: "live", capture });
+    expect(await said(whole)).toContain(NONE);
+    const led = harnessData({ mode: "live", capture, rules: LEAD_RULES }), lead = led.brief!.findings.find(f => f.kind === "lead-missing")!;
+    const rules = { ...led.rules, feedback: [{ type: "stop" as const, id: "l", kind: "lead-missing" as const, at: CHECKED, scope: (briefTarget(lead, capture.plan_id, led.brief!.plan.dates)).scope, labels: {} }] };
+    const data = harnessData({ mode: "live", capture, rules });
+    expect(data.brief!.hidden?.some(h => h.finding.kind === "lead-missing")).toBe(true);
+    expect(await said(data)).toBe(CANT_TELL);
+  });
+});
+
+describe("what identifies an opening is what it is, never its place in a list (Codex review 13)", () => {
+  const needRow = (id: string, team: string, name: string) => ({ type: "NeededPosition", id, attributes: { quantity: 1, team_position_name: name },
+    relationships: { team: { data: { type: "Team", id: team } }, time: { data: { type: "PlanTime", id: "9001" } } } });
+  const withNeeds = (change: (rows: unknown[]) => unknown[]) => {
+    const capture = nov22Capture();
+    capture.reads = capture.reads.map(r => r.collection !== "needed_positions" ? r
+      : { ...r, body: { ...r.body!, data: change(r.body!.data as unknown[]), meta: { count: change(r.body!.data as unknown[]).length, total_count: change(r.body!.data as unknown[]).length } } });
+    return capture;
+  };
+  const say = (facts: string[]) => JSON.stringify({ answer: "facts", facts });
+
+  it("says the row that carries what the leader decided when two tools give one opening (Codex review 13, #M6)", async () => {
+    // Two services with their own teams, each with an open Greeter; one is marked covered.
+    const capture = withNeeds(list => [...list, needRow("303", TEAMS.lyrics, "Greeter")]);
+    for (const team of [TEAMS.greeter, TEAMS.lyrics]) {
+      const need = harnessData({ mode: "live", capture }).brief!.findings.find(f => f.kind === "needs-people" && f.position!.team_id === team)!;
+      const data = twoServices(harnessData({ mode: "live", capture, decisions: [decide(need, "covered-outside", "A parent is covering", CHECKED)] }));
+      const tools = new HarnessTools(data, new HarnessSession(), { now: () => FRESH });
+      const overview = await tools.run("sunday.overview", {}, signal, "t");
+      const role = tools.session.role("Greeter");
+      const could = await tools.run("sunday.who_could_help", { role }, signal, "t");
+      const resolved = (overview.payload as { findings: { fact: string; decision?: string }[] }).findings.filter(r => r.decision);
+      expect(resolved).toHaveLength(1);
+      const times = (could.payload as { times: { fact: string }[] }).times;
+      expect(times).toHaveLength(2);
+      const said = composeAnswer(say([...resolved.map(r => r.fact), ...times.map(r => r.fact)]), [overview, could], null, tools).paragraphs;
+      expect(said.join("\n"), team).toContain("You decided: covered outside Planning Center.");
+      // (Still once each: the other opening, and the decided one in the words that say so.)
+      expect(said.join("\n").match(/still needs 1 more person/gu), said.join("\n")).toHaveLength(2);
+    }
+  });
+
+  it("adds an opening that took the place of the one already said, by a check that landed mid-question (Codex review 13, #M7)", async () => {
+    const before = harnessData({ mode: "live", capture: withNeeds(() => [needRow("301", TEAMS.greeter, "Greeter")]) });
+    const after = harnessData({ mode: "live", capture: withNeeds(() => [needRow("304", TEAMS.greeter, "Usher")]) });
+    const need = (d: HarnessData) => d.brief!.findings.find(f => f.kind === "needs-people")!;
+    expect(need(after).id).toBe(need(before).id);
+    const tools = new HarnessTools(before, new HarnessSession(), { now: () => FRESH });
+    const overview = await tools.run("sunday.overview", {}, signal, "t");
+    const open = await tools.run("sunday.open_needs", {}, signal, "t");
+    const rows = [...(overview.payload as { findings: { fact: string; kind: string }[] }).findings, ...(open.payload as { needs: { fact: string; kind: string }[] }).needs];
+    tools.update(after);
+    const left = await decisionsLeftOut(tools, say(rows.filter(r => r.kind === "needs people").map(r => r.fact)), [overview, open], signal);
+    const role = tools.session.role("Usher");
+    expect(left.paragraphs.join("\n")).toContain(`${role} at`);
+  });
+
+  it("judges each team's list by its own service's reads, so one failed read takes no other service's count (Codex review 13, #M8)", async () => {
+    const capture = withNeeds(list => [...list, needRow("303", TEAMS.lyrics, "Greeter")]);
+    const base = twoServices(harnessData({ mode: "live", capture }));
+    const [first, second] = base.services!.map(x => x.name) as [string, string];
+    // Nobody else on either team, and the first service's scheduled people weren't read.
+    const nobody = { suggestions: [], conflicts: [], unverified: [], left_out: [] };
+    const data: HarnessData = { ...base, brief: { ...base.brief!, findings: base.brief!.findings.map(f => f.people ? { ...f, people: nobody } : f), sources: { reads: 18, failed: [{ collection: "team_members", outcome: "timeout" }] } },
+      services: [{ name: first, read: true, first: true, reads: 9, failed: 1, failed_parts: ["team_members"] }, { name: second, read: true, reads: 9, failed: 0, failed_parts: [] }] };
+    const tools = new HarnessTools(data, new HarnessSession(), { now: () => FRESH });
+    const could = await tools.run("sunday.who_could_help", { role: tools.session.role("Greeter") }, signal, "t");
+    const payload = could.payload as { fact: string; times: { role: string; status?: string }[] };
+    const teamOf = (label: string) => (tools.session.target(label) as { team?: string }).team;
+    expect(payload.times.map(t => [teamOf(t.role), t.status ?? null]).sort()).toEqual([[TEAMS.greeter, "not fully checked"], [TEAMS.lyrics, null]].sort());
+    const said = composeAnswer(say([payload.fact]), [could], null, tools).paragraphs.join(" ");
+    expect(said.match(/the check listed 0 people/gu), said).toHaveLength(1);
+    expect(said).not.toContain(CANT_TELL);
   });
 });

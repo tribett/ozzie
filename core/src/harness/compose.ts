@@ -13,16 +13,20 @@
 // are looked up on this Mac with labels of their own (KeptNames), never minted in the session shared with the AI.
 import { dayPage, DRAFT_ASK, mentionsBackgroundCheck } from "../ask.js";
 import { fold } from "../draft-request.js";
-import { BACKGROUND_CHECKS, BACKGROUND_LINE, backgroundChecksOn, forModels, kidsTeams, mayBeServing } from "../kids-rules.js";
-import { longDate, SUNDAY_WORDS, type DayWords } from "../service-day.js";
-import { rosterNeedsYou, rosterSummary, type Finding, type RosterRole } from "../sunday-brief.js";
+import { BACKGROUND_CHECKS, BACKGROUND_LINE, backgroundChecksOn, forModels, KIDS_UNCOUNTED, kidsTeams, mayBeServing, NONE_FOR_ANYONE } from "../kids-rules.js";
+import { plainIssue } from "../coverage-words.js";
+import { longDate, sortedTimes, SUNDAY_WORDS, type DayWords } from "../service-day.js";
+import type { SundayCapture } from "../sunday-capture.js";
+import { groupsTried, type SundayOperations } from "../operations-capture.js";
+import { rosterNeedsYou, rosterSummary, unnumberedRoster, type Finding, type RosterRole } from "../sunday-brief.js";
 import { canRemind } from "../reminder-draft.js";
 import { applyDecisions, type DecidedItem } from "../sunday-decisions.js";
 import { namesACheck } from "./background-wording.js";
 import { NATIVE_TOOL_ALLOWLIST, type ToolEnvelope } from "./contract.js";
 import { parseAnswer, type AnswerKind } from "./fixed.js";
 import { checkTime } from "./session.js";
-import { FACT_LISTS, localIso, NO_TEAM, OVERVIEW_FOLLOW_UP, OVERVIEW_GROUP, OVERVIEW_ROOM, OVERVIEW_UNCONFIRMED, rowAt, type HarnessData, type HarnessTools, type RowSources, type Scope, type UnverifiedPart } from "./tools.js";
+import { serviceKey } from "../service-names.js";
+import { FACT_LISTS, localIso, NO_TEAM, OVERVIEW_FOLLOW_UP, OVERVIEW_GROUP, OVERVIEW_ROOM, OVERVIEW_UNCONFIRMED, coveredBy, firstPlanOf, notRead, RESTS_ON, rowAt, type HarnessData, type HarnessTools, type RowSources, type Scope, type UnverifiedPart } from "./tools.js";
 import { SYSTEMS, type SystemId } from "../church-systems/types.js";
 import { noOneToList } from "../church-systems/facts.js";
 import { KIDS_UNIT, roleKey, type KidsUnit } from "../church-systems/kids.js";
@@ -44,6 +48,10 @@ export interface ComposedAnswer {
 export interface OnThisMac {
   unverifiedPart(envelope: ToolEnvelope, row: Record<string, unknown>): UnverifiedPart | null;
   noGroup?(envelope: ToolEnvelope): boolean;
+  /** Whether one of the services a result was for isn't read (tools.ts coveredBy). */
+  unreadFor?(envelope: ToolEnvelope): boolean;
+  /** The findings a row is about, by what each is about (tools.ts findingsOf, openingOf). */
+  findingsOf?(envelope: ToolEnvelope, row: Record<string, unknown>): readonly string[] | null;
 }
 
 type Row = Record<string, unknown>;
@@ -54,6 +62,8 @@ const PERSON_LISTS: ReadonlySet<string> = new Set(["people", "pending", "leads_n
 export const NOT_FREE = "That doesn't mean they're free or willing; only they can say.";
 export const NOT_RANKED = "People are listed in no particular order, not ranked.";
 export const NOTHING_TO_DECIDE = "Nothing in this check needs a decision right now.";
+/** Said in its place when what was looked up for those decisions wasn't read whole: the Services page's and the phone's own words (Codex review 7, #10). */
+export const NOTHING_IN_WHAT_WAS_READ = "Nothing in what was read needs a decision.";
 /** The same, when every overview the answer read was for the services a question named (tools.ts `scope`). */
 export const nothingToDecideAt = (where: string) => `Nothing at ${where} needs a decision right now.`;
 /** Whether a paragraph, as shown, is NOTHING_TO_DECIDE or its scoped form (restored on this Mac). */
@@ -192,7 +202,7 @@ const UNVERIFIED = "part of the check couldn't be verified";
  * For one of the overview's rows: what this Mac knows about it (OnThisMac), and the labels that hold those words until
  * `fill`. For who could help's own summary: the Services card's sentence when its role has no volunteer group (`unlisted`).
  */
-interface Here { part: UnverifiedPart | null; kept: KeptNames; unlisted?: string }
+interface Here { part: UnverifiedPart | null; kept: KeptNames; unlisted?: string; unread?: true }
 /**
  * A part of the check that couldn't be verified. Only facts about roles as the church system lists them, with every read
  * complete and current (sunday-brief.ts role_facts): said as the service's page says them, how many roles and each plain
@@ -298,7 +308,11 @@ function sentenceFor(f: Fact, day: Day, said: SaidDay = NO_DAY, system: string |
     if (tool === "sunday.who_could_help" && payload["people_listed"] === NO_TEAM) return noTeam(str((payload["asked_for"] as Row | null)?.["role"]) ?? "this role", system);
     // A role with no volunteer group (B1 Church, issue 54): there is no team to have listed anyone on.
     if (tool === "sunday.who_could_help" && here?.unlisted) return here.unlisted;
-    return summary(tool, payload, day);
+    const line = summary(tool, payload, day);
+    // Beside a service that isn't read, the overview never says the check found nothing: only what was read holds none
+    // (as openDecisions says it, for the services named or for all; Codex review 11, #H5).
+    return here?.unread && line && num(payload["needs_a_decision"]) === 0 && num(payload["worth_a_look"]) === 0
+      ? line.replace(/^For .*?this check found nothing[^.]*\./u, scopeOf(payload).length ? CANT_TELL : NOTHING_IN_WHAT_WAS_READ) : line;
   }
   switch (`${tool} ${key}`) {
     case "sunday.overview findings": {
@@ -317,7 +331,11 @@ function sentenceFor(f: Fact, day: Day, said: SaidDay = NO_DAY, system: string |
     }
     case "sunday.who_could_help times": return needsLine(row, said, day);
     // One team's share of the tool's summary, when the role is in more than one service (byTeam).
-    case `sunday.who_could_help ${TEAM}`: return `On the team for ${role}, the check listed ${plural(rowsOf({ payload } as ToolEnvelope, "people").filter(p => p["role"] === row["role"]).length, "person", "people")}.`;
+    case `sunday.who_could_help ${TEAM}`: {
+      const n = rowsOf({ payload } as ToolEnvelope, "people").filter(p => p["role"] === row["role"]).length;
+      // Never "0 people" of a team whose own list wasn't read (Codex review 12, #M6).
+      return !n && listUnread(payload, row["role"]) ? null : `On the team for ${role}, the check listed ${plural(n, "person", "people")}.`;
+    }
     case "sunday.who_could_help people":
       switch (row["status"]) {
         case "no overlap found": return `${person} has no overlap found for ${role}.${differs(row)}`;
@@ -368,15 +386,19 @@ function summary(tool: string, p: Row, day: Day): string | null {
       const mode = p["mode"] === "recording" ? " This is a saved copy of a check, not a current check." : p["mode"] === "fictional" ? " This is fictional example data." : "";
       // Background checks never reach the tools, so the counts above leave them out; said so, as the service's page counts
       // them, so the two counts never read as a contradiction and "nothing" never reads as an all clear (review of 0.3.2 wording).
-      const kept = p["kept_on_this_mac"] === "some findings are shown only in Ozzie on this Mac" ? ` Some findings are shown only in Ozzie on this Mac${day ? `, on ${dayPage(day)},` : ""} and aren't counted here.` : "";
+      const kept = p["kept_on_this_mac"] === "some findings are shown only in Ozzie on this Mac" ? ` ${keptNote(day)}` : "";
       return `For ${overviewWhen(p, day)}, ${overviewCounts(d, w)}.${failed ? ` ${plural(failed, "Planning Center read", "Planning Center reads")} didn't complete.` : ""}${kept}${mode}`;
     }
     case "sunday.open_needs": {
       const rows = Array.isArray(p["needs"]) ? p["needs"] as Row[] : [];
-      const open = rows.filter(r => r["kind"] === "needs people").length, lead = rows.filter(r => r["kind"] === "no scheduled lead").length;
+      // Those left out of a copy cut to fit are counted too (tools.ts fit; Codex review 16, #5).
+      // (A team with no lead at several times is one role: tools.ts #leadRole.)
+      const gone = (p["left_out"] ?? {}) as Row, count = (kind: string, cut: unknown) => new Set(rows.filter(r => r["kind"] === kind).map(r => r["lead_role"] ?? r)).size + (num(cut) ?? 0);
+      const open = count("needs people", gone["needs"]), lead = count("no scheduled lead", gone["lead_role"]);
       // For the services a question named: said first (tools.ts `scope`).
       const scope = scopeOf(p), found = scope.length ? `At ${list(scope)}, this check found` : "This check found";
-      if (!open && !lead) return `${found} no role that still needs people, and none without a scheduled lead.`;
+      // (Unless that isn't known of them all: tools.ts #openNeeds.)
+      if (!open && !lead) return p["status"] === "not fully checked" ? CANT_TELL : `${found} no role that still needs people, and none without a scheduled lead.`;
       // A count of none isn't said (owner's read of 0.3.2): "and 0 with no scheduled lead" adds nothing.
       const people = `${plural(open, "role", "roles")} that still need${open === 1 ? "s" : ""} people`;
       return `${found} ${open && lead ? `${people} and ${lead} with no scheduled lead` : open ? people : `${plural(lead, "role", "roles")} with no scheduled lead`}.`;
@@ -387,10 +409,12 @@ function summary(tool: string, p: Row, day: Day): string | null {
       const role = (scope.length && own.length === 1 ? own[0] : null) ?? (scope.length ? str(p["role"]) : null) ?? str((p["asked_for"] as Row | null)?.["role"]) ?? "This role";
       if (p["open_need"] === "none in the last check") return `${role} has no open need${at} in the last check.`;
       // A church system's role whose need the check couldn't tell (tools.ts `#whoCouldHelp`, review of round 4, M1).
-      if (p["open_need"] === "not known") return `The check couldn't tell whether ${role} needs anyone${at}, so Ozzie doesn't list anyone for it.`;
+      if (p["open_need"] === "not known") return `The check couldn't tell whether ${str(p["role"]) ?? role} needs anyone${at}, so Ozzie doesn't list anyone for it.`;
       // Everyone the check listed, those left out of a copy cut to fit included. No order is named: the app's card shows
       // them alphabetically and Ask in person-id order, each saying so beside the people it shows (review K).
-      const n = (Array.isArray(p["people"]) ? p["people"].length : 0) + (num(p["left_out_for_length"]) ?? 0);
+      const n = (Array.isArray(p["people"]) ? p["people"].length : 0) + (num(p["left_out_for_length"]) ?? 0) - (num((p["left_out"] as Row | undefined)?.["times"]) ?? 0);
+      // (No one listed from a team whose list wasn't read isn't "0 people": tools.ts #noneUnsaid, Codex review 11, #H5.)
+      if (!n && status === "not fully checked") return CANT_TELL;
       // The role in more than one service, with people left out for length: which team they were on isn't known, so the
       // count is said once for every team (otherwise each team's own count is said with its lines, byTeam). The rows are
       // each team's, so someone on two of them is two rows: said so, never a count of people that may be too high.
@@ -399,13 +423,21 @@ function summary(tool: string, p: Row, day: Day): string | null {
       return `On the team for ${role}, the check listed ${plural(n, "person", "people")}.`;
     }
     case "sunday.pending_requests": {
-      const n = Array.isArray(p["pending"]) ? p["pending"].length : 0, m = Array.isArray(p["leads_not_accepted"]) ? p["leads_not_accepted"].length : 0;
+      const n = counted(p, "pending"), m = counted(p, "leads_not_accepted");
+      // A zero isn't said where a service wasn't read whole (tools.ts #noneUnsaid, Codex review 11, #H5): that number's
+      // part is left out, each judged by itself (Codex review 12, #M2).
+      const cant = Array.isArray(p["not_fully_checked"]) ? p["not_fully_checked"] as unknown[] : null;
+      const unsure = (list: string) => status === "not fully checked" && (!cant || cant.includes(list));
+      const parts = [...(n || !unsure("pending") ? [plural(n, "pending request", "pending requests")] : []),
+        ...(m || !unsure("leads_not_accepted") ? [`${plural(m, "scheduled lead", "scheduled leads")} who ${m === 1 ? "hasn't" : "haven't"} accepted`] : [])];
+      if (!parts.length) return CANT_TELL;
       const scope = scopeOf(p);
-      return `${scope.length ? `At ${list(scope)}, ` : ""}Planning Center shows ${plural(n, "pending request", "pending requests")} and ${plural(m, "scheduled lead", "scheduled leads")} who ${m === 1 ? "hasn't" : "haven't"} accepted. Pending means not accepted yet, which is not the same as asked.`;
+      return `${scope.length ? `At ${list(scope)}, ` : ""}Planning Center shows ${parts.join(" and ")}. Pending means not accepted yet, which is not the same as asked.`;
     }
     case "sunday.rule_checkins": {
-      const t = p["check_in_after_sundays_in_a_row"], n = Array.isArray(p["check_ins"]) ? p["check_ins"].length : 0;
+      const t = p["check_in_after_sundays_in_a_row"], n = counted(p, "check_ins");
       if (t === "off") return "Check-ins are turned off in your Church rules.";
+      if (status === "not fully checked") return CANT_TELL;
       const scope = scopeOf(p);
       return `Your Church rules suggest a check-in after ${typeof t === "number" ? t : "several"} weeks in a row; ${plural(n, "person", "people")} reached that ${scope.length ? `at ${list(scope)}` : atService(day)}.`;
     }
@@ -418,19 +450,19 @@ function summary(tool: string, p: Row, day: Day): string | null {
         ...(p["too_old_to_treat_as_current"] === true ? ["This check is too old to treat as current."] : []), ...lines].join(" ");
     }
     case "rooms.conflicts": {
-      const n = Array.isArray(p["rooms"]) ? p["rooms"].length : 0;
+      const n = counted(p, "rooms");
       const head = status === "room use needs review" ? `${plural(n, "room booking overlap", "room booking overlaps")} need${n === 1 ? "s" : ""} review.`
         : status === "no overlap found" ? "No room booking overlaps were found." : "Room bookings weren't fully checked, so this isn't the same as no overlap.";
       return `${head}${worth(p["worth_a_look"], "room detail")}`;
     }
     case "followups.unowned": {
-      const n = Array.isArray(p["follow_ups"]) ? p["follow_ups"].length : 0;
+      const n = counted(p, "follow_ups");
       const head = status === "needs an owner" ? `${plural(n, "overdue follow-up has", "overdue follow-ups have")} no owner.`
         : status === "no unowned overdue follow-ups found" ? "No overdue follow-ups without an owner were found." : "Follow-ups weren't fully checked, so this isn't the same as none overdue.";
       return `${head}${worth(p["worth_a_look"], "follow-up detail")}`;
     }
     case "groups.clashes": {
-      const n = Array.isArray(p["clashes"]) ? p["clashes"].length : 0;
+      const n = counted(p, "clashes");
       const serving = atService(day);
       return status === "group meets while serving" ? `${plural(n, `person serving ${serving} has`, `people serving ${serving} have`)} a group meeting at the same time.`
         : status === "no clash found" ? `No one serving ${serving} has a group meeting at the same time.` : "Group meetings weren't fully checked, so this isn't the same as no clash.";
@@ -496,6 +528,17 @@ function ordered(facts: readonly Fact[], rank: (f: Fact) => number = () => 0): F
     (labelNumber(a.row["person"]) || 0) - (labelNumber(b.row["person"]) || 0) || a.id - b.id);
 }
 
+/**
+ * How many a summary counts: the rows it lists, those left out of a copy cut to fit, and those a Church rule sets aside
+ * (tools.ts setAsideCounts), so the number is the check's own whatever is listed (Codex review 12, #M4).
+ */
+const counted = (p: Row, key: string): number => (Array.isArray(p[key]) ? (p[key] as unknown[]).length : 0)
+  + (CUT_LISTS.has(key) ? num(p["left_out_for_length"]) ?? 0 : 0) + (num((p["left_out"] as Row | undefined)?.[key]) ?? 0);
+/** The lists a copy cut to fit leaves rows out of (tools.ts `fit`), each its tool's only one: of the pending requests and leads, it says how many of each. */
+const CUT_LISTS: ReadonlySet<string> = new Set(["check_ins", "rooms", "follow_ups", "clashes"]);
+/** Whether a role's times say its team's list wasn't read and lists no one (tools.ts #whoCouldHelp). */
+const listUnread = (p: Row, role: unknown) => rowsOf({ payload: p } as ToolEnvelope, "times").some(t => t["role"] === role && t["status"] === "not fully checked");
+
 /** The list name of one team's share of who could help's summary (byTeam); never a list any tool gives. */
 const TEAM = "team";
 /**
@@ -520,7 +563,9 @@ function byTeam(chosen: readonly Fact[]): Fact[] {
     if (done.has(f.envelope)) continue;
     done.add(f.envelope);
     const mine = chosen.filter(g => g.envelope === f.envelope), summary = mine.find(g => g.list === null);
-    const shared = summary && (num(summary.payload["left_out_for_length"]) ?? 0) > 0;
+    // One sentence for every team: with people left out for length, or where no team's list was read ("can't tell", once).
+    const shared = summary && ((num(summary.payload["left_out_for_length"]) ?? 0) > 0
+      || (!rowsOf({ payload: summary.payload } as ToolEnvelope, "people").length && teams.every(t => listUnread(summary.payload, t))));
     if (summary && shared) out.push(summary);
     for (const team of teams) {
       if (summary && !shared) out.push({ ...summary, list: TEAM, row: { role: team } });
@@ -547,11 +592,11 @@ function saidBy(leads: readonly Row[], day: Day): SaidDay {
  * other lines already say every role it counts, in full (owner's read of 0.3.2): then it adds nothing and isn't said. It
  * is said whenever it adds a fact: a role it counts that no line says, or rows left out of it for length.
  */
-function repeatsRows(f: Fact, chosen: readonly Fact[]): boolean {
+function repeatsRows(f: Fact, chosen: readonly Fact[], ids: IdsOf): boolean {
   if (f.tool !== "sunday.open_needs" || f.list !== null || (num(f.payload["left_out_for_length"]) ?? 0) > 0) return false;
   const counted = rowsOf({ payload: f.payload } as ToolEnvelope, "needs").filter(r => r["kind"] === "needs people" || r["kind"] === "no scheduled lead");
-  const said = new Set(chosen.filter(g => g !== f).flatMap(keysOf));
-  return counted.length > 0 && counted.every(r => said.has(findingKey(str(r["kind"]), r)));
+  const said = saidOf(chosen.filter(g => g !== f), ids);
+  return counted.length > 0 && counted.every(r => { const row = { ...f, list: "needs", row: r }; return keysOf(row, ids(row)).every(said); });
 }
 /**
  * The overview's rows an answer says, grouped as the Sunday page groups them (needs a decision, worth a look, then what the
@@ -577,11 +622,12 @@ function composeLines(facts: readonly string[], evidence: readonly ToolEnvelope[
   rank?: (f: Fact) => number): { lines: string[]; after: string[]; fill: (shown: string) => string } {
   const system = otherSystemOf(evidence);
   const all = factsIn(evidence);
-  const picked = facts.flatMap(id => all.get(id) ?? []);
+  const picked = [...new Set(facts)].flatMap(id => all.get(id) ?? []);
   const onMac = new KeptNames();
   const own = (Object.keys(SYSTEMS) as SystemId[]).find(s => SYSTEMS[s].name === system);
   const here = (f: Fact): Here | null => {
     if (!local) return null;
+    if (f.tool === "sunday.overview" && f.list === null && local.unreadFor?.(evidence[f.envelope]!)) return { part: null, kept: onMac, unread: true };
     if (f.tool === "sunday.overview" && f.list === "findings" && f.row["kind"] === UNVERIFIED) return { part: local.unverifiedPart(evidence[f.envelope]!, f.row), kept: onMac };
     // Who could help for a role with no volunteer group, on a system that ties teams to roles: as its Services card says it.
     if (f.tool === "sunday.who_could_help" && f.list === null && own && SYSTEMS[own].teamMembers && local.noGroup?.(evidence[f.envelope]!)) {
@@ -589,30 +635,59 @@ function composeLines(facts: readonly string[], evidence: readonly ToolEnvelope[
     }
     return null;
   };
+  const idsOf = idsFrom(local, evidence);
   // A room or follow-up chosen both from the overview and from its own tool is said once, in its own tool's fuller words.
-  const ownRows = new Set(picked.filter(f => f.tool !== "sunday.overview" && f.list !== null).flatMap(keysOf));
+  const ownSaid = picked.filter(f => f.tool !== "sunday.overview" && f.list !== null), ownRows = new Map<number, (key: string) => boolean>();
+  const ownTool = (f: Fact) => { const said = ownRows.get(f.envelope) ?? saidOf(ownSaid, idsOf); ownRows.set(f.envelope, said); return keysOf(f, idsOf(f)).some(said); };
   const chosen = byTeam(ordered(picked.filter(f => !(f.tool === "sunday.overview" && f.list === "findings"
-    && (f.row["kind"] === OVERVIEW_ROOM || f.row["kind"] === OVERVIEW_FOLLOW_UP) && keysOf(f).some(k => ownRows.has(k)))), rank));
+    && (f.row["kind"] === OVERVIEW_ROOM || f.row["kind"] === OVERVIEW_FOLLOW_UP) && ownTool(f))), rank));
   // Each fact's sentence as it was always written (`key`, with every date and each overview row's own tone), which decides
   // what is said once; what is shown can leave out what the answer already said.
   const rendered = chosen.flatMap(f => {
-    if (repeatsRows(f, chosen)) return [];
+    if (repeatsRows(f, chosen, idsOf)) return [];
     const key = sentenceFor(f, day, NO_DAY, system, here(f));
     return key ? [{ f, key }] : [];
   });
+  // A row this Mac knows the finding of (tools.ts findingsOf) is that finding by what it is about alone, never by the words or label a
+  // tool gave it (Codex review 12, #M9): each finding is said once, and two that read the same are both said. It stands in
+  // its team's block, else in the overview's group, else where its fullest words were.
+  const ids = rendered.map(r => idsOf(r.f));
+  const fromOverview = (f: Fact) => f.tool === "sunday.overview" && f.list === "findings";
+  const inTeam = (f: Fact) => f.tool === "sunday.who_could_help" && f.list === "times" && teamsIn(f.payload).length > 1;
+  /** The fuller of two rows' words for one finding: what the person decided, then the longer sentence, then the open roles'. */
+  const fullest = (a: number, b: number) => Number(rendered[b]!.key.includes(" You decided: ")) - Number(rendered[a]!.key.includes(" You decided: "))
+    || rendered[b]!.key.length - rendered[a]!.key.length || Number(rendered[b]!.f.tool === "sunday.open_needs") - Number(rendered[a]!.f.tool === "sunday.open_needs");
+  const stands = new Set<number>(), wordsOfRow = new Map<Fact, Fact>();
+  for (const id of new Set(ids.flatMap(x => x ?? []))) {
+    const mine = rendered.flatMap((_, i) => ids[i]?.includes(id) ? [i] : []);
+    // Where only the overview's words say what the leader decided, its row stands, under its group (Codex review 13, #M6).
+    const settled = mine.filter(i => rendered[i]!.key.includes(" You decided: "));
+    const place = (settled.length && settled.every(i => fromOverview(rendered[i]!.f)) ? settled[0] : undefined)
+      ?? mine.find(i => inTeam(rendered[i]!.f)) ?? mine.find(i => fromOverview(rendered[i]!.f));
+    // (The overview's own words carry its group's label, so only its group says them.)
+    const words = mine.filter(i => (ids[i]!.length === 1 || i === place) && (place === undefined || fromOverview(rendered[place]!.f) || !fromOverview(rendered[i]!.f))).sort(fullest)[0];
+    const at = place ?? words ?? mine[0]!;
+    if (stands.has(at)) continue;
+    stands.add(at);
+    if (words !== undefined && words !== at && ids[at]!.length === 1) wordsOfRow.set(rendered[at]!.f, rendered[words]!.f);
+  }
   // Two tools can describe the same need: a sentence said in full at the start of a longer one (or said twice) is
   // shown once, in the longer sentence's place. One team's time and count when the role is in more than one service
   // (byTeam) keeps its place among that team's lines instead, said in the open roles' fuller words, so every line about
   // one service still sits together.
   const fuller = new Map<number, number>();
   rendered.forEach((r, i) => {
-    if (r.f.tool !== "sunday.who_could_help" || r.f.list !== "times" || teamsIn(r.f.payload).length < 2) return;
-    const j = rendered.findIndex((o, k) => k !== i && o.f.tool === "sunday.open_needs" && o.key.startsWith(`${r.key} `));
-    if (j >= 0 && ![...fuller.values()].includes(j)) fuller.set(i, j);
+    if (ids[i] || !inTeam(r.f)) return;
+    const j = rendered.findIndex((o, k) => k !== i && o.f.tool === "sunday.open_needs" && o.key.startsWith(`${r.key} `) && ![...fuller.values()].includes(k));
+    if (j >= 0) fuller.set(i, j);
   });
   const moved = new Set(fuller.values());
-  const once = rendered.flatMap((r, i) => fuller.has(i) ? [rendered[fuller.get(i)!]!] : moved.has(i) ? []
-    : rendered.some((o, j) => j !== i && (o.key === r.key ? j < i : o.key.startsWith(`${r.key} `))) ? [] : [r]);
+  // Two sentences of one result that read the same are two things, each said (Codex review 11, #M1); the same one of another
+  // result is that thing again. `nth`: which of its own result's like sentences one is.
+  const nth = rendered.map((r, i) => rendered.slice(0, i).filter(o => o.f.envelope === r.f.envelope && o.key === r.key).length);
+  const inLonger = (key: string) => Math.max(0, ...rendered.map(o => rendered.filter(x => x.f.envelope === o.f.envelope && x.key.startsWith(`${key} `)).length));
+  const once = rendered.flatMap((r, i) => ids[i] ? stands.has(i) ? [r] : [] : fuller.has(i) ? [rendered[fuller.get(i)!]!] : moved.has(i) ? []
+    : nth[i]! < inLonger(r.key) || rendered.some((o, j) => j < i && o.key === r.key && nth[j] === nth[i]) ? [] : [r]);
   // One of the overview's rows said again by another tool, in the same words or at the start of a longer sentence
   // (0.5.8 said "Greeter still needs 2 more people…" twice): said once, in the longer words, where the overview's row
   // stands under its tone. Only rows and sentences that are still to be said pair up, each sentence with one row, and
@@ -621,7 +696,7 @@ function composeLines(facts: readonly string[], evidence: readonly ToolEnvelope[
   const inFull = new Map<Fact, Fact>();
   const placed = new Set([...fuller.values()].map(j => rendered[j]!.f));
   for (const r of once) {
-    if (!(r.f.tool === "sunday.overview" && r.f.list === "findings")) continue;
+    if (!fromOverview(r.f) || idsOf(r.f)) continue;
     const own = finding(r.f.row, NO_DAY, day, here(r.f));
     if (!own) continue;
     const mine = decided(r.f.row, day);
@@ -639,15 +714,16 @@ function composeLines(facts: readonly string[], evidence: readonly ToolEnvelope[
   const entries: ({ text: string } | { block: number })[] = [];
   const blocks = new Map<number, { tone: string; text: string }[]>();
   kept.forEach((r, i) => {
-    if (r.f.tool === "sunday.overview" && r.f.list === "findings") {
-      const longer = inFull.get(r.f);
+    const other = wordsOfRow.get(r.f) ?? inFull.get(r.f);
+    if (fromOverview(r.f)) {
+      const longer = other;
       const text = longer ? sentenceFor(longer, day, said(i), system) : overviewRow(r.f.row, day, said(i), here(r.f));
       if (!text) return;
       if (!blocks.has(r.f.envelope)) { blocks.set(r.f.envelope, []); entries.push({ block: r.f.envelope }); }
       blocks.get(r.f.envelope)!.push({ tone: toneOfRow(r.f.row), text });
       return;
     }
-    const text = sentenceFor(r.f, day, said(i), system, here(r.f));
+    const text = sentenceFor(other ?? r.f, day, said(i), system, here(other ?? r.f));
     if (text) entries.push({ text });
   });
   const lines = entries.flatMap((e, i) => "text" in e ? [e.text] : grouped(blocks.get(e.block)!, leads.get(e.block) ?? null, i === entries.length - 1))
@@ -794,6 +870,12 @@ export interface LocalAnswer {
   sources: { source: string; check_time: string }[];
   /** "Worth a look" lines: the kids lines of What I didn't check, and why a background check couldn't be confirmed. */
   gaps: string[];
+  /** For decisions added on this Mac (decisionsLeftOut): what is set aside, the last of `paragraphs`, on its own. */
+  aside?: string[];
+  /** For decisions added on this Mac (decisionsLeftOut): something they rest on wasn't read whole. */
+  unread?: boolean;
+  /** And there are some: `paragraphs` can hold only the notice of what's set aside. */
+  adds?: boolean;
 }
 
 /**
@@ -830,11 +912,11 @@ const factOf = (e: ToolEnvelope, list: string | null, row: Row): Fact => ({ id: 
 let localRuns = 0;
 /** Each answer written here numbers its facts afresh, as a task does, so ids never run past the grammar's four digits. */
 const localTask = () => `local-${++localRuns}`;
-/** The read-only tools on this Mac; a tool that can't read gives nothing, as it would give the AI nothing. */
+/** The read-only tools on this Mac, every row of each; a tool that can't read gives nothing, as it would give the AI nothing. */
 function reader(tools: HarnessTools, signal: AbortSignal, scope: Scope = []) {
   const task = localTask();
   return async (name: string, args: Record<string, unknown> = {}): Promise<ToolEnvelope | null> => {
-    try { return await tools.run(name, args, signal, task, scope); } catch { return null; }
+    try { return await tools.run(name, args, signal, task, scope, true); } catch { return null; }
   };
 }
 /** The watched service's day words; a brief built by hand (a test) has none, and gets the Sunday words (sunday-brief.ts). */
@@ -846,14 +928,16 @@ const once = (list: { source: string; check_time: string }[]) => list.filter((s,
  * A background-check finding in the Sunday page's words, in placeholder form, with its source and check time and that
  * it stays on this Mac. Never part of any tool result or request (forModels); the app restores it here.
  */
-export function backgroundSentence(f: Finding, person: string, role: string, zone: string | null, tone: string | null = toneOf(f), day: DayWords = SUNDAY_WORDS,
+export function backgroundSentence(f: Finding & { starts?: readonly string[] }, person: string, role: string, zone: string | null, tone: string | null = toneOf(f), day: DayWords = SUNDAY_WORDS,
   said: SaidDay = NO_DAY): string {
   const what = f.check === "expires-before-sunday" ? `${person}'s background check on file expires before ${dayName(day)}.`
     : f.check === "expires-on-sunday" ? `${person}'s background check on file expires on ${dayName(day)}.` : `${person} has no current background check on file.`;
-  const start = localIso(f.position?.interval?.starts_at, zone), checked = localIso(f.checked_at, zone);
-  const look = f.tone === "look" && f.check === "none-current"
+  // (`starts`: every service time of theirs on the team said, where that isn't the finding's own: kidsAnswer `here`.)
+  const starts = (f.starts ?? [f.position?.interval?.starts_at]).flatMap(t => localIso(t, zone) ?? []), checked = localIso(f.checked_at, zone);
+  // ("For anyone" only as the finding's own why says it, which several services' checks may take away: kids-rules.ts anyoneAcross.)
+  const look = f.check === "none-current" && f.why.includes(NONE_FOR_ANYONE)
     ? " Planning Center showed no current background checks for anyone on your kids teams; your Planning Center login may not be able to see them." : "";
-  const where = `${role}${start ? ` at ${timeOf(start, said)}` : ` ${atService(day)}`}`;
+  const where = `${role}${starts.length ? ` at ${list(starts.map((t, i) => timeOf(t, d => said(d) || starts.slice(0, i).some(x => dayClock(x)?.day === d))))}` : ` ${atService(day)}`}`;
   // Someone included only because their answer couldn't be read is never called scheduled, as on the card (issue 59).
   const why = mayBeServing(f) ? `Planning Center gave an answer Ozzie couldn't read for this person on ${where}, so they may be serving.` : `Scheduled for ${where}.`;
   // `tone` null: under a heading that already says it ("On the Sunday page, needing a decision:").
@@ -870,7 +954,7 @@ export function backgroundSentence(f: Finding, person: string, role: string, zon
 const keptCounts = (row: Row, f: Finding): Row => (f.unreadable?.length || f.pending_unplaced?.length) && !f.waiting?.length
   ? { ...row, asked_no_answer: f.asked?.length ?? 0, request_not_sent: f.not_sent?.length ?? 0 } : row;
 /** A background-check finding's sentence with kept names, and its source. */
-function kept(data: HarnessData, names: KeptNames, f: Finding, tone: string | null, said: SaidDay = NO_DAY): { text: string; source: { source: string; check_time: string } } {
+function kept(data: HarnessData, names: KeptNames, f: Finding & { starts?: readonly string[] }, tone: string | null, said: SaidDay = NO_DAY): { text: string; source: { source: string; check_time: string } } {
   return {
     text: backgroundSentence(f, names.person(data, f.person_id), names.role(f.position?.name), data.brief?.time_zone ?? null, tone, serviceDay(data), said),
     source: { source: f.source ?? PEOPLE_SOURCE, check_time: f.checked_at ?? data.brief?.checked_at ?? "" },
@@ -944,12 +1028,27 @@ export interface KidsQuestion {
   whole: boolean;
 }
 /**
+ * What kidsQuestion and rosterQuestion choose from: the roles version 0.18.1 had, so none that is on the plan only for its
+ * team's lead, nor what its cards call it (Codex review 23, #4). Only for choosing: what is said of a team chosen reads it all.
+ */
+export function chosenFrom(data: HarnessData): HarnessData {
+  const brief = data.brief, alone = brief?.positions.filter(p => p.lead_only) ?? [];
+  if (!brief) return data;
+  // (A lead's card may be named for the lead's own role now, and was for one of the team's others; a kids team with only its lead had no name.)
+  const findings = brief.findings.flatMap((f): Finding[] => {
+    const p = f.position, own = p && alone.filter(a => a.team_id === p.team_id && a.name === p.name);
+    return f.kind === "lead-missing" || f.kind === "lead-unverified" || own?.some(a => a.lead_only!.includes(f.id)) ? [] : own?.length && p!.id.startsWith("kids:") ? [{ ...f, position: { ...p!, name: "A kids team" } }] : [f];
+  });
+  return { ...data, brief: { ...brief, positions: brief.positions.filter(p => !p.lead_only), findings } };
+}
+/**
  * Whether a question is about kids teams or background checks, answered here (kidsAnswer), and which teams: a kids team
  * named by its name (every distinctive word of it, or two of them; the Church rules' own name for the team when kept), or
  * every kids team for "kids", "children" or background-check wording. Left to Ask: a request for a note, a question that
- * also names another team, and a whole-Sunday question (review Q M2), unless it names background checks.
+ * also names another team, and a whole-Sunday question (review Q M2), unless it names background checks. `service`: it names a
+ * watched service, whose words may be a team's too, so no team alone is asked about (Codex review 32, #1).
  */
-export function kidsQuestion(typed: string, data: HarnessData): KidsQuestion | null {
+export function kidsQuestion(typed: string, data: HarnessData, service = false): KidsQuestion | null {
   const brief = data.brief;
   if (!brief) return null;
   const text = fold(typed);
@@ -970,7 +1069,7 @@ export function kidsQuestion(typed: string, data: HarnessData): KidsQuestion | n
   for (const p of brief.positions) if (!ruled.has(teamOf(p.team_id, p.name))) add(teamOf(p.team_id, p.name), p.name);
   for (const f of brief.findings) if (f.position && !ruled.has(teamOf(f.position.team_id, f.position.name))) add(teamOf(f.position.team_id, f.position.name), f.position.name);
   const matches = (words: string[]) => words.every(w => asked.has(w)) || words.filter(w => asked.has(w)).length >= 2;
-  const named = [...names].filter(([, list]) => list.some(matches)).map(([team]) => team);
+  const named = service ? [] : [...names].filter(([, list]) => list.some(matches)).map(([team]) => team);
   const namedKids = kidsIds.filter(t => named.includes(t));
   const whole = WHOLE_SUNDAY.test(text) || (!namedKids.length && DECISION_WORDS.test(text));
   if (!marked.length) {
@@ -985,28 +1084,130 @@ export function kidsQuestion(typed: string, data: HarnessData): KidsQuestion | n
   return teams.length ? { teams, marked: true, named: namedKids.length > 0, background, who, whole } : null;
 }
 
+/** Of the services a question named alone (`scope`), the checks held of each service. */
+const named = (data: HarnessData, scope: Scope) => {
+  const keys = new Set(scope.map(serviceKey));
+  return (data.captures ?? []).filter(c => c.service && keys.has(serviceKey(c.service)));
+};
+/** The checks a question reads who is scheduled from: the services it named, else every one counted. */
+function checksRead(data: HarnessData, scope: Scope): readonly SundayCapture[] {
+  const of = named(data, scope);
+  // One named that isn't among them was never read, or no longer counts: none of it is known (Codex review 6, M1 and H4).
+  if (data.captures !== undefined && scope.map(serviceKey).some(k => !of.some(c => serviceKey(c.service!) === k))) return [];
+  return of.length ? of.map(c => c.capture) : data.captures?.map(c => c.capture) ?? (data.capture ? [data.capture] : []);
+}
+const rowsIn = (reads: SundayCapture["reads"], collection: string): Row[] => reads.flatMap(r => r.collection !== collection || !r.body ? []
+  : (Array.isArray(r.body.data) ? r.body.data : [r.body.data]) as Row[]);
+/** One scheduled row on a team; `service`: a service's time, by the types the kids rules count (kids-rules.ts); `unsure`: the answer or serving time couldn't be read. */
+interface Assigned { person: string; team: string; role: string; times: { starts_at: string; ends_at: string; service: boolean }[]; unsure: boolean }
+/**
+ * Everyone scheduled on these teams in one check, whatever their answer but a "no", by their own rows: the one source of
+ * who is on a kids team (Codex review 9, H3, H4, M3), so a scheduled lead or someone on a second team is on it, whatever
+ * role the check attached them to, and no role's name puts anyone there.
+ */
+function assignedIn(reads: SundayCapture["reads"], teams: ReadonlySet<string>): Assigned[] {
+  const at = new Map(rowsIn(reads, "plan_times").flatMap(row => {
+    const { starts_at, ends_at, time_type } = (row["attributes"] ?? {}) as Row;
+    return typeof row["id"] === "string" && typeof starts_at === "string" && typeof ends_at === "string" ? [[row["id"], { starts_at, ends_at, service: time_type === undefined || time_type === "service" }] as const] : [];
+  }));
+  return rowsIn(reads, "team_members").flatMap(row => {
+    const rel = row?.["relationships"] as Record<string, { data?: unknown } | undefined> | undefined;
+    const { status, team_position_name: role } = (row?.["attributes"] ?? {}) as Row;
+    const idOf = (key: string) => (rel?.[key]?.data as { id?: unknown } | null | undefined)?.id;
+    const team = idOf("team"), person = idOf("person");
+    // Anyone whose answer couldn't be read is scheduled here too, as kids-rules.ts rule 2 counts them (issue 59).
+    if (row?.["type"] !== "PlanPerson" || typeof team !== "string" || !teams.has(team) || typeof person !== "string" || status === "D" || status === "Declined") return [];
+    const data = rel?.["times"]?.data, ids = Array.isArray(data) ? data.map(t => String((t as { id?: unknown }).id)) : [];
+    const times = ids.flatMap(id => at.get(id) ?? []);
+    return [{ person, team, role: typeof role === "string" ? role : "", times,
+      unsure: !["C", "Confirmed", "U", "Unconfirmed"].includes(String(status)) || !ids.length || times.length < ids.length }];
+  });
+}
+const overlap = (a: { starts_at: string; ends_at: string }, b: { starts_at: string; ends_at: string }) =>
+  Date.parse(a.starts_at) < Date.parse(b.ends_at) && Date.parse(b.starts_at) < Date.parse(a.ends_at);
+/** Findings about a person's serving as a whole, whatever team they name, or none: theirs who is on that team. */
+const OF_A_PERSON: ReadonlySet<Finding["kind"]> = new Set<Finding["kind"]>(["background-check", "streak"]);
+
 /** What the check read about who is scheduled on these teams, for what it may say about background checks (review Q H1). */
-function scheduledOn(data: HarnessData, teams: ReadonlySet<string>) {
-  const reads = data.capture?.reads ?? [];
-  const full = (collection: string) => { const r = reads.filter(x => x.collection === collection); return r.length > 0 && r.every(x => x.outcome === "ok" && x.body); };
-  const people = new Set<string>();
-  for (const r of reads) {
-    if (r.collection !== "team_members" || !r.body) continue;
-    const rows = Array.isArray(r.body.data) ? r.body.data : [r.body.data];
-    for (const row of rows as Row[]) {
-      const rel = row?.["relationships"] as Record<string, { data?: { id?: unknown } | null } | undefined> | undefined;
-      const status = (row?.["attributes"] as Row | undefined)?.["status"];
-      const team = rel?.["team"]?.data?.id, person = rel?.["person"]?.data?.id;
-      // Anyone whose answer couldn't be read is scheduled here too, as kids-rules.ts rule 2 counts them (issue 59).
-      if (row?.["type"] === "PlanPerson" && typeof team === "string" && teams.has(team) && typeof person === "string" && status !== "D" && status !== "Declined") people.add(person);
-    }
-  }
+function scheduledOn(data: HarnessData, teams: ReadonlySet<string>, scope: Scope = []) {
+  // Of every service counted, each by its own check: read only when each was, and checked wherever someone is scheduled
+  // (Codex review 4, M6). A service watched that isn't read yet leaves both unknown.
+  // `scope`: of the services a question named alone, whatever another's check read (Codex review 5, M4).
+  // One named that isn't among them was never read, or no longer counts: none of it is known (Codex review 6, M1 and H4).
+  const each = checksRead(data, scope).map(c => scheduledIn(c.reads, teams));
+  const staffed = each.filter(e => e.people.size);
+  return {
+    // (Of two services of one name, one not read leaves it unknown, whatever the other's check read: #H5. One waiting for
+    // a next plan has nothing to read: Codex review 11, #M3.)
+    read: each.length > 0 && !coveredBy(data, scope).unread && each.every(e => e.read), scheduled: new Set(each.flatMap(e => [...e.people])).size,
+    checked: staffed.length > 0 && staffed.every(e => e.checked), whole: staffed.every(e => e.whole),
+    checkedAt: each.flatMap(e => e.checkedAt ?? []).sort()[0] ?? null,
+  };
+}
+/**
+ * Lines of what wasn't checked of these teams, as said of several services: none says background checks weren't made, or kids teams counted, at all
+ * where one service's were, but that it isn't everyone, in words that are true of either (Codex review 32, #2).
+ */
+function ofSome(data: HarnessData, scope: Scope, lines: readonly string[]): string[] {
+  const teams = new Set(markedKids(data).map(t => t.team_id)), each = checksRead(data, scope).map(c => scheduledIn(c.reads, teams));
+  const made = each.some(e => e.checked && e.people.size), read = each.some(e => e.read);
+  return [...new Set(lines.map(l => l === MEMBERS_UNREAD || l === KIDS_UNCOUNTED ? made || read ? KIDS_MEMBERS_UNREAD : l : made && l.startsWith(`${BACKGROUND_LINE} weren't`) ? BACKGROUND_UNCONFIRMED : l))];
+}
+/** Whether each of these was read whole. */
+const full = (reads: SundayCapture["reads"], ...collections: string[]) => collections.every(n => { const r = reads.filter(x => x.collection === n); return r.length > 0 && r.every(x => x.outcome === "ok" && x.body); });
+function scheduledIn(reads: SundayCapture["reads"], teams: ReadonlySet<string>) {
+  const people = new Set(assignedIn(reads, teams).map(a => a.person));
   const checks = reads.filter(x => x.collection === BACKGROUND_CHECKS);
   return {
-    read: full("team_members") && full("plan_times"), scheduled: people.size,
+    read: full(reads, "team_members", "plan_times"), people,
     checked: checks.length > 0 && checks.every(x => x.outcome !== "not-requested"),
+    // Each of them has theirs, read whole: what a background answer rests on, whatever else of the check wasn't read (Codex review 34, #2).
+    whole: [...people].every(id => { const own = checks.filter(x => x.people_person_id === id); return own.length > 0 && own.every(x => x.outcome === "ok" && x.body); }),
     checkedAt: checks.filter(x => x.outcome !== "not-requested").map(x => x.checked_at).sort()[0] ?? null,
   };
+}
+
+/** Whether a team is on a check's plan: with someone scheduled on it, or a need (a church system's: with a role). */
+const onPlan = (data: HarnessData, team: string) => kidsUnitOf(data) ? (data.brief?.positions ?? []).some(p => kidsTeamOf(data)(p.team_id, p.name) === team)
+  : ["team_members", "needed_positions"].some(n => rowsIn(data.capture?.reads ?? [], n).some(row =>
+    ((row["relationships"] as Record<string, { data?: { id?: unknown } | null } | undefined> | undefined)?.["team"]?.data?.id) === team));
+/** The people on these teams, as one service's check has them. */
+const peopleOn = (data: HarnessData, teams: ReadonlySet<string>) => new Set(kidsUnitOf(data)
+  ? (data.brief?.roster?.roles ?? []).flatMap(r => teams.has(kidsTeamOf(data)(r.team_id ?? "", r.name)) ? [...r.yes, ...r.waiting] : []) : assignedIn(data.capture?.reads ?? [], teams).map(a => a.person));
+/** Whether who is scheduled, and when, was read of one service's check. */
+const scheduleRead = (data: HarnessData) => kidsUnitOf(data) ? !data.brief!.not_checked.some(l => /^Kids (?:team|role) counts weren't checked/u.test(l)) : full(data.capture?.reads ?? [], "team_members", "plan_times");
+/** What one service's check couldn't count of these teams, as the Sunday page says it; `whole`: nothing, nor anything it couldn't place on a team. */
+function uncountedOf(tools: HarnessTools, teams: ReadonlySet<string>): { lines: string[]; whole: boolean } {
+  const data = tools.data, brief = data.brief!, onRole = (p: { team_id: string; name: string }) => teams.has(kidsTeamOf(data)(p.team_id, p.name));
+  // A role on these teams whose need the check couldn't tell has no finding of its own (Codex review 7, #9).
+  const roles = [...new Set(tools.needsUnknown([]).filter(onRole).map(p => p.name))];
+  // And whatever else the check says it couldn't count, a role with no one serving time among it: on these teams, or not
+  // placed on any, so never "found nothing" (Codex review 10, #H6). (One of the check as a whole that its unread parts
+  // leave is judged by which they are, never here: Codex review 24, #6.)
+  const gaps = [...brief.findings, ...(brief.hidden ?? []).map(h => h.finding)].filter(f => f.kind === "worth-a-look")
+    .flatMap(f => (f.role_gaps ?? []).filter(g => g.team_id === undefined ? !f.unread?.length || brief.held : onRole({ team_id: g.team_id, name: g.name ?? "" })));
+  return { lines: [...roles.map(name => plainIssue({ code: "need-unverified", message: "", position_id: null }, name, data.source ?? "Planning Center")), ...gaps.flatMap(g => g.team_id === undefined ? [] : [g.line])],
+    whole: !roles.length && !gaps.length };
+}
+/**
+ * Whether one service's check read these teams whole, so finding nothing is nothing there: every role of theirs counted,
+ * every read it rests on complete and current, their blockouts and group meetings among them, and the background checks the
+ * Church rules ask for read (Codex review 7, #9). And every answer and serving time on them understood (#H5). What wasn't
+ * read of anyone else, or another team's list, takes nothing from it, as in 0.18.1 (Codex review 24, #6): a line that counts
+ * people, by whom it counts. Nor a background check no read was made of, for a team marked since (Codex review 25, #3).
+ */
+function readWhole(tools: HarnessTools, teams: ReadonlySet<string>): boolean {
+  const { data } = tools, covered = coveredBy(data, []), people = peopleOn(data, teams), reads = data.capture?.reads ?? [];
+  const repeats = new Set(reads.filter(r => r.collection === "person_blockouts" && rowsIn([r], r.collection)
+    .some(b => ((b["attributes"] as Row | undefined)?.["repeat_frequency"] ?? "no_repeat") !== "no_repeat")).map(r => r.person_id));
+  const sure = new Set(rowsIn(reads, "team_members").filter(m => /^C(?:onfirmed)?$/u.test(String((m["attributes"] as Row | undefined)?.["status"])))
+    .map(m => (m["relationships"] as Record<string, { data?: { id?: string } } | undefined> | undefined)?.["person"]?.data?.id));
+  const theirs = (line: string, but: (person: string) => boolean = () => false) => { const ids = covered.counted.find(c => c.line === line)?.ids; return !ids || ids.some(id => people.has(id) && !but(id)); };
+  return scheduleRead(data) && uncountedOf(tools, teams).whole && !assignedIn(reads, teams).some(a => a.unsure) && !covered.stale && !covered.unread && !notRead(covered, RESTS_ON.needs)
+    && !covered.not_checked.some(l => l.startsWith("Blockouts") ? theirs(l, id => / couldn't be checked for /u.test(l) && repeats.has(id))
+      : l.startsWith("Other schedules for ") ? data.rules.checkInAfterSundaysInARow > 0 && theirs(l, id => !sure.has(id)) : l.startsWith(BACKGROUND_LINE) && !/ weren't part of this check\./u.test(l) && theirs(l))
+    // (Group meetings it set out to read, with nothing held of them, were not read; Codex review 26, #2.)
+    && !(data.capture && !data.operations && groupsTried(data.capture)) && !tools.unreadSources([], teams).some(u => u.source === "Planning Center Groups");
 }
 
 /**
@@ -1016,10 +1217,11 @@ function scheduledOn(data: HarnessData, teams: ReadonlySet<string>) {
  * with its source, check time and that it stays on this Mac. Asked who could help, each open role's team follows its
  * role, in label order. Asked about background checks, only those. What was set aside in Church rules is counted, what
  * wasn't checked is Worth a look, and "no one … without a current background check" is said only when the check
- * supports it exactly (review Q H1). Never blank (review Q M3).
+ * supports it exactly (review Q H1). Never blank (review Q M3). `scope`: some services alone (tools.ts), which Ask no longer passes (Codex review 31):
+ * only their findings and what wasn't checked of them; "no one …" is still said only when it is so of every service, since
+ * its sentence names none.
  */
-export async function kidsAnswer(tools: HarnessTools, q: KidsQuestion, signal: AbortSignal): Promise<LocalAnswer> {
-  const names = new KeptNames();
+export async function kidsAnswer(tools: HarnessTools, q: KidsQuestion, signal: AbortSignal, scope: Scope = [], names = new KeptNames()): Promise<LocalAnswer> {
   const out: LocalAnswer = { paragraphs: [], fill: names.fill, evidence: [], sources: [], gaps: [] };
   const data = tools.data, { brief, rules, decisions } = data;
   if (!brief) return out;
@@ -1034,24 +1236,60 @@ export async function kidsAnswer(tools: HarnessTools, q: KidsQuestion, signal: A
   const finish = () => {
     if (!out.paragraphs.length) out.paragraphs.push(unit ? q.marked ? whichKids(unit) : noKidsMarked(unit) : q.marked ? WHICH_TEAM : NO_KIDS_TEAM);
     out.sources = once([...sources, rulesSource]);
+    out.gaps = out.gaps.filter(l => !out.paragraphs.includes(l));
     return out;
   };
   if (unit && background) { out.paragraphs.push(noChecksFrom(data.source!, unit)); return finish(); }
-  const coverage = unit ? { read: !brief.not_checked.some(l => /^Kids (?:team|role) counts weren't checked/u.test(l)), scheduled: 0, checked: false, checkedAt: null }
-    : scheduledOn(data, teams);
-  out.gaps = brief.not_checked.filter(l => l.startsWith(BACKGROUND_LINE) || (!background && /kids (?:team|role)/iu.test(l)));
-  if (!coverage.read && q.marked) {
-    const line = background ? MEMBERS_UNREAD : KIDS_MEMBERS_UNREAD;
-    if (!out.gaps.some(l => /didn't fully load/u.test(l))) out.gaps.push(line);
-  }
+  // What was read of the services asked about, from their own checks (tools.ts coveredBy).
+  const covered = coveredBy(data, scope);
+  // And the check of each service one of these teams is at, as if only that one were watched: what wasn't read of another,
+  // or is on its plan, says nothing of them (Codex review 25, #2, #3). A team on no plan may be at one whose list wasn't
+  // read: one asked about, or one marked with no name kept, which may be another of that name.
+  const each = tools.alone(scope), nowhere = [...q.teams, ...markedKids(data).flatMap(t => t.name ? [] : [t.team_id])].some(t => !each.some(p => onPlan(p.data, t)));
+  const own = each.length < 2 ? each : each.filter(p => q.teams.some(t => onPlan(p.data, t)) || (nowhere && !full(p.data.capture?.reads ?? [], "team_members", "needed_positions")));
+  const lost = nowhere && covered.unread;
+  const coverage = unit || !background ? { read: !lost && own.every(p => scheduleRead(p.data)), scheduled: 0, checked: false, checkedAt: null } : scheduledOn(data, teams, scope);
+  const gapsIn = (lines: readonly string[]) => lines.filter(l => l.startsWith(BACKGROUND_LINE) || (!background && /kids (?:team|role)/iu.test(l)));
+  const gaps = gapsIn(brief.not_checked);
+  out.gaps = ofSome(data, scope, gapsIn(covered.not_checked));
+  if (!coverage.read && q.marked && !out.gaps.some(l => /didn't fully load/u.test(l))) out.gaps.push(...ofSome(data, scope, [background ? MEMBERS_UNREAD : KIDS_MEMBERS_UNREAD]));
+  out.gaps.push(...new Set(background ? [] : each.flatMap(p => uncountedOf(p, teams).lines)));
   // With no kids team marked, a status or background question says so; who could cover a named role doesn't need it.
   if (!q.marked) { if (background || !q.who || !q.teams.length) out.paragraphs.push(unit ? noKidsMarked(unit) : NO_KIDS_TEAM); if (background) return finish(); }
   else if (background && !backgroundChecksOn(rules)) { out.paragraphs.push(BACKGROUND_OFF); return finish(); }
   const decisionsBy = new Map(applyDecisions(brief, decisions).items.map(i => [i.finding.id, i]));
   const teamOf = kidsTeamOf(data);
-  const onTeams = (f: Finding) => !!f.position && teams.has(teamOf(f.position.team_id, f.position.name)) && (!background || f.kind === "background-check");
+  // Who is on these teams, from the checks' own rows (Codex review 9): what is about one of them is these teams'. One
+  // service's check at a time: a finding or group meeting of one never meets an assignment of another (Codex review 10, #M1).
+  const checks = checksRead(data, scope).map(c => ({ plan: c.plan_id, assigned: assignedIn(c.reads, teams) }));
+  const firstPlan = firstPlanOf(data);
+  const rowsAt = (plan: string | undefined, person: string | undefined) => checks.find(c => c.plan === plan)?.assigned.filter(a => a.person === person) ?? [];
+  // (Another service's finding carries its plan in its id, services-merge.ts mergeParts.)
+  const on = (f: Finding) => rowsAt(checks.find(c => f.id.startsWith(`${c.plan}:`))?.plan ?? firstPlan, f.person_id);
+  const onRole = (p: { team_id: string; name: string }) => teams.has(teamOf(p.team_id, p.name));
+  // A finding is theirs by its team and role (a blockout's `serving`, each one: Codex review 8, #7). A background check or
+  // a run of weeks is about the person, so theirs when they are on one of these teams at all (Codex review 9, #H3).
+  const onTeams = (f: Finding) => ((f.position !== undefined && [f.position, ...f.serving ?? []].some(onRole)) || (OF_A_PERSON.has(f.kind) && on(f).length > 0))
+    && (!background || f.kind === "background-check") && tools.inScope(f, scope);
   const mine = brief.findings.filter(onTeams);
   const hidden = (brief.hidden ?? []).map(h => h.finding).filter(onTeams);
+  // A background check that names their other team is said with their role and time on this one.
+  const here = (f: Finding): Finding & { starts?: readonly string[] } => {
+    const all = f.kind === "background-check" && f.position && !onRole(f.position) ? on(f) : [], first = all[0];
+    if (!first) return f;
+    // Of several roles, a time is said only when each of them is then (Codex review 18, #6): every service of that team's they serve, never a setup or rehearsal (Codex review 28, #2).
+    const own = all.filter(a => a.team === first.team), roles = [...new Set(own.map(a => a.role))];
+    const at = (role: string) => own.filter(a => a.role === role).flatMap(a => a.times.filter(t => t.service).map(t => t.starts_at));
+    return { ...f, position: { ...f.position!, team_id: first.team, name: roles.join(", "), interval: null }, starts: sortedTimes(at(first.role)).filter(t => roles.every(r => at(r).some(o => Date.parse(o) === Date.parse(t)))) };
+  };
+  // A group meeting while someone serves on these teams is Worth a look of theirs, held by the group meetings' own check,
+  // not the brief: said here, and never "found nothing" above one, or where the group meetings weren't read. Theirs when the
+  // person is on one of these teams while it meets (a time that couldn't be read counts), never by a role's name (#H4, #M3).
+  const meets = (m: SundayOperations["group_meetings"][number], part: { first: boolean; plan_id?: string }) =>
+    (part.first || part.plan_id ? rowsAt(part.first ? firstPlan : part.plan_id, m.person_id) : checks.flatMap(c => c.assigned).filter(a => a.person === m.person_id))
+      .some(a => !a.times.length || a.times.some(t => m.meetings.some(x => overlap(t, x))));
+  const clashing = background ? [] : tools.groupMeetings(scope, meets);
+  const groupsGone = !background && tools.unreadSources(scope).some(u => u.source === "Planning Center Groups");
   // Services findings, as the tools describe them: rows follow the brief as models see it (forModels), in its order.
   // A background question reads what wasn't checked, so how complete and current the check is reaches the answer.
   const shared = forModels(brief).findings, needs = shared.filter(f => NEED_KINDS.has(f.kind));
@@ -1062,7 +1300,7 @@ export async function kidsAnswer(tools: HarnessTools, q: KidsQuestion, signal: A
   for (const f of mine) {
     const tone = toneWith(f, decisionsBy);
     if (f.kind === "background-check") {
-      const k = kept(data, names, f, tone);
+      const k = kept(data, names, here(f), tone);
       out.paragraphs.push(k.text);
       sources.push(k.source);
       continue;
@@ -1083,7 +1321,8 @@ export async function kidsAnswer(tools: HarnessTools, q: KidsQuestion, signal: A
         // has no volunteer group (issue 54), said as its Services card says it (review M2).
         const system = f.people ? undefined : (Object.keys(SYSTEMS) as SystemId[]).find(s => SYSTEMS[s].name === data.source);
         if (help && !people.length) {
-          if (!system) out.paragraphs.push(`The check found no one else on the team for ${role}.`);
+          // "No one else" only where that role's service was read whole (Codex review 11, #H5), of its own team's list (review 12, #M7).
+          if (!system) out.paragraphs.push(!tools.teamRead(f, scope) ? CANT_TELL : `The check found no one else on the team for ${role}.`);
           else if (SYSTEMS[system].teamMembers) out.paragraphs.push(noOneToList(system));
         }
         for (const p of ordered(people.map(r => factOf(help!, "people", r)))) { const s = sentenceFor(p, day, NO_DAY, data.source ?? null); if (s) out.paragraphs.push(s); }
@@ -1096,19 +1335,42 @@ export async function kidsAnswer(tools: HarnessTools, q: KidsQuestion, signal: A
     const text = row ? inSystem(finding(keptCounts(row, f)) ?? "", data.source ?? null) || null : null;
     if (text) out.paragraphs.push(`${tone}: ${text}${decided(row!, day)}`);
   }
-  if (hidden.length) out.paragraphs.push(setAside(hidden.length, background ? "background check" : "finding", day));
-  if (!mine.length && !hidden.length) {
+  const groups = clashing.length || groupsGone ? await run("groups.clashes") : null;
+  for (const row of groups && clashing.length ? tools.clashRows(clashing, scope) : []) {
+    const s = sentenceFor(factOf(groups!, "clashes", row), day, NO_DAY, data.source ?? null);
+    if (s) out.paragraphs.push(s);
+  }
+  // A group meeting of theirs set aside is counted with their findings set aside, as the Services page counts it (#M4).
+  const aside = hidden.length + (background ? 0 : tools.meetingsAside(scope, meets).length);
+  if (aside) out.paragraphs.push(setAside(aside, background ? "background check" : "finding", day));
+  if (!mine.length && !aside && !clashing.length) {
+    // Its sentences are of every kids team at every service, so each is said only when it is so of them all, whichever team or
+    // service was named; never beside something found on another (Codex review 5, H5).
+    const everyone = background ? scheduledOn(data, new Set(markedKids(data).map(t => t.team_id))) : null;
+    const elsewhere = [...brief.findings, ...(brief.hidden ?? []).map(h => h.finding)].some(f => f.kind === "background-check");
     const label = (team: string) => markedKids(data).find(t => t.team_id === team)?.name ?? brief.findings.find(f => f.position?.team_id === team)?.position?.name
       ?? brief.positions.find(p => p.team_id === team)?.name;
-    const one = q.teams.length === 1 ? label(q.teams[0]!) : undefined;
-    const where = one ? names.role(one) : q.marked ? `your kids ${unit ?? "team"}s` : null;
+    // Only the teams these checks looked at: one on none of their plans wasn't counted, as What I didn't check says of it
+    // (kids-rules.ts, church-systems/kids.ts), so it is never found clear (Codex review 11, #H6).
+    const looked = q.teams.filter(t => each.some(p => onPlan(p.data, t)));
+    // "Your kids teams" only when every one of them was asked about and looked at; with some, each is named (Codex review 10, #H7).
+    const every = q.marked && markedKids(data).every(t => looked.includes(t.team_id));
+    const labels = [...new Set(looked.map(label))];
+    const named = labels.every(l => l !== undefined) ? labels.map(l => names.role(l!)) : null;
+    const where = q.teams.length && !looked.length ? null : every && (q.teams.length > 1 || !named) ? [`your kids ${unit ?? "team"}s`] : q.marked || q.teams.length === 1 ? named : [];
     if (background) {
-      // Only when who is scheduled was read, someone is, every background check was read, and the check is complete and current.
-      const current = overview?.completeness === "complete" && !brief.stale && data.mode !== "recording";
-      out.paragraphs.push(!coverage.read ? BACKGROUND_UNCONFIRMED : !coverage.scheduled ? nobodyScheduled(day)
-        : coverage.checked && current && !out.gaps.length ? BACKGROUND_ON_FILE : BACKGROUND_UNCONFIRMED);
+      // Only when who is scheduled was read, someone is, every background check was read whole, and the check is current.
+      const current = overview !== null && overview.completeness !== "stale" && !covered.stale && data.mode !== "recording" && everyone!.whole;
+      out.paragraphs.push(!everyone!.read || elsewhere ? BACKGROUND_UNCONFIRMED : !everyone!.scheduled ? nobodyScheduled(day)
+        : everyone!.checked && current && !gaps.length && !out.gaps.length ? BACKGROUND_ON_FILE : BACKGROUND_UNCONFIRMED);
       if (coverage.checkedAt) sources.push({ source: PEOPLE_SOURCE, check_time: coverage.checkedAt });
-    } else if (where) out.paragraphs.push(`This check found nothing for ${where} that needs a decision or is worth a look.`);
+    } else if (where === null || where.length) {
+      // "Found nothing" only of teams read whole, at each service they are at.
+      const whole = where !== null && !lost && own.length > 0 && own.every(p => readWhole(p, teams));
+      out.paragraphs.push(...(whole ? where.map(w => `This check found nothing for ${w} that needs a decision or is worth a look.`) : [CANT_TELL]));
+      // A repeating blockout that couldn't be checked takes no headline away (owner decision), but is said beside it (#H5).
+      if (whole) out.gaps.push(...servicesUnread(data, scope));
+    }
   }
   return finish();
 }
@@ -1125,10 +1387,16 @@ export const isDecisionQuestion = (typed: string) => DECISION_QUESTION.test(fold
 // What a chosen fact says, so an item the answer already gave isn't added again: one key per finding, room overlap or
 // follow-up, from the labels and times the tools gave (the same session's, so the same item has the same key).
 const startOf = (time: unknown) => str((time as Row | null)?.["starts_at"]) ?? "-";
-const findingKey = (kind: string | null, r: Row) => `f|${kind ?? "-"}|${str(r["role"]) ?? "-"}|${str(r["person"]) ?? "-"}|${startOf(r["time"])}`;
+const findingKey = (kind: string | null, r: Row) => `f|${kind ?? "-"}|${str(r["role"]) ?? "-"}|${str(r["person"]) ?? "-"}|${startOf(r["time"])}|${num(r["remaining"]) ?? "-"}`;
 const roomKey = (r: Row) => `r|${str(r["room"]) ?? "-"}|${startOf(r["overlap"])}`;
 const followUpKey = (r: Row) => `w|${str(r["workflow"]) ?? "-"}|${str(r["step"]) ?? "-"}`;
-function keysOf(f: Fact): string[] {
+/** The findings behind a fact's row, where this Mac gave the result out (tools.ts findingsOf). */
+type IdsOf = (f: Fact) => readonly string[] | null;
+const idsFrom = (local: OnThisMac | null, evidence: readonly ToolEnvelope[]): IdsOf => f =>
+  f.list === null ? null : local?.findingsOf?.(evidence[f.envelope]!, f.row) ?? null;
+function keysOf(f: Fact, ids: readonly string[] | null = null): string[] {
+  // A row whose findings this Mac knows is those findings, whatever it reads as (Codex review 12, #M9).
+  if (ids?.length) return ids.map(id => `id|${id}`);
   const r = f.row;
   // A tool's own summary of rooms or follow-ups says how many need attention, which counts as saying them.
   if (f.list === null) return f.tool === "rooms.conflicts" ? rowsOf({ payload: f.payload } as ToolEnvelope, "rooms").map(roomKey)
@@ -1144,25 +1412,39 @@ function keysOf(f: Fact): string[] {
     default: return [];
   }
 }
+/**
+ * What these facts say, as something to tick off one saying at a time: two openings that read the same are two (two teams of
+ * one name; Codex review 11, #M1), so each is said as often as any one list of one result says it, never once for both and
+ * never twice for a result looked up twice.
+ */
+function saidOf(facts: readonly Fact[], ids: IdsOf): (key: string) => boolean {
+  const per = new Map<string, Map<string, number>>();
+  for (const f of facts) for (const key of keysOf(f, ids(f))) {
+    const lists = per.get(key) ?? new Map<string, number>(), list = `${f.envelope}:${f.list ?? ""}`;
+    per.set(key, lists.set(list, (lists.get(list) ?? 0) + 1));
+  }
+  const left = new Map([...per].map(([key, lists]) => [key, Math.max(...lists.values())] as const));
+  return key => { const n = left.get(key) ?? 0; if (n > 0) left.set(key, n - 1); return n > 0; };
+}
 
 /**
  * The decisions the Sunday page shows as open that an answer left out, written here (no silent omission): findings that
  * need a decision and weren't settled by the leader, background checks (which never reach the AI, so never its answer),
  * room overlaps confirmed by a Church rule, and follow-ups without an owner; then how many findings Church rules set
- * aside. Empty when the answer said them all and nothing is set aside. `scope`: the services the question named (tools.ts):
+ * aside, but for `checks`, background checks said apart. `withheld`: keys of background checks skipped on a phone, left out, and then nothing is all clear. Empty when the answer said them all and nothing is set aside. `scope`: the services the question named (tools.ts):
  * only their decisions, from an overview read for them, and their own rooms; the church's follow-ups only with the first.
  */
 export async function decisionsLeftOut(tools: HarnessTools, answer: string, evidence: readonly ToolEnvelope[], signal: AbortSignal,
-  framing?: { head: string; none: string | null }, scope: Scope = []): Promise<LocalAnswer> {
-  const names = new KeptNames();
+  framing?: { head?: string; none: string | null; checks?: number; withheld?: ReadonlySet<string> | undefined }, scope: Scope = [], names = new KeptNames()): Promise<LocalAnswer> {
   const out: LocalAnswer = { paragraphs: [], fill: names.fill, evidence: [], sources: [], gaps: [] };
   const data = tools.data, { brief, decisions } = data;
   if (!brief) return out;
   const day = serviceDay(data);
-  const { head, none } = framing ?? { head: alsoOnPage(day), none: null };
-  const all = factsIn(evidence), said = new Set<string>();
-  const chosen = (parseAnswer(answer)?.facts ?? []).flatMap(id => all.get(id) ?? []);
-  for (const f of chosen) for (const k of keysOf(f)) said.add(k);
+  const { head = alsoOnPage(day), none, withheld } = framing ?? { none: null };
+  const all = factsIn(evidence);
+  const chosen = [...new Set(parseAnswer(answer)?.facts ?? [])].flatMap(id => all.get(id) ?? []);
+  // Ticked off by each finding's own id where the answer's row is known here, else by what it reads as (keysOf).
+  const said = saidOf(chosen, idsFrom(tools, evidence));
   // The answer above said the overview's date ("For Sunday, November 22, …"): a time on it here is said by its clock alone.
   const onDay = saidBy(chosen.filter(isLead).map(f => f.payload), day);
   const read = reader(tools, signal, scope);
@@ -1174,41 +1456,206 @@ export async function decisionsLeftOut(tools: HarnessTools, answer: string, evid
   const settled = new Set(applyDecisions(brief, decisions).items.filter(i => i.decision && i.state !== "reopened").map(i => i.finding.id));
   // Each finding's own row, by its place in the overview even when rows were left out for length (tools.ts rowAt).
   const shared = forModels(brief).findings.filter(f => tools.inScope(f, scope));
+  let apart = false;
   const items: string[] = [], sources: { source: string; check_time: string }[] = [];
   // Every item here needs a decision, and the heading says so: no item says it again (owner's read of 0.3.2).
   for (const f of brief.findings) {
     if (f.tone !== "decision" || settled.has(f.id) || !tools.inScope(f, scope)) continue;
+    if (f.kind === "background-check" && withheld?.has(f.key)) { apart = true; continue; }
     if (f.kind === "background-check") { const k = kept(data, names, f, null, onDay); items.push(k.text); sources.push(k.source); continue; }
     const row = rowAt(overview, "findings", shared.findIndex(x => x.id === f.id));
-    if (!row || !overview || said.has(findingKey(str(row["kind"]), row))) continue;
+    if (!row || !overview || said(`id|${tools.openingOf(f)}`) || said(findingKey(str(row["kind"]), row))) continue;
     const text = overviewRow(row, day, onDay);
     // A church on another system: its own name where the sentence says where the facts are (inSystem).
     if (text) items.push(inSystem(text, data.source ?? null));
   }
   for (const row of rowsOf(rooms, "rooms")) {
-    if (row["label"] !== "Room use needs review" || said.has(roomKey(row))) continue;
+    if (row["label"] !== "Room use needs review" || said(roomKey(row))) continue;
     const text = sentenceFor(factOf(rooms!, "rooms", row), day, onDay);
     if (text) items.push(text);
   }
   for (const row of rowsOf(followUps, "follow_ups")) {
-    if (said.has(followUpKey(row))) continue;
+    if (said(followUpKey(row))) continue;
     const text = sentenceFor(factOf(followUps!, "follow_ups", row), day);
     if (text) items.push(text);
   }
-  const aside = (brief.hidden ?? []).filter(h => tools.inScope(h.finding, scope)).length;
-  out.paragraphs = [...(items.length ? [head, ...items] : none ? [none] : []), ...(aside ? [setAside(aside, "finding", day)] : [])];
+  // What the rooms, follow-ups and group meetings checks set aside too, as the Services page counts it (Codex review 9, #M4).
+  const aside = (brief.hidden ?? []).filter(h => tools.inScope(h.finding, scope)).length + tools.operationsAside(scope).length - (framing?.checks ?? 0);
+  // Whether everything those decisions rest on was read: the check itself (current, every read complete, no part left
+  // unverified, the background checks the Church rules ask for), and its rooms and follow-ups. If not, "nothing needs a
+  // decision" is never said (Codex review 7, #10).
+  const background = backgroundUnread(data, scope);
+  // (A blockout or background check the overview's completeness doesn't hold, of the services asked about.)
+  const short = coveredBy(data, scope).short;
+  // A system that gives no number needed for any role (Breeze's older page) never gets "nothing open": Ozzie can't say
+  // whether anything needs a decision, and says why (Codex review 8, #6).
+  const limit = noNumbers(data);
+  out.unread = apart || !overview || overview.completeness !== "complete" || background.length > 0 || short || tools.opsUnread(scope) || limit !== null
+    || brief.findings.some(f => f.kind === "worth-a-look" && tools.inScope(f, scope));
+  // With nothing added and nothing held back, this is an all-clear: a repeating blockout that couldn't be checked is said
+  // beside it (Codex review 9, #H5).
+  out.gaps = [...background, ...(limit ? [limit] : []), ...(!items.length && !out.unread ? servicesUnread(data, scope) : [])];
+  const nothing = none && (!overview ? CANT_TELL : limit ? `Ozzie can't say whether anything needs a decision ${day.thisOne}: ${data.source} doesn't share how many people each role needs.`
+    : !out.unread ? none : scope.length ? CANT_TELL : NOTHING_IN_WHAT_WAS_READ);
+  if (aside) out.aside = [setAside(aside, "finding", day)];
+  out.paragraphs = [...(items.length ? [head, ...items] : nothing ? [nothing] : []), ...(out.aside ?? [])];
+  if (items.length) out.adds = true;
   out.sources = once(sources);
   return out;
 }
 
 /**
- * Every open decision the Sunday page shows, written here without the AI: for a decision question that also names
- * background checks, which may never be sent (review Q H2, M2). Background-check lines of What I didn't check are Worth a look.
+ * Where background checks are all that needs a decision, Ask says so in place of "found nothing" and its general note (owner
+ * decision 2026-12-27, issue 247). Written on this Mac after the AI has answered, and only into Ask's own answer: never a tool
+ * result, a copy for Siri or another AI app, or a job's write-up. It names no one, no role and no team.
  */
-export async function openDecisions(tools: HarnessTools, signal: AbortSignal): Promise<LocalAnswer> {
-  const out = await decisionsLeftOut(tools, '{"answer":"not-covered"}', [], signal, { head: onPage(serviceDay(tools.data)), none: NOTHING_OPEN });
-  out.gaps = (tools.data.brief?.not_checked ?? []).filter(l => l.startsWith(BACKGROUND_LINE) || /kids (?:team|role)/iu.test(l));
+export const checksToDecide = (n: number) => n === 1 ? "1 thing needs a decision. It's about a background check, so Ozzie shows it only on the Services page."
+  : `${n} things need a decision. They're about background checks, so Ozzie shows them only on the Services page.`;
+/**
+ * How many, as the Services page counts them: 0 where anything else needs a decision too, by the page's own count of the full
+ * lists, never of what an answer had room for (Codex review 15, #8). `skipped`: the keys of cards skipped on a phone, which
+ * don't count.
+ */
+export function checksOnly(tools: HarnessTools, scope: Scope = [], skipped: ReadonlySet<string> = new Set()): number {
+  const { brief, decisions } = tools.data;
+  const items = brief ? applyDecisions(brief, decisions).items.filter(i => tools.inScope(i.finding, scope)) : [];
+  const checks = items.filter(i => i.state !== "resolved" && i.finding.tone === "decision" && i.finding.kind === "background-check");
+  return tools.toDecide(items, scope) === checks.length ? checks.filter(i => !skipped.has(i.finding.key)).length : 0;
+}
+/** That background checks are left out of what is said, for the Services page to show. */
+const keptNote = (day: DayWords | null | undefined) => `Some findings are shown only in Ozzie on this Mac${day ? `, on ${dayPage(day)},` : ""} and aren't counted here.`;
+/** The overview's sentence that nothing was found, in any of its forms, up to what it says after it. */
+const FOUND_NOTHING = /^(?:For .+?, this check found nothing that needs a decision(?: or is worth a look|, and (\d+) things? worth a look)\.|Nothing in what was read needs a decision\.|Ozzie can't tell from what it read\.(?= Some findings are shown only))/u;
+const KEPT_NOTE = / Some findings are shown only in Ozzie on this Mac(?:, on [^,]+,)? and aren't counted here\./u;
+/**
+ * How many things are worth a look, as Today and the Services page count them, less any skipped on a phone (`skipped`, as in checksOnly; Codex review 42).
+ * All of the check held now, as checksOnly's are, never partly of the one an answer was begun with (Codex review 43).
+ */
+export function worthALook(tools: HarnessTools, scope: Scope = [], skipped: ReadonlySet<string> = new Set()): number {
+  const { brief, decisions } = tools.data;
+  return tools.toLook(brief ? applyDecisions(brief, decisions).items.filter(i => tools.inScope(i.finding, scope) && !skipped.has(i.finding.key)) : [], scope);
+}
+const looksSaid = (n: number) => n ? [`${n} ${n === 1 ? "thing is" : "things are"} worth a look.`] : [];
+/** An answer's paragraphs, as shown, with `n` background checks to decide said in place of "found nothing", else after them. `looks`: how many are worth a look (worthALook). */
+export function withChecks(paragraphs: readonly string[], n: number, looks: number): string[] {
+  let said = false, counted = false;
+  const once = () => { const first = !said; said = true; return first ? [checksToDecide(n)] : []; }, worth = () => { const first = !counted; counted = true; return first ? looksSaid(looks) : []; };
+  const out = paragraphs.flatMap(p => {
+    if (isNothingToDecide(p)) return once();
+    const found = FOUND_NOTHING.exec(p);
+    if (!found) return [p];
+    const text = [...once(), ...worth(), p.slice(found[0].length).replace(KEPT_NOTE, "").trim()].filter(Boolean).join(" ");
+    return text ? [text] : [];
+  });
+  return said ? out : [...out, checksToDecide(n)];
+}
+/** "Is anything open?": of the whole service as much as of its roles. */
+export const asksWhatIsOpen = (typed: string) => /(?<![\p{L}\p{N}])(?:anything|something|nothing|everything)(?![\p{L}\p{N}])[^.?!]*(?<![\p{L}\p{N}])open(?![\p{L}\p{N}])/u.test(fold(typed));
+
+/**
+ * Said of a church system that gives no number needed for any role (Breeze's older page): Ozzie can't say whether a role is
+ * full, so nothing it answers is all clear. Ozzie's own words on this Mac, never a tool result.
+ */
+export const noNumbers = (data: HarnessData): string | null =>
+  data.source && unnumberedRoster(data.brief) ? `${data.source} doesn't share how many people each role needs, so Ozzie can't say whether a role is full.` : null;
+/**
+ * The overview's "found nothing that needs a decision" (summary, overviewCounts), in an answer's paragraph, or what is said in
+ * its place beside a service that isn't read (sentenceFor): the limits of the ones that were read are said with either.
+ */
+export const saysNothingFound = (paragraph: string) =>
+  /found nothing that needs a decision|(?:needs a decision|from what it read)\. \d+ Planning Center reads? didn't complete/u.test(paragraph);
+/**
+ * What that sentence couldn't have found it in, of the services it is about: rooms, follow-ups and group meetings that
+ * weren't read whole, and the background checks the Church rules ask for. Said with it whatever was asked and however the
+ * answer was written (Codex review 8, #4); local only, as the background lines are.
+ */
+export function nothingFoundLimits(tools: HarnessTools, scope: Scope = []) {
+  const data = tools.data, lines = [...backgroundUnread(data, scope), ...servicesUnread(data, scope)];
+  const whole = lines.length || !coveredBy(data, scope).short ? [] : [{ source: data.source ?? "Planning Center Services", completeness: "partial" as const }];
+  return { unread: [...tools.unreadSources(scope), ...whole], lines };
+}
+/**
+ * Their lines of What I didn't check about a Services read, someone's blockouts among them, word for word. A repeating
+ * blockout's too, which takes no headline away but is never left unsaid beside "found nothing" (Codex review 9, #H5).
+ */
+const servicesUnread = (data: HarnessData, scope: Scope) =>
+  coveredBy(data, scope).not_checked.filter(l => SERVICES_UNREAD.test(l) && !/Groups for |Background checks/u.test(l));
+const SERVICES_UNREAD = /Blockouts for .+ couldn't be checked|: (?:only partly read|took too long|Planning Center didn't allow it|couldn't be read)\.$/u;
+/** The lines of What I didn't check about the background checks the Church rules ask for. */
+const backgroundUnread = (data: HarnessData, scope: Scope) => backgroundChecksOn(data.rules)
+  ? ofSome(data, scope, coveredBy(data, scope).not_checked.filter(l => l.startsWith(BACKGROUND_LINE))) : [];
+
+/**
+ * An answer's paragraphs beside what this Mac looked up for the same decisions (decisionsLeftOut): "nothing needs a
+ * decision" is never said above one added here, nor when that wasn't read whole, where the services it named get "can't
+ * tell" (Codex review 7, #10). The notice of what's set aside adds none, so it takes no all-clear away (Codex review 8, #10).
+ */
+export const asRead = (paragraphs: readonly string[], left: LocalAnswer | null): string[] => paragraphs.flatMap(p => !isNothingToDecide(p) || !left ? [p]
+  : left.adds ? [] : left.unread ? [p === NOTHING_TO_DECIDE ? NOTHING_IN_WHAT_WAS_READ : CANT_TELL] : [p]);
+
+/** Background checks on every kids team: for a note about one, which is never drafted with AI help (review Q H2), and beside every open decision. */
+export const backgroundOnly = (data: HarnessData): KidsQuestion => {
+  const teams = markedKids(data).map(t => t.team_id);
+  return { teams, marked: teams.length > 0, named: false, background: true, who: false, whole: false };
+};
+/**
+ * Every open decision the Sunday page shows, written here without the AI: for a decision question that also names
+ * background checks, which may never be sent (review Q H2, M2). Then all else a question about those checks alone is told, of every kids
+ * team: one worth a look, or why none was made (Codex review 33, #1). Background-check lines of What I didn't check are Worth a look.
+ * `asked`: whether the question named those checks. If not, they are said as any decision question's answer says them: by how many where they are all
+ * that needs a decision (issue 247, `skipped` as there), and one worth a look never by name (Codex review 40, #2).
+ */
+export async function openDecisions(tools: HarnessTools, signal: AbortSignal, asked = true, skipped?: ReadonlySet<string>): Promise<LocalAnswer> {
+  const data = tools.data, names = new KeptNames();
+  const checks = await kidsAnswer(tools, backgroundOnly(data), signal, [], names), day = serviceDay(data);
+  // (One that needs a decision is listed with the others; those set aside are said here, and not counted again with the rest.)
+  const more = checks.paragraphs.filter(p => !p.startsWith("Needs a decision: ")), hidden = (data.brief?.hidden ?? []).filter(h => h.finding.kind === "background-check").length;
+  const apart = hidden && more.includes(setAside(hidden, "background check", day)) ? hidden : 0;
+  // Where checks weren't made, or not for everyone, nothing open is said only of what was read.
+  const none = data.source || !backgroundChecksOn(data.rules) || more.includes(BACKGROUND_UNCONFIRMED) ? NOTHING_IN_WHAT_WAS_READ : NOTHING_OPEN;
+  const out = await decisionsLeftOut(tools, '{"answer":"not-covered"}', [], signal, { head: onPage(day), none, checks: apart, withheld: asked ? undefined : skipped }, [], names), aside = out.aside ?? [];
+  const own = out.paragraphs.filter(p => !aside.includes(p)), only = asked ? 0 : checksOnly(tools, [], skipped), named = asked ? [] : more.filter(p => p.includes(KEPT_HERE)), looks = named.filter(p => p.startsWith("Worth a look: "));
+  // (All that is worth a look is counted, not the checks alone, and one skipped on a phone is never named instead: Codex review 41, #1 and #2.)
+  const left = !asked && (data.brief?.findings ?? []).some(f => f.kind === "background-check" && f.tone === "decision" && skipped?.has(f.key));
+  const note = only ? looksSaid(worthALook(tools, [], skipped)) : looks.length || left ? [keptNote(day)] : [];
+  const said = only ? [[checksToDecide(only), ...note].join(" ")] : out.adds ? [...own, ...note] : [[...own, ...note].join(" ")].filter(Boolean);
+  out.paragraphs = [...said, ...more.filter(p => !named.includes(p)), ...aside];
+  out.evidence.push(...checks.evidence);
+  out.sources = once([...out.sources, ...checks.sources]);
+  // (What decisionsLeftOut says beside an all-clear, a blockout that couldn't be checked among it, stays.)
+  out.gaps = [...new Set([...ofSome(data, [], coveredBy(data, []).not_checked.filter(l => l.startsWith(BACKGROUND_LINE) || /kids (?:team|role)/iu.test(l))),
+    ...checks.gaps, ...out.gaps])].filter(l => !out.paragraphs.includes(l)); // (Each said once: Codex review 34, #3.)
   return out;
+}
+
+/** A question about follow-ups themselves, never one about following up with someone, or asking for something written or sent. */
+const FOLLOW_UPS = /(?<![\p{L}\p{N}])follow[\s-]?ups?(?!\s+(?:with|on|notes?|messages?|e-?mails?|texts?|calls?)(?![\p{L}\p{N}]))(?![\p{L}\p{N}])/iu;
+const TO_WRITE = /(?<![\p{L}\p{N}])(?:draft|write|prepare|send|e-?mail|text|message|remind)(?![\p{L}\p{N}])/iu;
+/**
+ * With no service counted, the church's follow-ups are all that is still held (HarnessData `followUpsOnly` with no brief,
+ * issue 229): a question about them, or about what still needs a decision, is answered from them alone, on this Mac
+ * without the AI. Null for any other question, or with none of them current: the caller says what it waits for either way,
+ * and "nothing open" is never said for the services. That none was found is said only to a question about follow-ups, and
+ * only when all of them were read. `named`: the question names a service, so it is about that one, and its follow-ups are
+ * said only when it asks for them (Codex review 6, M3).
+ */
+export function followUpsAnswer(data: HarnessData, typed: string, named = false): LocalAnswer | null {
+  const { operations: ops } = data;
+  if (data.brief || !data.followUpsOnly || !ops?.result || !ops.checked_at || ops.stale || TO_WRITE.test(fold(typed))) return null;
+  const asked = FOLLOW_UPS.test(fold(typed));
+  if (!asked && (named || !isDecisionQuestion(typed))) return null;
+  const names = new KeptNames(), { result } = ops;
+  const said = (id: string) => ops.labels[id] ? { name: names.part(ops.labels[id]) } : {};
+  const rows = result.findings.flatMap((f): Row[] => f.kind === "unowned-overdue" ? [{ workflow: said(f.workflow_id).name, step: said(f.step_id).name, due: localIso(f.due_at, result.churchTimeZone) }] : []);
+  // One Church rules set aside is counted here too, as the Services page counts it (Codex review 9, #M4).
+  const aside = (ops.hidden ?? []).filter(h => h.kind === "unowned-overdue").length;
+  if (!rows.length && !asked && !aside) return null;
+  const evidence: ToolEnvelope = { tool: "followups.unowned", source: "Planning Center People", check_time: ops.checked_at,
+    completeness: ops.not_checked.length || result.unchecked_scope_ids.length || result.uncertainties.length ? "partial" : "complete",
+    payload: { status: rows.length ? "needs an owner" : ops.clear.includes("follow-ups") ? "no unowned overdue follow-ups found" : "not fully checked", follow_ups: rows } };
+  const none = rows.length || !asked ? null : sentenceFor(factOf(evidence, null, evidence.payload as Row), SUNDAY_WORDS);
+  const paragraphs = [...(none ? [none] : rows.map(followUp)), ...(aside ? [setAside(aside)] : [])];
+  return { paragraphs, fill: names.fill, evidence: [evidence], sources: [], gaps: [] };
 }
 
 // ---- A church system that ties no team to its roles (Breeze): who is on each role, answered on this Mac (round 5) ----
@@ -1276,6 +1723,9 @@ export function rosterQuestion(typed: string, data: HarnessData): RosterQuestion
 /** A question about whether the service or a role is covered: decision questions and coverage words. */
 export const asksAboutCoverage = (typed: string) => isDecisionQuestion(typed) || COVERAGE.test(fold(typed));
 const andLabels = (items: readonly string[]) => items.length <= 1 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)!}`;
+/** The roles with an answer Ozzie couldn't read, each said as such. */
+const unreadableOn = (roles: readonly RosterRole[], person: (id: string) => string, role: (name: string) => string) =>
+  roles.flatMap(r => r.unknown.length ? [`${role(r.name)}: Ozzie couldn't read ${andLabels(r.unknown.map(person))}'s answer.`] : []);
 /** Answers a roster question here, in placeholder form (the app restores the labels on this Mac); nothing is sent. */
 export async function rosterAnswer(tools: HarnessTools, q: { kind: Exclude<RosterQuestion["kind"], "note">; roles: string[] }, signal: AbortSignal): Promise<LocalAnswer> {
   const sys = noTeams(tools.data)!;
@@ -1288,6 +1738,8 @@ export async function rosterAnswer(tools: HarnessTools, q: { kind: Exclude<Roste
   const role = (name: string) => tools.session.role(name);
   const named = q.roles.length > 0;
   const roles = named ? sys.roster.roles.filter(r => q.roles.includes(r.name.trim())) : sys.roster.roles;
+  // An answer Ozzie couldn't read is never "everyone has answered" or "nobody said no" (Codex review 11, #H5).
+  const unreadable = unreadableOn(roles, person, role);
   const onRole = (r: RosterRole): string => {
     const parts = [
       r.yes.length ? `${andLabels(r.yes.map(person))} said yes` : "",
@@ -1370,13 +1822,13 @@ export async function rosterAnswer(tools: HarnessTools, q: { kind: Exclude<Roste
     }
     case "not-answered": {
       const waiting = roles.flatMap(r => r.waiting.map(id => `${person(id)} hasn't answered for ${role(r.name)}.`));
-      paragraphs.push(waiting.length ? waiting.join("\n") : named ? `Everyone listed on ${andLabels(roles.map(r => role(r.name)))} has answered.` : "Everyone listed has answered.");
+      paragraphs.push(waiting.length ? waiting.join("\n") : unreadable.length ? unreadable.join("\n") : named ? `Everyone listed on ${andLabels(roles.map(r => role(r.name)))} has answered.` : "Everyone listed has answered.");
       if (waiting.length) paragraphs.push(`${sys.name} doesn't say whether the request was sent.`);
       break;
     }
     case "declined": {
       const no = roles.flatMap(r => r.declined.map(id => `${person(id)} said no for ${role(r.name)}.`));
-      paragraphs.push(no.length ? no.join("\n") : named ? `Nobody listed on ${andLabels(roles.map(r => role(r.name)))} said no.` : "Nobody listed said no.");
+      paragraphs.push(no.length ? no.join("\n") : unreadable.length ? unreadable.join("\n") : named ? `Nobody listed on ${andLabels(roles.map(r => role(r.name)))} said no.` : "Nobody listed said no.");
       break;
     }
   }
@@ -1412,21 +1864,25 @@ export async function rosterNote(tools: HarnessTools, q: RosterQuestion, typed: 
   const role = (name: string) => tools.session.role(name);
   const text = fold(typed);
   const first = (id: string) => fold((names[id] ?? "").trim().split(/\s+/u)[0] ?? "");
-  const waiting = brief.findings.filter(f => f.kind === "pending" && f.person_id && f.position && canRemind(f));
-  const byRole = q.roles.length ? waiting.filter(f => q.roles.includes(f.position!.name.trim())) : waiting;
-  const byName = byRole.filter(f => first(f.person_id!).length > 1 && WORD(first(f.person_id!)).test(text));
+  // Who hasn't answered is the roster's to say, a reminder card only what a note is written from: a card set aside on this
+  // Mac leaves the request unanswered, so never "nobody is waiting", nor a note for someone else (Codex review 13, #M2).
+  const waiting = sys.roster.roles.flatMap(r => r.waiting.map(id => ({ person_id: id, role: r.name.trim() })));
+  const byRole = q.roles.length ? waiting.filter(w => q.roles.includes(w.role)) : waiting;
+  const byName = byRole.filter(w => first(w.person_id).length > 1 && WORD(first(w.person_id)).test(text));
   const chosen = byName.length ? byName : byRole;
   const local = (paragraphs: string[]): LocalAnswer => ({ paragraphs, fill: shown => shown, evidence, sources: [], gaps: [] });
   if (chosen.length === 1) {
-    const f = chosen[0]!;
-    return { finding: f, local: local([DRAFT_INTRO, `${person(f.person_id!)} hasn't answered for ${role(f.position!.name)}. ${sys.name} doesn't say whether the request was sent.`]) };
+    const w = chosen[0]!;
+    const card = brief.findings.find(f => f.kind === "pending" && f.person_id === w.person_id && f.position?.name.trim() === w.role && canRemind(f)) ?? null;
+    return { finding: card, local: local([...(card ? [DRAFT_INTRO] : []), `${person(w.person_id)} hasn't answered for ${role(w.role)}. ${sys.name} doesn't say whether the request was sent.`]) };
   }
   if (!chosen.length) {
-    return { finding: null, local: local([q.roles.length ? `Nobody listed on ${andLabels(q.roles.map(role))} is waiting to answer.` : "Nobody listed is waiting to answer.", canDoWith(sys.name)]) };
+    const unreadable = unreadableOn(sys.roster.roles.filter(r => !q.roles.length || q.roles.includes(r.name.trim())), person, role);
+    return { finding: null, local: local([...(unreadable.length ? unreadable : [q.roles.length ? `Nobody listed on ${andLabels(q.roles.map(role))} is waiting to answer.` : "Nobody listed is waiting to answer."]), canDoWith(sys.name)]) };
   }
   // One person waiting on several roles is one person, asked about one role at a time (review of round 5, L2).
-  if (new Set(chosen.map(f => f.person_id)).size === 1) {
-    return { finding: null, local: local([`${person(chosen[0]!.person_id!)} hasn't answered for ${andLabels(chosen.map(f => role(f.position!.name)))}. Ask for a note about one role at a time.`]) };
+  if (new Set(chosen.map(w => w.person_id)).size === 1) {
+    return { finding: null, local: local([`${person(chosen[0]!.person_id)} hasn't answered for ${andLabels(chosen.map(w => role(w.role)))}. Ask for a note about one role at a time.`]) };
   }
-  return { finding: null, local: local([`More than one person hasn't answered: ${andLabels(chosen.map(f => `${person(f.person_id!)} for ${role(f.position!.name)}`))}. Ask for a note about one role at a time.`]) };
+  return { finding: null, local: local([`More than one person hasn't answered: ${andLabels(chosen.map(w => `${person(w.person_id)} for ${role(w.role)}`))}. Ask for a note about one role at a time.`]) };
 }

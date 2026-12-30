@@ -121,11 +121,11 @@
     },
     {
      "text": "Is Weekend Service2 covered?",
-     "named": false
+     "named": true
     },
     {
      "text": "Is Weekend - - Service covered?",
-     "named": false
+     "named": true
     },
     {
      "text": "Who could cover [Role 1] at [Service 1]?",
@@ -145,7 +145,7 @@
     },
     {
      "text": "Is W e e k e n d Service covered?",
-     "named": false
+     "named": true
     },
     {
      "text": "Is youth-night covered?",
@@ -609,6 +609,1838 @@
     {
      "text": "Is Light House covered?",
      "named": true
+    }
+   ]
+  },
+  {
+   "services": [
+    "C3",
+    "Sunrise // Downtown",
+    "Praise & Prayer",
+    "IT"
+   ],
+   "cases": [
+    {
+     "text": "Is C3 covered?",
+     "named": true
+    },
+    {
+     "text": "is c3 covered?",
+     "named": true
+    },
+    {
+     "text": "Is C 3 covered?",
+     "named": true
+    },
+    {
+     "text": "Is C-3 covered?",
+     "named": true
+    },
+    {
+     "text": "Is C / 3 covered?",
+     "named": true
+    },
+    {
+     "text": "Is C30 covered?",
+     "named": false
+    },
+    {
+     "text": "Is C 30 covered?",
+     "named": false
+    },
+    {
+     "text": "Do we need 3 greeters?",
+     "named": false
+    },
+    {
+     "text": "Is Sunrise // Downtown covered?",
+     "named": true
+    },
+    {
+     "text": "Is Sunrise / / / / Downtown covered?",
+     "named": true
+    },
+    {
+     "text": "Is S u n r i s e Downtown covered?",
+     "named": true
+    },
+    {
+     "text": "Is Sun rise Down town covered?",
+     "named": true
+    },
+    {
+     "text": "Is Sunrise\nDowntown covered?",
+     "named": false
+    },
+    {
+     "text": "Is Praise and Prayer covered?",
+     "named": true
+    },
+    {
+     "text": "Is praise and prayer covered?",
+     "named": false
+    },
+    {
+     "text": "Is Praise & Prayer covered?",
+     "named": true
+    },
+    {
+     "text": "Is P r a i s e and Prayer covered?",
+     "named": true
+    },
+    {
+     "text": "Is it covered?",
+     "named": false
+    },
+    {
+     "text": "Is IT covered?",
+     "named": true
+    },
+    {
+     "text": "Is i t covered?",
+     "named": false
+    },
+    {
+     "text": "Is I T covered?",
+     "named": true
+    }
+   ]
+  },
+  {
+   "services": [
+    "Late Night",
+    "9:30 AM"
+   ],
+   "cases": [
+    {
+     "text": "Is late night covered?",
+     "named": false
+    },
+    {
+     "text": "Is l a t e night covered?",
+     "named": true
+    },
+    {
+     "text": "Is La te Night covered?",
+     "named": true
+    },
+    {
+     "text": "Is la te night covered?",
+     "named": false
+    },
+    {
+     "text": "Is it at 9 30 am?",
+     "named": true
+    },
+    {
+     "text": "Is it at 9 - 3 0 AM?",
+     "named": false
+    }
+   ]
+  },
+  {
+   "services": [
+    "C3 Worship Night",
+    "Youth Night"
+   ],
+   "cases": [
+    {
+     "text": "Is C3 Worship Night covered?",
+     "named": true
+    },
+    {
+     "text": "Is C-3 Worship Night covered?",
+     "named": true
+    },
+    {
+     "text": "is c 3 worship night covered?",
+     "named": true
+    },
+    {
+     "text": "Is C-3 Worship covered?",
+     "named": true
+    },
+    {
+     "text": "Is C 3 Worship covered?",
+     "named": true
+    },
+    {
+     "text": "Is C3 Worship covered?",
+     "named": true
+    },
+    {
+     "text": "Is C\n3 Worship covered?",
+     "named": false
+    },
+    {
+     "text": "Is Worship covered?",
+     "named": false
+    },
+    {
+     "text": "Is vitamin C 3 times a day?",
+     "named": false
+    }
+   ]
+  },
+  {
+   "services": [
+    "Route66 Gathering",
+    "11 AM"
+   ],
+   "cases": [
+    {
+     "text": "Is Route-66 Gathering covered?",
+     "named": true
+    },
+    {
+     "text": "is route 66 gathering covered?",
+     "named": true
+    },
+    {
+     "text": "Who is on Route 66 Gatherings?",
+     "named": true
+    },
+    {
+     "text": "Is Route covered?",
+     "named": false
+    },
+    {
+     "text": "Is the gathering at 66 covered?",
+     "named": false
+    }
+   ]
+  },
+  {
+   "services": [
+    "C-3 Worship",
+    "Youth Night"
+   ],
+   "cases": [
+    {
+     "text": "Is C3 Worship covered?",
+     "named": true
+    },
+    {
+     "text": "Is c3 worship covered?",
+     "named": true
+    },
+    {
+     "text": "Is C3Worship covered?",
+     "named": true
+    },
+    {
+     "text": "Is C-3 Worship covered?",
+     "named": true
+    },
+    {
+     "text": "Is C 3 Worship covered?",
+     "named": true
+    },
+    {
+     "text": "Is worship covered?",
+     "named": false
+    },
+    {
+     "text": "Is vitamin C3 covered?",
+     "named": false
+    }
+   ]
+  },
+  {
+   "services": [
+    "C-3 Worship Night",
+    "Youth Gathering"
+   ],
+   "cases": [
+    {
+     "text": "Is C3 Worship covered?",
+     "named": true
+    },
+    {
+     "text": "Is C3 Worship Night covered?",
+     "named": true
+    },
+    {
+     "text": "Is C3 Worship Nights covered?",
+     "named": true
+    },
+    {
+     "text": "Is c3 at night covered?",
+     "named": false
+    }
+   ]
+  },
+  {
+   "services": [
+    "Re-New Lantern Night",
+    "Youth Gathering"
+   ],
+   "cases": [
+    {
+     "text": "Is Renew Lantern covered?",
+     "named": true
+    },
+    {
+     "text": "Is Renew Lantern Night covered?",
+     "named": true
+    },
+    {
+     "text": "Can we renew the lease at night?",
+     "named": false
+    }
+   ]
+  },
+  {
+   "services": [
+    "Every One Worship Night",
+    "Youth Gathering"
+   ],
+   "cases": [
+    {
+     "text": "Is Everyone here for worship?",
+     "named": false
+    },
+    {
+     "text": "Everyone worship team ready?",
+     "named": false
+    },
+    {
+     "text": "Is EveryOne Worship covered?",
+     "named": true
+    }
+   ]
+  },
+  {
+   "services": [
+    "Route 66 Gathering",
+    "9 AM Lantern Hall"
+   ],
+   "cases": [
+    {
+     "text": "Is Route66 Gathering covered?",
+     "named": true
+    },
+    {
+     "text": "Is 9am Lantern covered?",
+     "named": true
+    },
+    {
+     "text": "Is 9am covered?",
+     "named": false
+    },
+    {
+     "text": "Who is there at 9am?",
+     "named": false
+    }
+   ]
+  },
+  {
+   "services": [
+    "晨光 Youth",
+    "Lantern Night"
+   ],
+   "cases": [
+    {
+     "text": "Is 晨光 Youth covered?",
+     "named": true
+    },
+    {
+     "text": "Is 晨光Youth covered?",
+     "named": true
+    },
+    {
+     "text": "Is 晨 光 youth covered?",
+     "named": true
+    },
+    {
+     "text": "Is Youth covered?",
+     "named": false
+    }
+   ]
+  },
+  {
+   "services": [
+    "Νεολαία",
+    "Lantern Night"
+   ],
+   "cases": [
+    {
+     "text": "Is νεολαία covered?",
+     "named": true
+    },
+    {
+     "text": "Is ΝΕΟΛΑΙΑ covered?",
+     "named": true
+    },
+    {
+     "text": "Is Νεολαια covered?",
+     "named": true
+    },
+    {
+     "text": "Is Lantern Νight covered?",
+     "named": true
+    },
+    {
+     "text": "Is lanτern night covered?",
+     "named": true
+    },
+    {
+     "text": "Is the night covered?",
+     "named": false
+    }
+   ]
+  },
+  {
+   "services": [
+    "Город Света",
+    "Lantern Night"
+   ],
+   "cases": [
+    {
+     "text": "Is город света covered?",
+     "named": true
+    },
+    {
+     "text": "Is ГОРОД СВЕТА covered?",
+     "named": true
+    },
+    {
+     "text": "Is город covered?",
+     "named": false
+    }
+   ]
+  },
+  {
+   "services": [
+    "Lantern Night",
+    "🎸 Sunday"
+   ],
+   "cases": [
+    {
+     "text": "Is 🎸 Sunday covered?",
+     "named": true
+    },
+    {
+     "text": "is 🎸sunday covered",
+     "named": true
+    },
+    {
+     "text": "Is 🎸️ - Sundays covered?",
+     "named": true
+    },
+    {
+     "text": "Who leads the 🎸 Sunday Host?",
+     "named": true
+    },
+    {
+     "text": "Is Sunday covered?",
+     "named": false
+    },
+    {
+     "text": "Is Sunday 🎸 covered?",
+     "named": false
+    },
+    {
+     "text": "Is 🥁 Sunday covered?",
+     "named": false
+    },
+    {
+     "text": "Is 🎸\nSunday covered?",
+     "named": false
+    },
+    {
+     "text": "Is 🎸 Sundaying covered?",
+     "named": false
+    }
+   ]
+  },
+  {
+   "services": [
+    "Sunday",
+    "9:30 ★",
+    "★ Next Week"
+   ],
+   "cases": [
+    {
+     "text": "Is 9:30 ★ covered?",
+     "named": true
+    },
+    {
+     "text": "is ★ next week covered",
+     "named": true
+    },
+    {
+     "text": "is everything covered next week?",
+     "named": false
+    }
+   ]
+  },
+  {
+   "services": [
+    "Worship Night",
+    "🎸 Worship Night"
+   ],
+   "cases": [
+    {
+     "text": "Is Worship Night covered?",
+     "named": true
+    },
+    {
+     "text": "is 🎸 worship night covered",
+     "named": true
+    },
+    {
+     "text": "is worship covered at night?",
+     "named": false
+    }
+   ]
+  },
+  {
+   "services": [
+    "Lantern Night",
+    "🎸"
+   ],
+   "cases": [
+    {
+     "text": "Is 🎸 covered?",
+     "named": true
+    },
+    {
+     "text": "Is 🎸️ covered?",
+     "named": true
+    },
+    {
+     "text": "Who leads the 🎸Host?",
+     "named": true
+    },
+    {
+     "text": "Is 🥁 covered?",
+     "named": false
+    },
+    {
+     "text": "Is everything covered?",
+     "named": false
+    },
+    {
+     "text": "Is Lantern Night covered?",
+     "named": true
+    }
+   ]
+  },
+  {
+   "services": [
+    "🎸🥁",
+    "👍🏽",
+    "—"
+   ],
+   "cases": [
+    {
+     "text": "Is 🎸 🥁 covered?",
+     "named": true
+    },
+    {
+     "text": "Is 🎸 or 🥁 covered?",
+     "named": false
+    },
+    {
+     "text": "Is 👍 covered?",
+     "named": true
+    },
+    {
+     "text": "Is 👍🏿 covered?",
+     "named": true
+    },
+    {
+     "text": "Is everything covered — or not?",
+     "named": false
+    },
+    {
+     "text": "2 + 2",
+     "named": false
+    }
+   ]
+  },
+  {
+   "services": [
+    "—",
+    "Lantern Night"
+   ],
+   "cases": [
+    {
+     "text": "Is Lantern Night covered?",
+     "named": false
+    }
+   ]
+  },
+  {
+   "services": [
+    "Youth Night",
+    "Youth 🎸 Night"
+   ],
+   "cases": [
+    {
+     "text": "What still needs a decision at Youth 🎸 Night?",
+     "named": true
+    },
+    {
+     "text": "is youth 🎸 nights covered",
+     "named": true
+    },
+    {
+     "text": "What still needs a decision at Youth Night?",
+     "named": true
+    },
+    {
+     "text": "is youth night covered",
+     "named": false
+    }
+   ]
+  },
+  {
+   "services": [
+    "🎸 Saturday & Sunday",
+    "Lantern Night"
+   ],
+   "cases": [
+    {
+     "text": "Is 🎸 Saturday and Sunday covered?",
+     "named": true
+    },
+    {
+     "text": "is 🎸 saturday and sunday covered",
+     "named": true
+    },
+    {
+     "text": "Is 🎸 Saturday + Sunday covered?",
+     "named": true
+    },
+    {
+     "text": "Is 🎸 Saturday & Sunday covered?",
+     "named": true
+    },
+    {
+     "text": "is saturday and sunday covered",
+     "named": false
+    }
+   ]
+  },
+  {
+   "services": [
+    "🎸 Saturday and Sunday",
+    "Lantern Night"
+   ],
+   "cases": [
+    {
+     "text": "Is 🎸 Saturday & Sunday covered?",
+     "named": true
+    },
+    {
+     "text": "is 🎸 saturday+sunday covered",
+     "named": true
+    },
+    {
+     "text": "is 🎸 saturday or sunday covered",
+     "named": false
+    }
+   ]
+  },
+  {
+   "services": [
+    "£ Sunday",
+    "Lantern Night"
+   ],
+   "cases": [
+    {
+     "text": "Is £ Sunday covered?",
+     "named": true
+    },
+    {
+     "text": "is £sunday covered",
+     "named": true
+    },
+    {
+     "text": "Is Sunday covered?",
+     "named": false
+    }
+   ]
+  },
+  {
+   "services": [
+    "£",
+    "$ Sunday",
+    "\u02e5 Choir"
+   ],
+   "cases": [
+    {
+     "text": "Is £ covered?",
+     "named": true
+    },
+    {
+     "text": "Is $ Sunday covered?",
+     "named": true
+    },
+    {
+     "text": "Is \u02e5 Choir covered?",
+     "named": true
+    },
+    {
+     "text": "Is € covered?",
+     "named": false
+    },
+    {
+     "text": "Is Sunday covered?",
+     "named": false
+    },
+    {
+     "text": "2 + 2",
+     "named": false
+    }
+   ]
+  },
+  {
+   "services": [
+    "Lantern Night",
+    "Service 2"
+   ],
+   "cases": [
+    {
+     "text": "Who is serving at Lantern Night2?",
+     "named": true
+    },
+    {
+     "text": "Who is serving at 2Lantern Night?",
+     "named": true
+    },
+    {
+     "text": "Who is serving at Lantern Nightさん?",
+     "named": true
+    },
+    {
+     "text": "Who is serving at さんLantern Night?",
+     "named": true
+    },
+    {
+     "text": "Is Service 21 covered?",
+     "named": false
+    },
+    {
+     "text": "Is Service 2 covered?",
+     "named": true
+    },
+    {
+     "text": "Is 1Service 2 covered?",
+     "named": true
+    },
+    {
+     "text": "Is Service 2さん covered?",
+     "named": true
+    },
+    {
+     "text": "We have service 2 times a week.",
+     "named": true
+    }
+   ]
+  },
+  {
+   "services": [
+    "🎸 Saturday & Sunday & Monday",
+    "Harbor & Meadow & Grove",
+    "Praise & Worship & Prayer"
+   ],
+   "cases": [
+    {
+     "text": "is 🎸 saturday and sunday & monday covered?",
+     "named": true
+    },
+    {
+     "text": "is 🎸 saturday & sunday and monday covered?",
+     "named": true
+    },
+    {
+     "text": "is 🎸 saturday + sunday and monday covered?",
+     "named": true
+    },
+    {
+     "text": "is 🎸 saturday and sunday + monday covered?",
+     "named": true
+    },
+    {
+     "text": "is 🎸 saturday+sunday&monday covered?",
+     "named": true
+    },
+    {
+     "text": "is 🎸 saturday sunday & monday covered?",
+     "named": true
+    },
+    {
+     "text": "is 🎸 saturday and sunday or monday covered?",
+     "named": false
+    },
+    {
+     "text": "Is Saturday and Sunday & Monday covered?",
+     "named": true
+    },
+    {
+     "text": "is harbor and meadow & grove covered?",
+     "named": true
+    },
+    {
+     "text": "is harbor + meadow and grove covered?",
+     "named": true
+    },
+    {
+     "text": "Is Praise and Worship & Prayer covered?",
+     "named": true
+    },
+    {
+     "text": "is praise and worship & prayer covered?",
+     "named": false
+    }
+   ]
+  },
+  {
+   "services": [
+    "55+ and Up",
+    "And Beyond",
+    "Come And",
+    "And Can It Be",
+    "And",
+    "Lantern && Harbor",
+    "Cup && Service",
+    "Kids+Riverside Campus"
+   ],
+   "cases": [
+    {
+     "text": "Who is serving at 55+ and Up?",
+     "named": true
+    },
+    {
+     "text": "Is 55 & and Up covered?",
+     "named": true
+    },
+    {
+     "text": "Is 55 + Up covered?",
+     "named": true
+    },
+    {
+     "text": "is 55+ and up covered?",
+     "named": true
+    },
+    {
+     "text": "Is And Beyond covered?",
+     "named": true
+    },
+    {
+     "text": "is and beyond covered?",
+     "named": false
+    },
+    {
+     "text": "Who is serving at Come And?",
+     "named": true
+    },
+    {
+     "text": "who is serving at come and?",
+     "named": false
+    },
+    {
+     "text": "Is And Can It Be covered?",
+     "named": true
+    },
+    {
+     "text": "is and can it be covered?",
+     "named": false
+    },
+    {
+     "text": "Is And covered?",
+     "named": true
+    },
+    {
+     "text": "is and covered?",
+     "named": false
+    },
+    {
+     "text": "Is Lantern && Harbor covered?",
+     "named": true
+    },
+    {
+     "text": "Is Lantern & and Harbor covered?",
+     "named": true
+    },
+    {
+     "text": "Is Lantern &&& Harbor covered?",
+     "named": true
+    },
+    {
+     "text": "Is Cup && Service covered?",
+     "named": true
+    },
+    {
+     "text": "Is Cup & Service covered?",
+     "named": true
+    },
+    {
+     "text": "Is Kids+Riverside Campus covered?",
+     "named": true
+    },
+    {
+     "text": "Is Riverside Campus covered?",
+     "named": true
+    },
+    {
+     "text": "Who is serving and beyond the lobby?",
+     "named": false
+    },
+    {
+     "text": "Can someone come and help this Sunday?",
+     "named": false
+    }
+   ]
+  },
+  {
+   "services": [
+    "Service2",
+    "Weekend Service"
+   ],
+   "cases": [
+    {
+     "text": "We have service 2 times a week, are both covered?",
+     "named": true
+    },
+    {
+     "text": "Is Service 2 covered?",
+     "named": true
+    },
+    {
+     "text": "is service2 covered?",
+     "named": true
+    },
+    {
+     "text": "Is Service21 covered?",
+     "named": false
+    },
+    {
+     "text": "is s e r v i c e 2 covered?",
+     "named": true
+    }
+   ]
+  },
+  {
+   "services": [
+    "Service2",
+    "Service 2"
+   ],
+   "cases": [
+    {
+     "text": "Is Service2 covered?",
+     "named": true
+    },
+    {
+     "text": "Is Service 2 covered?",
+     "named": true
+    },
+    {
+     "text": "We have service 2 times a week, are both covered?",
+     "named": true
+    }
+   ]
+  },
+  {
+   "services": [
+    "主日 2",
+    "2 主日",
+    "Lantern Night"
+   ],
+   "cases": [
+    {
+     "text": "Is 主日 21 covered?",
+     "named": false
+    },
+    {
+     "text": "Is 主日 2 covered?",
+     "named": true
+    },
+    {
+     "text": "Is 主日 2さん covered?",
+     "named": true
+    },
+    {
+     "text": "Is 12 主日 covered?",
+     "named": false
+    },
+    {
+     "text": "Is 2 主日 covered?",
+     "named": true
+    },
+    {
+     "text": "Is さん2 主日 covered?",
+     "named": true
+    }
+   ]
+  },
+  {
+   "services": [
+    "YTH™",
+    "Weekend Worship"
+   ],
+   "cases": [
+    {
+     "text": "Who is serving at YTH™?",
+     "named": true
+    },
+    {
+     "text": "Who is serving at YTH TM?",
+     "named": true
+    },
+    {
+     "text": "Who is serving at YTHTM?",
+     "named": true
+    },
+    {
+     "text": "Who is serving at yth tm?",
+     "named": true
+    }
+   ]
+  },
+  {
+   "services": [
+    "™Harbor",
+    "YTH™Night",
+    "YTH℠",
+    "Kids²",
+    "Kids₂",
+    "½ Hour",
+    "① Lantern",
+    "Ⅳ Worship",
+    "ﬁre Night",
+    "Proﬁle",
+    "5㎏",
+    "20℃",
+    "Lantern…",
+    "Ｋｉｄｓ２",
+    "Worship +"
+   ],
+   "cases": [
+    {
+     "text": "Is ™Harbor covered?",
+     "named": true
+    },
+    {
+     "text": "Is TM Harbor covered?",
+     "named": true
+    },
+    {
+     "text": "Is TMHarbor covered?",
+     "named": true
+    },
+    {
+     "text": "Is YTH™Night covered?",
+     "named": true
+    },
+    {
+     "text": "Is YTH TM Night covered?",
+     "named": true
+    },
+    {
+     "text": "Is YTHTMNight covered?",
+     "named": true
+    },
+    {
+     "text": "Is YTH℠ covered?",
+     "named": true
+    },
+    {
+     "text": "Is YTH SM covered?",
+     "named": true
+    },
+    {
+     "text": "Is Kids² covered?",
+     "named": true
+    },
+    {
+     "text": "Is Kids2 covered?",
+     "named": true
+    },
+    {
+     "text": "Is Kids 2 covered?",
+     "named": true
+    },
+    {
+     "text": "We take kids 2 times a week",
+     "named": true
+    },
+    {
+     "text": "Is Kids₂ covered?",
+     "named": true
+    },
+    {
+     "text": "Is ½ Hour covered?",
+     "named": true
+    },
+    {
+     "text": "Is 1/2 Hour covered?",
+     "named": true
+    },
+    {
+     "text": "Is ① Lantern covered?",
+     "named": true
+    },
+    {
+     "text": "Is 1 Lantern covered?",
+     "named": true
+    },
+    {
+     "text": "Is Ⅳ Worship covered?",
+     "named": true
+    },
+    {
+     "text": "Is IV Worship covered?",
+     "named": true
+    },
+    {
+     "text": "Is ﬁre Night covered?",
+     "named": true
+    },
+    {
+     "text": "Is fire Night covered?",
+     "named": true
+    },
+    {
+     "text": "Is Proﬁle covered?",
+     "named": true
+    },
+    {
+     "text": "Is Profile covered?",
+     "named": true
+    },
+    {
+     "text": "Is 5㎏ covered?",
+     "named": true
+    },
+    {
+     "text": "Is 5 kg covered?",
+     "named": true
+    },
+    {
+     "text": "Is 5kg covered?",
+     "named": true
+    },
+    {
+     "text": "Is 20℃ covered?",
+     "named": true
+    },
+    {
+     "text": "Is 20 °C covered?",
+     "named": true
+    },
+    {
+     "text": "Is 20 C covered?",
+     "named": true
+    },
+    {
+     "text": "Is Lantern… covered?",
+     "named": true
+    },
+    {
+     "text": "Is Lantern... covered?",
+     "named": true
+    },
+    {
+     "text": "Is Ｋｉｄｓ２ covered?",
+     "named": true
+    },
+    {
+     "text": "Is Worship + covered?",
+     "named": true
+    },
+    {
+     "text": "2nd service",
+     "named": false
+    },
+    {
+     "text": "½ of the team",
+     "named": false
+    },
+    {
+     "text": "10 °C",
+     "named": false
+    },
+    {
+     "text": "the 9:30 is full",
+     "named": false
+    }
+   ]
+  },
+  {
+   "services": [
+    "รอบ ๒",
+    "๒ รอบ",
+    "ຮອບ ໒",
+    "វេន ២",
+    "အစီအစဉ် ၂",
+    "خدمة ٢",
+    "सेवा २",
+    "Lantern Night"
+   ],
+   "cases": [
+    {
+     "text": "Is รอบ ๒๑ covered?",
+     "named": false
+    },
+    {
+     "text": "Is รอบ ๒1 covered?",
+     "named": false
+    },
+    {
+     "text": "Is รอบ ๒ covered?",
+     "named": true
+    },
+    {
+     "text": "Is รอบ ๒ครับ covered?",
+     "named": true
+    },
+    {
+     "text": "Is ๑๒ รอบ covered?",
+     "named": false
+    },
+    {
+     "text": "Is ๒ รอบ covered?",
+     "named": true
+    },
+    {
+     "text": "Is ຮອບ ໒໑ covered?",
+     "named": false
+    },
+    {
+     "text": "Is ຮອບ ໒ covered?",
+     "named": true
+    },
+    {
+     "text": "Is វេន ២១ covered?",
+     "named": false
+    },
+    {
+     "text": "Is វេន ២ covered?",
+     "named": true
+    },
+    {
+     "text": "Is အစီအစဉ် ၂၁ covered?",
+     "named": false
+    },
+    {
+     "text": "Is အစီအစဉ် ၂ covered?",
+     "named": true
+    },
+    {
+     "text": "Is خدمة ٢١ covered?",
+     "named": false
+    },
+    {
+     "text": "Is خدمة ٢ covered?",
+     "named": true
+    },
+    {
+     "text": "Is सेवा २१ covered?",
+     "named": false
+    },
+    {
+     "text": "Is सेवा २ covered?",
+     "named": true
+    }
+   ]
+  },
+  {
+   "services": [
+    "Sundáy",
+    "Lantern Night"
+   ],
+   "cases": [
+    {
+     "text": "Who is serving at Sundáy?",
+     "named": true
+    },
+    {
+     "text": "who is serving at sundáy?",
+     "named": true
+    },
+    {
+     "text": "Who is serving at Sundáy?",
+     "named": true
+    },
+    {
+     "text": "Is (SUNDÁY) covered?",
+     "named": true
+    },
+    {
+     "text": "who is at s u n d á y?",
+     "named": true
+    },
+    {
+     "text": "Who is serving on Sunday?",
+     "named": false
+    },
+    {
+     "text": "who is serving on sunday?",
+     "named": false
+    },
+    {
+     "text": "Who serves on Sundays in May?",
+     "named": false
+    }
+   ]
+  },
+  {
+   "services": [
+    "ꜱunday",
+    "Lantern Night"
+   ],
+   "cases": [
+    {
+     "text": "Who is serving at ꜱunday?",
+     "named": true
+    },
+    {
+     "text": "Who is serving on Sunday?",
+     "named": false
+    }
+   ]
+  },
+  {
+   "services": [
+    "Sundáy Mórning",
+    "Riverside Fríday Night"
+   ],
+   "cases": [
+    {
+     "text": "who is on for sundáy mórning?",
+     "named": true
+    },
+    {
+     "text": "who is on for sundáymórning?",
+     "named": true
+    },
+    {
+     "text": "who is on for sundáy-mórning?",
+     "named": true
+    },
+    {
+     "text": "who is on for fríday night?",
+     "named": true
+    },
+    {
+     "text": "Who is on for Sunday Morning?",
+     "named": true
+    },
+    {
+     "text": "who is on for sunday morning?",
+     "named": false
+    },
+    {
+     "text": "who is on for friday night?",
+     "named": false
+    }
+   ]
+  },
+  {
+   "services": [
+    "🎸 Sundáy",
+    "Lantern Night"
+   ],
+   "cases": [
+    {
+     "text": "Is 🎸 Sundáy covered?",
+     "named": true
+    },
+    {
+     "text": "Is Sundáy covered?",
+     "named": true
+    },
+    {
+     "text": "Is 🎸 Sunday covered?",
+     "named": true
+    },
+    {
+     "text": "Is Sunday covered?",
+     "named": false
+    }
+   ]
+  },
+  {
+   "services": [
+    "Sunday",
+    "Lantern Night"
+   ],
+   "cases": [
+    {
+     "text": "Is the café open on Sunday?",
+     "named": false
+    },
+    {
+     "text": "is anyone free on sunday?",
+     "named": false
+    }
+   ]
+  },
+  {
+   "services": [
+    "🎸 Sunday & Wednesday",
+    "🎸 6pm-8pm"
+   ],
+   "cases": [
+    {
+     "text": "Is Sunday and Wednesday covered?",
+     "named": true
+    },
+    {
+     "text": "Is 6pm-8pm covered?",
+     "named": true
+    },
+    {
+     "text": "is 6pm - 8pm covered?",
+     "named": true
+    },
+    {
+     "text": "Is Sunday covered?",
+     "named": false
+    },
+    {
+     "text": "Is 6pm covered?",
+     "named": false
+    },
+    {
+     "text": "is sunday & wednesday covered?",
+     "named": false
+    }
+   ]
+  },
+  {
+   "services": [
+    "Mon-Fri",
+    "6pm-8pm"
+   ],
+   "cases": [
+    {
+     "text": "Is Mon-Fri covered?",
+     "named": true
+    },
+    {
+     "text": "is mon-fri covered?",
+     "named": true
+    },
+    {
+     "text": "Is 6pm-8pm covered?",
+     "named": true
+    },
+    {
+     "text": "Is Monday covered?",
+     "named": false
+    },
+    {
+     "text": "Is it 6pm or 8pm?",
+     "named": false
+    }
+   ]
+  },
+  {
+   "services": [
+    "Room 7",
+    "Harvest Gathering"
+   ],
+   "cases": [
+    {
+     "text": "Is the room 7 service covered?",
+     "named": true
+    },
+    {
+     "text": "is room-7 covered?",
+     "named": true
+    },
+    {
+     "text": "is room7 covered?",
+     "named": true
+    },
+    {
+     "text": "IS ROOM 7 COVERED?",
+     "named": true
+    },
+    {
+     "text": "is room 7's lead set?",
+     "named": true
+    },
+    {
+     "text": "which room has 7 chairs?",
+     "named": false
+    },
+    {
+     "text": "is room 17 free?",
+     "named": false
+    }
+   ]
+  },
+  {
+   "services": [
+    "Week 2",
+    "Kids 5-6"
+   ],
+   "cases": [
+    {
+     "text": "who is on for week 2?",
+     "named": true
+    },
+    {
+     "text": "who is on for kids 5–6?",
+     "named": true
+    },
+    {
+     "text": "who is on for kids 5 6?",
+     "named": true
+    },
+    {
+     "text": "is anyone free for 2 weeks?",
+     "named": false
+    },
+    {
+     "text": "are the kids set?",
+     "named": false
+    }
+   ]
+  },
+  {
+   "services": [
+    "Sunday 9:30",
+    "Sunday 22"
+   ],
+   "cases": [
+    {
+     "text": "who is on sunday 9:30?",
+     "named": true
+    },
+    {
+     "text": "who is on sunday 22?",
+     "named": true
+    },
+    {
+     "text": "who is on sunday?",
+     "named": false
+    }
+   ]
+  },
+  {
+   "services": [
+    "9:30 AM Worship",
+    "October 12"
+   ],
+   "cases": [
+    {
+     "text": "is the 9:30 am worship covered?",
+     "named": true
+    },
+    {
+     "text": "is anything open on october 12?",
+     "named": false
+    },
+    {
+     "text": "is October 12 covered?",
+     "named": true
+    },
+    {
+     "text": "is worship covered at 9:30?",
+     "named": false
+    }
+   ]
+  },
+  {
+   "services": [
+    "Sunday, October 12, 2026",
+    "Harvest Gathering"
+   ],
+   "cases": [
+    {
+     "text": "is sunday, october 12, 2026 covered?",
+     "named": false
+    },
+    {
+     "text": "is Sunday, October 12, 2026 covered?",
+     "named": true
+    }
+   ]
+  },
+  {
+   "services": [
+    "October 12-14",
+    "November 2026"
+   ],
+   "cases": [
+    {
+     "text": "is october 12-14 covered?",
+     "named": true
+    },
+    {
+     "text": "is october 12–14 covered?",
+     "named": true
+    },
+    {
+     "text": "is november 2026 covered?",
+     "named": true
+    },
+    {
+     "text": "is anything open in november?",
+     "named": false
+    }
+   ]
+  },
+  {
+   "services": [
+    "5−6",
+    "October – 12"
+   ],
+   "cases": [
+    {
+     "text": "is 5-6 covered?",
+     "named": true
+    },
+    {
+     "text": "is 5–6 covered?",
+     "named": true
+    },
+    {
+     "text": "is october - 12 covered?",
+     "named": true
+    }
+   ]
+  },
+  {
+   "services": [
+    "101",
+    "2026"
+   ],
+   "cases": [
+    {
+     "text": "is 1-0-1 covered?",
+     "named": true
+    },
+    {
+     "text": "is 1 0 1 covered?",
+     "named": true
+    },
+    {
+     "text": "is 2 0 2 6 covered?",
+     "named": true
+    },
+    {
+     "text": "is 2-0-2-6 covered?",
+     "named": true
+    },
+    {
+     "text": "is 2026 covered?",
+     "named": true
+    },
+    {
+     "text": "are 10 1 enough?",
+     "named": false
+    },
+    {
+     "text": "is 20 26 covered?",
+     "named": false
+    }
+   ]
+  },
+  {
+   "services": [
+    "35-49",
+    "7 11"
+   ],
+   "cases": [
+    {
+     "text": "is 3 5 4 9 covered?",
+     "named": true
+    },
+    {
+     "text": "is 3-5-4-9 covered?",
+     "named": true
+    },
+    {
+     "text": "is 7 1 1 covered?",
+     "named": true
+    },
+    {
+     "text": "is 35 4 9 covered?",
+     "named": false
+    }
+   ]
+  },
+  {
+   "services": [
+    "11/22",
+    "10:45"
+   ],
+   "cases": [
+    {
+     "text": "is anyone in rows 1 1 2 2?",
+     "named": false
+    },
+    {
+     "text": "is 1 0 4 5 open?",
+     "named": false
+    }
+   ]
+  },
+  {
+   "services": [
+    "Zevon",
+    "Klyde Hall"
+   ],
+   "cases": [
+    {
+     "text": "is ze-von covered?",
+     "named": true
+    },
+    {
+     "text": "is ze–von covered?",
+     "named": true
+    },
+    {
+     "text": "is ze_von covered?",
+     "named": true
+    },
+    {
+     "text": "is ze von covered?",
+     "named": false
+    },
+    {
+     "text": "is ze - von covered?",
+     "named": false
+    },
+    {
+     "text": "is kl-yde hall covered?",
+     "named": true
+    }
+   ]
+  },
+  {
+   "services": [
+    "Setup",
+    "Host"
+   ],
+   "cases": [
+    {
+     "text": "is Set-Up covered?",
+     "named": true
+    },
+    {
+     "text": "is Ho-St covered?",
+     "named": true
+    },
+    {
+     "text": "are we set up?",
+     "named": false
+    }
+   ]
+  },
+  {
+   "services": [
+    "PreK",
+    "AVTeam"
+   ],
+   "cases": [
+    {
+     "text": "is Pre K free?",
+     "named": true
+    },
+    {
+     "text": "is pre k free?",
+     "named": true
+    },
+    {
+     "text": "is pre - k free?",
+     "named": true
+    },
+    {
+     "text": "is Pre-K's list ready?",
+     "named": true
+    },
+    {
+     "text": "is AV Team covered?",
+     "named": true
+    },
+    {
+     "text": "is a v team covered?",
+     "named": true
+    },
+    {
+     "text": "is pr ek free?",
+     "named": false
+    }
+   ]
+  },
+  {
+   "services": [
+    "Prek",
+    "AVRm"
+   ],
+   "cases": [
+    {
+     "text": "is Pre K free?",
+     "named": true
+    },
+    {
+     "text": "is pre k free?",
+     "named": true
+    },
+    {
+     "text": "is av rm open?",
+     "named": true
+    },
+    {
+     "text": "is pr ek free?",
+     "named": false
+    }
+   ]
+  },
+  {
+   "services": [
+    "SETUP",
+    "YMen"
+   ],
+   "cases": [
+    {
+     "text": "is SET UP covered?",
+     "named": true
+    },
+    {
+     "text": "is y men on?",
+     "named": true
+    },
+    {
+     "text": "are we set up?",
+     "named": false
+    }
+   ]
+  },
+  {
+   "services": [
+    "PREK",
+    "OJs"
+   ],
+   "cases": [
+    {
+     "text": "is Pre K free?",
+     "named": true
+    },
+    {
+     "text": "is PRE K free?",
+     "named": true
+    },
+    {
+     "text": "is pre k free?",
+     "named": true
+    },
+    {
+     "text": "is o js open?",
+     "named": true
+    },
+    {
+     "text": "is pr ek free?",
+     "named": false
     }
    ]
   }

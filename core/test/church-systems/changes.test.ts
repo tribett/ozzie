@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { buildSystemBrief } from "../../src/church-systems/brief.js";
 import { recordSystemCheck, steadyBrief, systemServing } from "../../src/church-systems/changes.js";
 import type { SystemCapture } from "../../src/church-systems/types.js";
-import { compareSundayCheck, describeChange, type SundayCheckRecord } from "../../src/sunday-changes.js";
+import { changeStillHolds, compareSundayCheck, describeChange, type SundayCheckRecord } from "../../src/sunday-changes.js";
 import { b1Capture, breezeCapture, NOW, readsOf, B1_READS } from "./fixtures.js";
 
 const built = (c: SystemCapture, now = NOW) => {
@@ -132,5 +132,75 @@ describe("a B1 Church or Breeze check, as the schedule compares it", () => {
     ]);
     // Breeze: no team tied to a role, and an answer it doesn't give is neither yes nor no.
     expect(systemServing(breezeCapture())?.map(s => [s.team_id, s.status])).toEqual([["?", "other"], ["?", "other"]]);
+  });
+});
+
+describe("a volunteer's own opening, by its role's id and time (Codex review 16, #8)", () => {
+  const NINE = { starts_at: "2026-11-22T09:00:00-06:00", ends_at: "2026-11-22T10:00:00-06:00" }, ELEVEN = { starts_at: "2026-11-22T11:00:00-06:00", ends_at: "2026-11-22T12:00:00-06:00" };
+  const AT_830 = "2026-11-22T14:30:00Z", base = b1Capture();
+  /** Two services on one plan: Greeter at 9:00 full; one volunteer said yes, then (`answer`) no, to `at`'s role. */
+  const plan = (answer: "accepted" | "declined" | null, at: "11:00" | "9:00" = "11:00", second = "Usher"): SystemCapture => ({
+    ...base, service: { ...base.service!, starts_at: NINE.starts_at, ends_at: ELEVEN.ends_at, times: 2 },
+    positions: [{ id: "POS-greeter", team_id: "GRP-hosp", needed: 1, time: { ...NINE } }, { id: "POS-second", team_id: "GRP-hosp", needed: 1, time: { ...ELEVEN } }],
+    labels: { ...base.labels, "position:POS-second": second },
+    assignments: [{ id: "ASN-other", position_id: at === "11:00" ? "POS-greeter" : "POS-second", person_id: "PER-lark", status: "accepted", asked: true },
+      ...(answer ? [{ id: "ASN-tamsin", position_id: at === "11:00" ? "POS-second" : "POS-greeter", person_id: "PER-tamsin", status: answer, asked: true }] : [])],
+  } as SystemCapture);
+  const told = (a: SundayCheckRecord, b: SundayCheckRecord, hours: number) => compareSundayCheck({ latest: a, known: a }, b, { now: AT_830, urgentWithinHours: hours }).changes
+    .filter(c => c.effect === "worse").map(c => [c.kind, c.urgency, c.service_starts_at]);
+
+  it("a volunteer at 11:00 who declines at 8:30 is never said to be missing from the 9:00 service, nor urgent an hour ahead of it", () => {
+    for (const [answer, kind] of [["declined", "confirmed-declined"], [null, "confirmed-removed"]] as const) for (const second of ["Usher", "Greeter"]) {
+      const a = record(plan("accepted", "11:00", second)), b = record(plan(answer, "11:00", second));
+      expect(told(a, b, 1), `${kind} ${second}`).toEqual([[kind, "attention", ELEVEN.starts_at], ["need-opened", "attention", ELEVEN.starts_at]]);
+      expect(told(a, b, 3), `${kind} ${second}`).toEqual([[kind, "urgent", ELEVEN.starts_at], ["need-opened", "urgent", ELEVEN.starts_at]]);
+      // The 9:00 service's own volunteer is still urgent, an hour ahead (two roles of one name are compared as one, at the last's time, as in 0.18.1: Codex review 24).
+      if (second === "Usher") expect(told(record(plan("accepted", "9:00", second)), record(plan(answer, "9:00", second)), 1), `${kind} ${second}`).toEqual([[kind, "urgent", NINE.starts_at], ["need-opened", "urgent", NINE.starts_at]]);
+    }
+  });
+});
+
+describe("two roles of one name on one team are compared as one, as in 0.18.1 (Codex review 24)", () => {
+  const NINE = { starts_at: "2026-11-22T09:00:00-06:00", ends_at: "2026-11-22T10:00:00-06:00" }, ELEVEN = { starts_at: "2026-11-22T11:00:00-06:00", ends_at: "2026-11-22T12:00:00-06:00" };
+  const base = b1Capture(), OPTIONS = { now: "2026-11-22T14:30:00Z", urgentWithinHours: 48 };
+  /** Greeter twice on one team, each with how many it needs. */
+  const twice = (first: number, second: number): SystemCapture => ({
+    ...base, service: { ...base.service!, starts_at: NINE.starts_at, ends_at: ELEVEN.ends_at, times: 2 }, assignments: [],
+    positions: [first, second].map((needed, i) => ({ id: `POS-${i}`, team_id: "GRP-hosp", needed, time: { ...[NINE, ELEVEN][i]! } })),
+    labels: { ...base.labels, "position:POS-0": "Greeter", "position:POS-1": "Greeter" },
+  } as SystemCapture);
+
+  it("the last one's number is what is told: each one's own card is on Services and Today", () => {
+    const told = (a: SystemCapture, b: SystemCapture) => { const was = record(a); return compareSundayCheck({ latest: was, known: was }, record(b), OPTIONS).changes.map(c => [c.kind, c.from, c.to, c.service_starts_at]); };
+    expect(built(twice(1, 1)).findings.filter(f => f.kind === "needs-people")).toHaveLength(2);
+    expect(told(twice(1, 1), twice(1, 2))).toEqual([["need-increased", 1, 2, ELEVEN.starts_at]]);
+    expect(told(twice(1, 1), twice(2, 1))).toEqual([]);
+  });
+  it("someone taken off one is told though they are on the other still, and it waits as told (Codex review 20, #6)", () => {
+    const ONE = "PER-rowan", breeze = { ...breezeCapture(), positions: [], assignments: [] } as SystemCapture;
+    for (const base of [twice(0, 0), { ...twice(0, 0), system: "breeze", church: breeze.church, reads: breeze.reads } as SystemCapture]) for (const status of ["accepted", "unconfirmed"]) {
+      const on = (...ids: string[]) => ({ ...base, assignments: ids.map(id => ({ id, position_id: id.includes("nine") ? "POS-0" : "POS-1", person_id: ONE, status, asked: true })) }) as SystemCapture;
+      const was = record(on("ASN-nine", "ASN-eleven")), first = compareSundayCheck({ latest: was, known: was }, record(on("ASN-eleven")), OPTIONS), told = first.changes.filter(c => c.person_id);
+      expect(told.map(c => [c.id, c.service_starts_at]), base.system).toEqual([[`${status === "accepted" ? "confirmed" : "pending"}-removed:ASN-nine`, status === "accepted" ? base.service!.starts_at : undefined]]);
+      if (status === "accepted") expect(changeStillHolds(told[0]!, first.memory), base.system).toBe(true);
+      // Nobody left: nothing is told.
+      expect(compareSundayCheck({ latest: was, known: was }, record(on("ASN-nine", "ASN-eleven")), OPTIONS).changes, base.system).toEqual([]);
+    }
+  });
+});
+
+describe("what changed goes by 0.18.1's own rules, for B1 Church and Breeze too (Codex review 24)", () => {
+  const NINE = { starts_at: "2026-11-22T09:00:00-06:00", ends_at: "2026-11-22T10:00:00-06:00" }, ELEVEN = { starts_at: "2026-11-22T11:00:00-06:00", ends_at: "2026-11-22T12:00:00-06:00" };
+  const base = b1Capture();
+  it("a team that starts serving at a second time keeps its loss urgent, by the plan's start where its role has no one time (Codex review 24, #2)", () => {
+    // (Guitar is needed at 9 alone, then its team serves at 11 too, so its role is at no one time; Host stays at 11.)
+    const plan = (guitar: boolean): SystemCapture => ({
+      ...base, service: { ...base.service!, starts_at: NINE.starts_at, ends_at: ELEVEN.ends_at, times: 2 },
+      positions: [{ id: "POS-guitar", team_id: "GRP-worship", needed: 1, time: guitar ? { ...NINE } : null }, { id: "POS-host", team_id: "GRP-hosp", needed: 1, time: { ...ELEVEN } }],
+      labels: { ...base.labels, "position:POS-guitar": "Guitar", "position:POS-host": "Host" },
+      assignments: [...(guitar ? [{ id: "ASN-guitar", position_id: "POS-guitar", person_id: "PER-rowan", status: "accepted", asked: true }] : []), { id: "ASN-host", position_id: "POS-host", person_id: "PER-lark", status: "accepted", asked: true }],
+    } as SystemCapture);
+    const was = record(plan(true)), changes = compareSundayCheck({ latest: was, known: was }, record(plan(false)), { now: "2026-11-22T14:30:00Z", urgentWithinHours: 1 }).changes;
+    expect(changes.filter(c => c.effect === "worse" && c.position === "Guitar").map(c => [c.kind, c.urgency, c.service_starts_at])).toEqual([["confirmed-removed", "urgent", NINE.starts_at], ["need-opened", "urgent", NINE.starts_at]]);
   });
 });

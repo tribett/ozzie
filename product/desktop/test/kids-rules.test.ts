@@ -9,7 +9,7 @@ import { buildSundayBrief, type Finding, type SundayBrief } from "../../../core/
 import type { SundayRules } from "../../../core/src/sunday-capture.js";
 import { nov22Capture, PEOPLE, TEAMS, withFictionalBackgroundChecks } from "../../../core/src/fictional-sunday.js";
 import { applyDecisions, openCount } from "../../../core/src/sunday-decisions.js";
-import { kidsTeams, withKidsTeam } from "../../../core/src/kids-rules.js";
+import { anyoneAcross, kidsTeams, withKidsTeam } from "../../../core/src/kids-rules.js";
 import { groupToday, todayItems } from "../src/today-groups.js";
 
 const base: SundayRules = { sundayLeads: [], checkInAfterSundaysInARow: 3 };
@@ -191,6 +191,20 @@ describe("Sunday cards for kids rules", () => {
     expect(t).toContain("Planning Center People");
     expect(t).not.toMatch(/complete_clear|2026-11-21|cleared|not clear/i);
     expect(t.replaceAll("not ranked", "")).not.toMatch(FORBIDDEN);
+  });
+
+  it("says \"for anyone on your kids teams\" on a card only where the finding still says it (Codex review 11, #M6)", () => {
+    const plain = nov22Capture(), only = { ...base, kidsTeams: [{ team_id: TEAMS.nursery, min_confirmed: 1 }] };
+    // A nursery volunteer's check read, showing nothing, or a current one.
+    const checked = (data: unknown[]) => buildSundayBrief({ ...plain, reads: [...plain.reads,
+      { ...plain.reads[0]!, collection: "people_background_checks", people_person_id: PEOPLE.nurseryConfirmed, outcome: "ok", body: { data, meta: { count: data.length, total_count: data.length } } }] } as typeof plain, only, plain.completed_at);
+    const none = checked([]), has = checked([{ type: "BackgroundCheck", id: "951", attributes: { status: "complete_clear", current: true, expires_on: null }, relationships: { person: { data: { type: "Person", id: PEOPLE.nurseryConfirmed } } } }]);
+    const claim = "showed no current background checks for anyone on your kids teams";
+    expect(text(page(none))).toContain(claim);
+    // Beside a service whose volunteer has a current one, the card stays, without what isn't true of every kids team.
+    const beside = text(page(anyoneAcross([none, has])[0]!));
+    expect(beside).toContain("has no current background check on file.");
+    expect(beside).not.toContain(claim);
   });
 
   it("count toward Today's \"Sunday has N things to decide\" under Needs your attention", () => {

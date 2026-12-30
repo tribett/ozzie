@@ -927,6 +927,27 @@ describe("review regressions: unfinished choices and native actions survive remo
     expect(owed.some(o => o.serviceTypeId === YOUTH_NIGHT.id)).toBe(refuses);
   }, 120_000);
 
+  it.each([["didn't take", true], ["took", false]])("a stop whose service's own name is out of the plan kept, which watch.json %s, stays owed: %s", async (_, refuses) => {
+    native.mirror = true;
+    native.pick = pickReply(SUNDAY_MORNING, YOUTH_NIGHT);
+    const app = await start(PIXEL);
+    await app.connect();
+    await app.press("Watch these too");
+    await app.tab("Services");
+    await app.settle(8);
+    // (Kept from when it was the first one watched.)
+    const DAY = "ozzie.watched-day.v1", day = JSON.parse(kept.get(DAY)!) as { names: Record<string, string> };
+    kept.set(DAY, JSON.stringify({ ...day, names: { ...day.names, [YOUTH_NIGHT.id]: "Youth Night" } }));
+    if (refuses) native.fileRefuses = key => key === DAY;
+    await app.press("Stop watching");
+    await app.press("Yes, stop watching it");
+    await app.settle(8);
+    expect(commandCalls("delete_sunday_service_recordings").length).toBeGreaterThan(0);
+    expect(JSON.parse(kept.get(DAY)!)).toEqual({ ...day, names: { [SUNDAY_MORNING.id]: "Sunday Morning" } });
+    const owed = (JSON.parse(kept.get("ozzie.stop-owed.v1") ?? "[]") as { owed: { serviceTypeId: string }[] }[]).flatMap(c => c.owed);
+    expect(owed.some(o => o.serviceTypeId === YOUTH_NIGHT.id)).toBe(refuses);
+  }, 120_000);
+
   it("a stop whose forgotten decisions watch.json gave back (another writer's) stays owed", async () => {
     native.mirror = true;
     native.pick = pickReply(SUNDAY_MORNING, YOUTH_NIGHT);

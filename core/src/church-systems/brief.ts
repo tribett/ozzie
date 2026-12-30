@@ -4,8 +4,9 @@
 // treated as Planning Center's position names are: shown here, and as [Role] in a note's placeholder text.
 // Every "Why I flagged this" line names the system the fact came from, never Planning Center.
 import { evaluateCoverage, type CandidateAssessment, type ServingInterval } from "../coverage.js";
-import { plainIssues, roleFacts } from "../coverage-words.js";
+import { plainIssues, roleFacts, roleGaps } from "../coverage-words.js";
 import { applyFeedback, briefTarget, feedbackOf, type FeedbackEntry } from "../finding-feedback.js";
+import { countedLine } from "../kids-rules.js";
 import { needKey, type Finding, type PositionStatus, type Roster, type SundayBrief } from "../sunday-brief.js";
 import { LIVE_CHECK_VALID_MS, type SundayRules } from "../sunday-capture.js";
 import { clockAt, longDate } from "../service-day.js";
@@ -124,6 +125,12 @@ export function buildSystemBrief(capture: SystemCapture, rules: SystemBriefRules
   // While the church's time zone waits to be confirmed (B1 Church), the check is held back whole: no role, answer or
   // blockout is said from it, only that it waits (facts.ts `waitingForZone`).
   const held = mapped.waiting_for_zone;
+  // Unanswered rows with no card, as the check is out of date or read in part (sunday-brief.ts Uncarded).
+  const uncarded: Finding[] = [];
+  // A team's second role of one name is an opening of its own, at its own time or beside the first: each is kept by its own
+  // id, always, so what a leader says of one is never taken as said of the other and a role added changes no other's key
+  // (Codex review 14, #5; review 15, #6).
+  const keyOf = (p: { position_id: string; team_id: string }) => needKey(p.team_id, roleName(p.position_id), p.position_id);
   for (const p of held ? [] : result.positions) {
     const own = positionOf.get(p.position_id);
     const role = roleName(p.position_id);
@@ -136,7 +143,7 @@ export function buildSystemBrief(capture: SystemCapture, rules: SystemBriefRules
       // "no one on the team is clear".
       const listed = info.teamMembers && own.team_id !== null;
       findings.push({
-        id: `need:${p.position_id}`, key: needKey(p.team_id, role), kind: "needs-people", tone: "decision", position, remaining: p.remaining_need!,
+        id: `need:${p.position_id}`, key: keyOf(p), kind: "needs-people", tone: "decision", position, remaining: p.remaining_need!,
         ...(listed ? { people: {
           suggestions: bucket(p.candidates, "suggestion"), conflicts: bucket(p.candidates, "possible-conflict"),
           unverified: bucket(p.candidates, "unverified"), left_out: bucket(p.candidates, "excluded"),
@@ -152,10 +159,11 @@ export function buildSystemBrief(capture: SystemCapture, rules: SystemBriefRules
         ],
       });
     }
-    for (const id of p.pending_assignment_ids) {
+    const waiting = capture.assignments.filter(a => a.position_id === p.position_id && a.status === "unconfirmed").map(a => a.id);
+    for (const id of new Set([...p.pending_assignment_ids, ...waiting])) {
       const a = assignmentOf.get(id);
       if (!a || a.position_id !== p.position_id) continue;
-      findings.push({
+      (p.pending_assignment_ids.includes(id) ? findings : uncarded).push({
         id: `pending:${id}`, key: JSON.stringify(["pending", id]), kind: "pending", tone: "look", position, person_id: a.person_id,
         ...(a.asked === true ? { notification: "sent" as const } : a.asked === false ? { notification: "unsent" as const } : {}),
         why: [
@@ -236,6 +244,8 @@ export function buildSystemBrief(capture: SystemCapture, rules: SystemBriefRules
   if (scopeIssues.length || failed.length || stale || mapped.waiting_for_zone) findings.push({
     id: "worth-a-look:scope", key: JSON.stringify(["worth-a-look"]), kind: "worth-a-look", tone: "look",
     ...(unread.length ? { unread } : {}), ...(stale ? { stale } : {}), ...(roles ? { role_facts: roles } : {}),
+    ...(scopeIssues.length || mapped.waiting_for_zone ? { role_gaps: [...(mapped.waiting_for_zone ? [{ line: waitingForZone() }] : []),
+      ...roleGaps(scopeIssues, id => { const p = positionOf.get(id); return p ? { team_id: p.team_id ?? "", name: roleName(id) } : undefined; }, name)] } : {}),
     why: [
       ...(mapped.waiting_for_zone ? [waitingForZone()] : []),
       ...(stale ? ["This check was read more than 30 minutes ago, so Ozzie doesn't treat it as current."] : []),
@@ -246,15 +256,19 @@ export function buildSystemBrief(capture: SystemCapture, rules: SystemBriefRules
   });
 
   // Every finding says where its facts came from: the system, never Planning Center.
-  for (const f of findings) f.source = name;
+  for (const f of [...findings, ...uncarded]) f.source = name;
   // What needs a decision first, then what is worth a look, each in the system's own order (live, round 3: a role
   // waiting for an answer was shown above one that still needs people). The sort is stable.
   findings.sort((a, b) => (a.tone === "decision" ? 0 : 1) - (b.tone === "decision" ? 0 : 1));
   const occurrence = { id: mapped.service_id, dates: capture.service?.day ? longDate(capture.service.day) : day.date };
-  const kept = applyFeedback(findings, f => briefTarget(f, occurrence.id, occurrence.dates), feedbackOf({ feedback: rules.feedback ? [...rules.feedback] : [] }));
-  const unchecked = new Set(result.issues.filter(i => i.code === "blockout-unverified").map(i => i.person_id)).size;
+  const feedback = feedbackOf({ feedback: rules.feedback ? [...rules.feedback] : [] });
+  const kept = applyFeedback(findings, f => briefTarget(f, occurrence.id, occurrence.dates), feedback);
+  const more = applyFeedback(uncarded, f => briefTarget(f, occurrence.id, occurrence.dates), feedback);
+  const unknown = new Set(result.issues.filter(i => i.code === "blockout-unverified").map(i => String(i.person_id)));
+  const unchecked = unknown.size ? countedLine("Blockouts for ", unknown, "scheduled person", "scheduled people", " couldn't be checked for this service.") : null;
   const positions: PositionStatus[] = result.positions.map(p => ({
     team_id: p.team_id, name: roleName(p.position_id), remaining: p.remaining_need, pending: people(p.position_id, "unconfirmed").length, lead: p.lead,
+    key: keyOf(p), interval: interval(p.position_id),
   }));
   const service = capture.service!;
   // Everyone on the service, role by role, in the system's own order: for a system that doesn't share how many people a
@@ -279,6 +293,9 @@ export function buildSystemBrief(capture: SystemCapture, rules: SystemBriefRules
     sources: { reads: reads.length, failed },
     findings: kept.shown,
     ...(kept.hidden.length ? { hidden: kept.hidden.map(h => ({ finding: h.item, entry: h.entry })) } : {}),
+    ...(uncarded.length ? { uncarded: { listed: more.shown, aside: more.hidden.map(h => h.item) } } : {}),
+    ...(held ? { held: true as const } : {}),
+    ...(capture.assignments.some(a => a.status === "unknown") ? { answers_unread: true as const } : {}),
     positions, ...(roster ? { roster } : {}),
     not_checked_more: [...cannotSee(capture.system, "service-more"), `Whether someone is willing to serve isn't something ${name} records.`],
     not_checked: [
@@ -287,11 +304,12 @@ export function buildSystemBrief(capture: SystemCapture, rules: SystemBriefRules
       // and the rest under "Also read" and in Settings.
       ...cannotSee(capture.system, "service"),
       ...kids.not_checked,
-      ...(unchecked ? [`Blockouts for ${plural(unchecked, "scheduled person", "scheduled people")} couldn't be checked for this service.`] : []),
+      ...(unchecked ? [unchecked.line] : []),
       ...unread,
       ...(failed.length ? [`Some ${name} reads didn't complete.`] : []),
       ...(stale ? [`Anything changed in ${name} since this check isn't shown. Check again before relying on it.`] : []),
     ],
+    ...(unchecked ? { counted: [unchecked] } : {}),
   };
   // Someone on the service with no role is said once: in the "Who is scheduled" card where it is shown (round 5), else here.
   const rosterShown = roster !== undefined && noneNumbered;

@@ -1945,6 +1945,25 @@ fn every_write_that_went_out_is_kept_for_what_happened_and_nothing_else() {
         log.append(&one).unwrap();
     }
     assert_eq!(log.list(ORG, usize::MAX).len(), KEEP_RECORDS);
+    // Every role the record says, the oldest and another church's too, each once (Codex review 20, #5).
+    let said = |org: &str, role: &str| -> ChangeRecord {
+        serde_json::from_str(
+            &text
+                .lines()
+                .next()
+                .unwrap()
+                .replace(&format!("\"{ORG}\""), &format!("\"{org}\""))
+                .replace("\"Greeter\"", &format!("\"{role}\"")),
+        )
+        .unwrap()
+    };
+    log.append(&said(ORG, "Pavilion Host")).unwrap();
+    log.append(&said("2002", "Trellis · Guide, East")).unwrap();
+    for _ in 0..KEEP_RECORDS - 3 {
+        log.append(&one).unwrap();
+    }
+    assert!(!log.list(ORG, 200).iter().any(|r| serde_json::to_string(r).unwrap().contains("Pavilion")));
+    assert_eq!(log.roles(), ["Greeter", "Pavilion Host", "Trellis · Guide, East"]);
 }
 
 #[test]
@@ -2720,6 +2739,7 @@ fn the_public_api_is_exactly_this() {
             "const KEEP_RECORDS",
             "fn ChangeLog::at(&Path) -> Self",
             "fn ChangeLog::list(&self, &str, usize) -> Vec<ChangeRecord>",
+            "fn ChangeLog::roles(&self) -> Vec<String>",
             "enum Outcome {Made, MadeAfterAll, NotMade, RefusedByPlanningCenter, NothingChanged, Unknown, SeveralRows}",
             "enum Undone {Removed, AlreadyGone, NotRemoved, RefusedByPlanningCenter, Unknown}",
             "struct ChangeSwitch (0 public)",

@@ -66,7 +66,7 @@ export function FirstRun({ status, settings, onSettings, onStatus, start, read, 
   /** "Not now" on "Which service should Ozzie watch?". */
   onDeferred: () => void;
   /** The plan Ozzie now watches (its date and times only), so the pages name its real day at once. */
-  onWatching?: ((plan: PlanOption, zone: string | null, service: string | null) => void) | undefined;
+  onWatching?: ((plan: PlanOption, zone: string | null, service: string | null, serviceTypeId: string) => void) | undefined;
   /** The AI screen (ai-choice.tsx), once, after the first result; `done` when the person chose or left it. */
   renderAi?: ((done: (how?: AiAnswer) => void) => ReactNode) | undefined;
   bridge?: OnboardingBridge;

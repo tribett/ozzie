@@ -125,6 +125,26 @@ describe("review 2026-11-14 regressions", () => {
     expect(await configured.run(task("who-could-help"), "sunday.open_needs", {}, signal())).toEqual({ ok: false, error: "denied" });
   });
 
+  it("reads the service types of the checks held now, as the data says them, and still denies a check of any other (issue 229)", async () => {
+    const { host, tools } = hostFor({ ...harnessData(), serviceTypes: [harnessData().capture!.service_type_id] });
+    const run = () => host.run(task("who-could-help"), "sunday.open_needs", {}, signal());
+    expect((await run()).ok).toBe(true);
+    // Another service watched stands for the first once its day has passed, then the first counts again.
+    const first = harnessData(), other = { ...first, capture: { ...first.capture!, service_type_id: "1700" } };
+    tools.update({ ...other, serviceTypes: [first.capture!.service_type_id, "1700"] });
+    expect((await run()).ok).toBe(true);
+    // One that isn't among the checks held, whatever its data was before: denied, and so is one whose data says none.
+    tools.update({ ...other, serviceTypes: [first.capture!.service_type_id] });
+    expect(await run()).toEqual({ ok: false, error: "denied" });
+    tools.update(other);
+    expect(await run()).toEqual({ ok: false, error: "denied" });
+    tools.update({ ...first, serviceTypes: [first.capture!.service_type_id] });
+    expect((await run()).ok).toBe(true);
+    // What the host was set up for, when it was told, still decides alone.
+    const configured = new HarnessHost({ workspace_id: "w", tools: new HarnessTools({ ...other, serviceTypes: ["1700"] }, new HarnessSession()), skills, serviceTypes: ["1500"] });
+    expect(await configured.run(task("who-could-help"), "sunday.open_needs", {}, signal())).toEqual({ ok: false, error: "denied" });
+  });
+
   it("removes the listener it adds to the task's signal (N7)", async () => {
     const { host } = hostFor();
     const controller = new AbortController();

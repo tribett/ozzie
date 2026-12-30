@@ -700,6 +700,16 @@ export const seenInUse = {
   set(key: string) { try { deviceStorage()?.setItem(SEEN, key); } catch { /* per-device convenience only */ } },
 };
 
+/**
+ * Which church Ozzie uses, wherever the app asks (Codex review 20, #2, #3): the one the sign-in itself is of (native `in_use`),
+ * else the one last seen in use on this Mac, as while it is disconnected or signing in. The IDs typed in Settings' boxes are
+ * only for the next sign-in, and say it only before any church was ever in use.
+ */
+export function churchUsed<S extends ChurchSettings>(typed: S, inUse?: InUse, seen: string | null = seenInUse.get()): S {
+  const [organization, clientId = ""] = inUse ? [inUse.organization, inUse.client_id] : seen?.split("|") ?? [];
+  return organization === undefined || (typed.organization === organization && typed.clientId === clientId) ? typed : { ...typed, organization, clientId };
+}
+
 // Bounded recent terminal outcomes keyed by sign-in `began` number, so a quick prior-church check (`keptCheck`)
 // clearing `last_attempt` before `connect_planning_center_app` answers or a UI poll fires never erases why it ended.
 const signInEnds = new Map<number, ConnectionStatus>();

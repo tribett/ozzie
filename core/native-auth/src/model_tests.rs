@@ -746,7 +746,7 @@ fn the_fixed_request_text_matches_the_webview_exactly() {
     let line = &source[start..start + source[start..].find('\n').unwrap()];
     let choices: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
     assert_eq!(choices, REWORDINGS);
-    assert!(source.contains("`${REWORDINGS[choice]}\\n\\nNote:\\n${draft.text}`"));
+    assert!(source.contains("`${REWORDINGS[choice]}\\n\\nNote:\\n${text}`"));
     assert!(source.contains(r#"const LABELS = ["[Volunteer A]", "[Role]", "[Your name]"];"#));
 }
 
@@ -1147,6 +1147,22 @@ fn names_that_resemble_label_words_do_not_block_ozzies_own_note() {
         assert_eq!(
             check_draft(&draft(SYSTEM, &user("Make it warmer.", note), 120), &names),
             Err(expected),
+            "{note:?}"
+        );
+    }
+}
+
+#[test]
+fn reword_check_catches_a_short_multi_word_name_across_a_line_break_codex_review_9_h2() {
+    let mut names = NameGuard::default();
+    names.remember(&["A B".to_string()]);
+    for note in [
+        "Hi [Volunteer A],\n\nCould you cover A\nB on Sunday?\n\n[Your name]",
+        "Hi [Volunteer A],\n\nCould you cover A\n\nB on Sunday?\n\n[Your name]",
+    ] {
+        assert_eq!(
+            check_draft(&draft(SYSTEM, &user("Make it warmer.", note), 120), &names),
+            Err(ModelError::NamePresent),
             "{note:?}"
         );
     }
@@ -2626,6 +2642,102 @@ fn a_model_on_this_mac_whose_app_refuses_the_thinking_setting_is_asked_once_more
         Some(ModelError::InvalidRequest)
     );
     assert_eq!(http.count(), 1);
+}
+
+/// A note waits for the page too when a check has just ended (Codex reviews 49 to 51), and nothing is spent.
+#[test]
+fn a_note_waits_for_the_page_when_a_check_has_just_ended() {
+    struct Changed(bool);
+    impl KnownNames for Changed {
+        fn now(&self) -> NameGuard {
+            NameGuard::default()
+        }
+        fn changed(&self) -> bool {
+            self.0
+        }
+    }
+    let dir = TempDir::new("names-changed");
+    let note = draft(
+        SYSTEM,
+        &user("Make it warmer.", "Hi [Volunteer A], could you help as Nursery Host?"),
+        120,
+    );
+    for (changed, sent) in [(true, 0), (false, 1)] {
+        let http = FakeHttp::answering(vec![Ok((500, String::new()))]);
+        let said = reword_using(
+            &RouteConfig::managed(),
+            &dir.ledger(),
+            &note,
+            &keys(),
+            &Changed(changed),
+            &http,
+        );
+        assert_eq!(http.count(), sent);
+        assert_eq!(said.err() == Some(ModelError::NamesChanged), changed);
+        assert_eq!(dir.ledger().exists(), !changed);
+    }
+}
+
+/// A check that ends while a model on this Mac refuses the thinking setting: the page asks again (Codex review 51).
+#[test]
+fn a_check_that_ends_before_the_second_try_on_this_mac_is_told_to_the_page() {
+    struct After(std::cell::Cell<u32>);
+    impl KnownNames for After {
+        fn now(&self) -> NameGuard {
+            NameGuard::default()
+        }
+        fn changed(&self) -> bool {
+            let left = self.0.get();
+            self.0.set(left.saturating_sub(1));
+            left == 0
+        }
+    }
+    let dir = TempDir::new("changed-local");
+    let note = draft(SYSTEM, &user("Make it warmer.", "Hi [Volunteer A]."), 120);
+    let refused = r#"{"error":{"message":"think value \"none\" is not supported for this model","type":"invalid_request_error"}}"#;
+    let local = RouteConfig::new(Route::Local, None, Some("changed-late:3b")).unwrap();
+    let http = FakeHttp::answering(vec![Ok((400, refused.into())), Ok((200, "{}".into()))]);
+    // Looked at when it is checked, before it is spent, and right before it goes; the check ends after that.
+    let names = After(std::cell::Cell::new(3));
+    let said = reword_using(&local, &dir.ledger(), &note, &keys(), &names, &http);
+    assert_eq!((said.err(), http.count()), (Some(ModelError::NamesChangedSince), 1));
+    let word = serde_json::to_string(&crate::agent::AgentError::from(ModelError::NamesChangedSince));
+    assert_eq!(word.unwrap(), r#""names-changed-since""#);
+}
+
+/// Codex review 48: a name a check learns while a note waits (for macOS's Keychain, or the app on this Mac) is known
+/// before the note goes, and before it goes again without the thinking setting.
+#[test]
+fn a_note_with_a_name_learned_while_it_waited_is_never_sent() {
+    struct After(usize, std::sync::atomic::AtomicUsize);
+    impl KnownNames for After {
+        fn now(&self) -> NameGuard {
+            if self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < self.0 {
+                NameGuard::default()
+            } else {
+                roster()
+            }
+        }
+    }
+    let dir = TempDir::new("learned-late");
+    let note = draft(
+        SYSTEM,
+        &user("Make it warmer.", "Hi [Volunteer A], Riley can help."),
+        120,
+    );
+    let refused = r#"{"error":{"message":"think value \"none\" is not supported for this model","type":"invalid_request_error"}}"#;
+    let local = RouteConfig::new(Route::Local, None, Some("learned-late:3b")).unwrap();
+    for (looks, sent, error) in [
+        (1, 0, ModelError::NamePresent),
+        (2, 0, ModelError::NamePresent),
+        // Sent once already: never said to be stopped before it was.
+        (3, 1, ModelError::InvalidRequest),
+    ] {
+        let http = FakeHttp::answering(vec![Ok((400, refused.into())), Ok((200, "{}".into()))]);
+        let names = After(looks, std::sync::atomic::AtomicUsize::new(0));
+        let said = reword_using(&local, &dir.ledger(), &note, &keys(), &names, &http);
+        assert_eq!((said.err(), http.count()), (Some(error), sent));
+    }
 }
 
 // ---- The key's header, chosen with the wire and written as chosen (review M1, 2026-11-18) ------------------------

@@ -7,21 +7,20 @@
 import { checkDigest } from "../src/check-digest.js";
 import { noticeDayOf } from "../src/day-phrases.js";
 import {
-  compareCheck, historyText, HISTORY_LIMIT, keptChecks, keptText, keyOf, loadPrefs, macOnlyFor, noticeStep, PC_KEYS, readHistory, scheduleText,
-  stillNotifying, validSchedule, WAITING_KEY, waitingOf, waitingText, ranOutOfTime, type HistoryEntry, type KeptChecks, type KeyValueStore, type WaitingChanges,
+  compareCheck, forChurch, historyText, keptChecks, keptSchedule, keptText, keyOf, loadPrefs, macOnlyFor, noticeStep, PC_KEYS, readHistory, scheduleText,
+  stillNotifying, validSchedule, WAITING_KEY, waitingOf, waitingText, ranOutOfTime, withEntry, type HistoryEntry, type KeptChecks, type KeyValueStore, type WaitingChanges,
 } from "../src/check-compare.js";
 import { keptTriggers } from "../src/ledger-triggers.js";
 import { rulesOf, settingsOf, SETTINGS, RULES } from "../src/stored-values.js";
 import { RULES_BY_CHURCH, rulesByChurchOf, rulesInUse } from "../src/rules-in-use.js";
 import { alsoWatched } from "../src/watched-services.js";
 import { WATCHED_DAY, watchedDayOf } from "../src/watched-day.js";
-import { movedTo, passedDay, type WatchedPlan } from "../src/move-on.js";
+import { checkDay, dayOver, movedTo, passedDay, planLocalDate, type WatchedPlan } from "../src/move-on.js";
 import { parsePlan } from "../src/plan-option.js";
 import { holdsDayRooms } from "../src/services-merge.js";
 import { sundayProblem } from "../src/sunday-problem.js";
 import { markPhone } from "../src/phone.js";
 import { roomsReadComplete } from "../../../core/src/operations-capture.js";
-import { planTimes } from "../../../core/src/service-day.js";
 import { backgroundCheckTeamIds } from "../../../core/src/kids-rules.js";
 import { checkInsEvent, formIdsForCheck, withFormsOn } from "../../../core/src/church-reads/rules.js";
 import {
@@ -61,7 +60,10 @@ function pageContext(values: StoredValues, church: string | null) {
   try { const s = JSON.parse(loaded ?? "null") as ScheduleState | null; if (validSchedule(s)) schedule = s; } catch { /* a fresh schedule */ }
   const ready = ID.test(settings.organization) && /^\d+$/u.test(settings.serviceTypeId) && /^\d+$/u.test(settings.planId)
     && (church === null || church === settings.organization);
-  return { store, settings, rules, prefs, schedule, ready };
+  // What another church's last check left is none of this one's (Codex review 18, C1).
+  const kept: KeptChecks = keptChecks(store, PC_KEYS.memory);
+  const own = forChurch(keptSchedule(schedule, kept.sundays), readHistory(store, PC_KEYS.history, kept.sundays), ready ? settings.organization : undefined);
+  return { store, settings, rules, prefs, ...own, kept, ready };
 }
 
 /** One plan a run reads: the service, the plan (moved on for this run when its day has passed), and its read arguments. */
@@ -118,8 +120,7 @@ export function planOf(input: ClosedPlanInput): ClosedPlan {
   const own = latest[settings.planId];
   const brief = own && own.organization === settings.organization ? checkDigest(own, rules, now)?.brief ?? null : null;
   const zone = brief?.time_zone ?? kept?.zone ?? timeZone;
-  const watched: WatchedPlan = { serviceTypeId: settings.serviceTypeId, planId: settings.planId, sort_date: brief?.plan.sort_date ?? kept?.sort_date ?? null,
-    times: own && brief ? planTimes(own.reads) : kept?.times ?? [], serviceName: kept?.service ?? null };
+  const watched: WatchedPlan = { serviceTypeId: settings.serviceTypeId, planId: settings.planId, ...(brief ? checkDay(brief, kept) : { sort_date: kept?.sort_date ?? null, times: kept?.times ?? [] }), serviceName: kept?.service ?? null };
   const plans: PlanToRead[] = [{ serviceTypeId: settings.serviceTypeId, ...moved(watched, zone), main: true, ...args(rules) }];
   const others = withFormsOn(rules, false);
   for (const s of alsoWatched(page.store).get(settings.organization).filter(s => s.serviceTypeId !== settings.serviceTypeId)) {
@@ -197,12 +198,12 @@ export function runOf(input: ClosedRunInput): ClosedRun {
   const settingsOfSchedule: ScheduleSettings = { intervalMinutes: prefs.intervalMinutes, runOnLaunch: prefs.runOnLaunch };
   const quiet = { start: prefs.quietStart, end: prefs.quietEnd };
   let schedule = page.schedule;
-  let history = readHistory(store, PC_KEYS.history);
-  let kept: KeptChecks = keptChecks(store, PC_KEYS.memory);
+  let history = page.history;
+  let kept = page.kept;
   const waiting: WaitingChanges[] = waitingOf(store);
   /** This run's own entries whose notice is the run's one notice (each "sent" or "unavailable" with it), with its day. */
   const wanted = new Map<HistoryEntry, { macOnly: boolean; day: NoticeDay }>();
-  const add = (entry: HistoryEntry) => { history = [entry, ...history].slice(0, HISTORY_LIMIT); };
+  const add = (entry: HistoryEntry) => { history = withEntry(Object.assign(entry, { church: settings.organization }), history); };
   let notices: ClosedNotice[] = [];
   const answer = (outcome: ClosedRun["outcome"]): ClosedRun => {
     notify();
@@ -223,7 +224,7 @@ export function runOf(input: ClosedRunInput): ClosedRun {
   // Rechecked against what was kept before this run, as the page's tick does; sent once the run's own days are known.
   const heldBefore = new Set(released.deliver ? history.filter(e => e.notice === "held") : []);
   const still = released.deliver
-    ? new Map([...heldBefore].map(e => [e, stillNotifying(e, kept, rules, settings.organization)] as const).filter(([, c]) => c.length > 0))
+    ? new Map([...heldBefore].map(e => [e, stillNotifying(e, kept, rules, settings.organization, dayOver(e.last_day, now))] as const).filter(([, c]) => c.length > 0))
     : null;
   const dayByPlan = new Map<string, NoticeDay>();
   /**
@@ -336,12 +337,15 @@ export function runOf(input: ClosedRunInput): ClosedRun {
       if (decision === "send") { send = true; notice = "sent"; }
       else if (decision === "hold") { schedule = holdNotice(schedule, now, found.urgent); notice = "held"; }
     } else if (compared.briefing) notice = "briefing";
-    const entry: HistoryEntry = { at: now, kind: "changes", ...compared.about, changes: compared.listed, notice };
+    // Kept with a held notice, as the page keeps it: past that day there is nothing of the plan left to tell.
+    const zone = digest.brief.time_zone ?? timeZone;
+    const last = notice === "held" ? planLocalDate(checkDay(digest.brief, watchedDayOf(values[WATCHED_DAY], digest.plan_id) ?? alsoWatched(store).get(settings.organization).find(s => s.planId === digest.plan_id)), zone) : null;
+    const entry: HistoryEntry = { at: now, kind: "changes", ...compared.about, changes: compared.listed, notice, ...(last ? { last_day: { date: last, zone } } : {}) };
     if (send) wanted.set(entry, { macOnly: found.macOnly, day: compared.day });
     // Keep services covered isn't running: its changes wait for the page, which hands them on once (2.5). Told when the
     // run's notice went (or was held); whether it was shown is known on the second call.
     const told = notice === "held" || (send && (delivered ? (delivered[0] ?? "unavailable") !== "unavailable" : true));
-    if (compared.hand) waiting.push({ at: now, plan_id: digest.plan_id, changes: compared.sunday, told });
+    if (compared.hand) waiting.push({ at: now, plan_id: digest.plan_id, changes: compared.sunday, told, church: settings.organization });
     add(entry);
   }
   if (round.length) kept = { ...kept, lastRound: [...new Set(round)] };

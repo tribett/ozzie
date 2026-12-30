@@ -18,7 +18,7 @@ import { text } from "./harness-fakes.js";
 
 const rules = { sundayLeads: [], checkInAfterSundaysInARow: 3 };
 const live = (capture = nov22Capture()): SundayBrief => ({ ...buildSundayBrief(capture, rules, capture.completed_at), mode: "live" });
-const AT = "2026-11-16T15:00:00.000Z";
+const AT = "2026-11-16T15:00:00.000Z", CHURCH = "1001";
 const memoryStore = () => { const m = new Map<string, string>(); return { get: (k: string) => m.get(k) ?? null, set: (k: string, v: string) => { m.set(k, v); }, m }; };
 const greeterOf = (b: SundayBrief) => b.findings.find(f => f.kind === "needs-people" && f.position!.name === "Greeter")!;
 
@@ -28,36 +28,36 @@ describe("a mark is the leader's, by ids, and lasts only while the plan stays as
   const riley = greeter.people!.suggestions[0]!.person_id;
 
   it("keeps ids and times only: the Sunday, the finding, the person and their place in it", () => {
-    const mark = askedMark(brief, greeter, riley, AT)!;
-    expect(mark).toEqual({ plan_id: brief.plan.id, plan_date: brief.plan.date, key: greeter.key, person_id: riley, facts: placeIn(greeter, riley), at: AT });
+    const mark = askedMark(brief, greeter, riley, AT, CHURCH)!;
+    expect(mark).toEqual({ plan_id: brief.plan.id, plan_date: brief.plan.date, key: greeter.key, person_id: riley, facts: placeIn(greeter, riley), at: AT, church: CHURCH });
     expect(JSON.stringify(mark)).not.toMatch(new RegExp(Object.values(nov22Capture().names).join("|"), "u"));
-    expect(askedMark(brief, greeter, "Riley", AT)).toBeNull();
-    expect(holding([mark], brief)).toEqual([mark]);
-    expect(holding([mark], null)).toEqual([]);
+    expect(askedMark(brief, greeter, "Riley", AT, CHURCH)).toBeNull();
+    expect(holding([mark], brief, CHURCH)).toEqual([mark]);
+    expect(holding([mark], null, CHURCH)).toEqual([]);
   });
 
   it("is dropped when the plan changes for that person, the finding is gone, or it's another Sunday", () => {
-    const mark = askedMark(brief, greeter, riley, AT)!;
+    const mark = askedMark(brief, greeter, riley, AT, CHURCH)!;
     // The later check: Riley's place on the Greeter card is different (or the card changed), so the mark no longer holds.
     const later = live(nov22LaterCapture());
     const again = greeterOf(later);
     const still = again && placeIn(again, riley) === mark.facts;
-    expect(holding([mark], later)).toEqual(still ? [mark] : []);
-    expect(holding([{ ...mark, facts: JSON.stringify(["needs-people", "conflict", false]) }], brief)).toEqual([]);
-    expect(holding([{ ...mark, key: "gone" }], brief)).toEqual([]);
-    expect(holding([{ ...mark, plan_id: "92902198" }], brief)).toEqual([]);
+    expect(holding([mark], later, CHURCH)).toEqual(still ? [mark] : []);
+    expect(holding([{ ...mark, facts: JSON.stringify(["needs-people", "conflict", false]) }], brief, CHURCH)).toEqual([]);
+    expect(holding([{ ...mark, key: "gone" }], brief, CHURCH)).toEqual([]);
+    expect(holding([{ ...mark, plan_id: "92902198" }], brief, CHURCH)).toEqual([]);
   });
 
   it("is kept on this Mac, undone, settled after a live check, and forgotten once its Sunday has passed", () => {
     const store = memoryStore();
     const marks = askedMemory(store, () => "2026-11-16");
-    const mark = askedMark(brief, greeter, riley, AT)!;
+    const mark = askedMark(brief, greeter, riley, AT, CHURCH)!;
     expect(marks.add(mark)).toEqual([mark]);
     expect(marks.add({ ...mark, at: "2026-11-17T15:00:00.000Z" })).toHaveLength(1);
     expect(marks.undo(mark)).toEqual([]);
     marks.add(mark);
     marks.add({ ...mark, key: "gone" });
-    expect(marks.settle(brief)).toEqual([mark]);
+    expect(marks.settle(brief, CHURCH)).toEqual([mark]);
     expect(askedMemory(store, () => "2026-11-23").all()).toEqual([]);
     // Anything of another shape is dropped: a name, a note, an address.
     store.set("ozzie.asked.v1", JSON.stringify({ version: 1, marks: [{ ...mark, name: "Riley Thornbury" }, { ...mark, person_id: "riley@example.org" }, mark] }));
@@ -72,17 +72,17 @@ describe("a mark is the leader's, by ids, and lasts only while the plan stays as
     expect(youthGreeter.key).toBe(greeter.key);
     const store = memoryStore();
     const marks = askedMemory(store, () => "2026-11-16");
-    const there = askedMark(youth, youthGreeter, riley, AT)!;
+    const there = askedMark(youth, youthGreeter, riley, AT, CHURCH)!;
     expect(there.plan_id).toBe("94000001");
     marks.add(there);
     // Youth Night's mark holds for Youth Night only, even with the same finding key and the same person.
-    expect(holding(marks.all(), youth)).toEqual([there]);
-    expect(holding(marks.all(), brief)).toEqual([]);
-    const here = askedMark(brief, greeter, riley, AT)!;
+    expect(holding(marks.all(), youth, CHURCH)).toEqual([there]);
+    expect(holding(marks.all(), brief, CHURCH)).toEqual([]);
+    const here = askedMark(brief, greeter, riley, AT, CHURCH)!;
     marks.add(here);
-    expect(holding(marks.all(), brief)).toEqual([here]);
+    expect(holding(marks.all(), brief, CHURCH)).toEqual([here]);
     // A live check of one service settles its own marks only.
-    expect(marks.settle({ ...youth, findings: [] })).toEqual([here]);
+    expect(marks.settle({ ...youth, findings: [] }, CHURCH)).toEqual([here]);
     marks.add(there);
     // Stop watching Youth Night: its marks go with its decisions; the first service's stay.
     expect(marks.forget(["94000001"])).toEqual([here]);
@@ -91,7 +91,7 @@ describe("a mark is the leader's, by ids, and lasts only while the plan stays as
   });
 
   it("Stop watching a service forgets its marks once their day has passed too, and says when one may still be kept (issue 231)", () => {
-    const KEY = "ozzie.asked.v1", there = { ...askedMark(brief, greeter, riley, AT)!, plan_id: "94000001" };
+    const KEY = "ozzie.asked.v1", there = { ...askedMark(brief, greeter, riley, AT, CHURCH)!, plan_id: "94000001" };
     const values = new Map<string, string>();
     let lost = false, blocked = false;
     const store = { get: (k: string) => values.get(k) ?? null, set: (k: string, v: string) => { if (!lost) values.set(k, v); },
@@ -121,8 +121,27 @@ describe("a mark is the leader's, by ids, and lasts only while the plan stays as
     expect(later.holds(["94000001"])).toBe(false);
   });
 
+  it("is its own church's: never shown, undone or dropped for another with the same plan number (Codex review 18, #1)", () => {
+    const store = memoryStore(), marks = askedMemory(store, () => "2026-11-16"), OTHER = "breeze:1001";
+    const mark = askedMark(brief, greeter, riley, AT, CHURCH)!, theirs = askedMark(brief, greeter, riley, AT, OTHER)!;
+    marks.add(mark);
+    expect(holding(marks.all(), brief, OTHER)).toEqual([]);
+    expect(marks.settle({ ...brief, findings: [] }, OTHER)).toEqual([mark]);
+    expect(marks.add(theirs)).toEqual([mark, theirs]);
+    expect(marks.undo(theirs)).toEqual([mark]);
+    expect(marks.forget([brief.plan.id], OTHER)).toEqual([mark]);
+    expect([marks.holds([brief.plan.id], OTHER), marks.holds([brief.plan.id], CHURCH)]).toEqual([false, true]);
+    // One 0.18.1 kept says no church: this one's while its plan, its card and that person's place all hold, and then written down.
+    const old = { ...mark }; delete old.church;
+    store.set("ozzie.asked.v1", JSON.stringify({ version: 1, marks: [old] }));
+    expect(holding(marks.all(), brief, CHURCH)).toEqual([old]);
+    expect(marks.settle(brief, CHURCH)).toEqual([mark]);
+    store.set("ozzie.asked.v1", JSON.stringify({ version: 1, marks: [old] }));
+    expect(marks.settle({ ...brief, findings: [] }, CHURCH)).toEqual([]);
+  });
+
   it("says it quietly with the first name read on this Mac", () => {
-    const mark = askedMark(brief, greeter, riley, AT)!;
+    const mark = askedMark(brief, greeter, riley, AT, CHURCH)!;
     // The day it was said on this Mac's clock ("Mon, Nov 16" here; Tuesday on a Mac in Tokyo).
     const day = new Date(AT).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
     expect(askedText(mark, nov22Capture().names, "Greeter")).toBe(`On ${day} you said you'd ask ${nov22Capture().names[riley]!.split(" ")[0]} about Greeter.`);

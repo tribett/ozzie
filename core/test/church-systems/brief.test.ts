@@ -28,10 +28,11 @@ describe("buildSystemBrief: B1 Church", () => {
     expect(b.day?.day).toBe("Sunday");
     expect(b.status).toBe("findings");
     expect(kinds(b1Capture())).toEqual([["needs-people", "Vocals"], ["needs-people", "Guitar"], ["needs-people", "Greeter"], ["pending", "Greeter"]]);
+    const own = (team: string, name: string, id: string) => ({ key: JSON.stringify(["need", team, name, id]), interval: { starts_at: "2026-11-22T09:00:00-06:00", ends_at: "2026-11-22T10:30:00-06:00" } });
     expect(b.positions).toEqual([
-      { team_id: "GRP-worship", name: "Vocals", remaining: 1, pending: 0, lead: "not-required" },
-      { team_id: "GRP-worship", name: "Guitar", remaining: 1, pending: 0, lead: "not-required" },
-      { team_id: "GRP-hosp", name: "Greeter", remaining: 1, pending: 1, lead: "not-required" },
+      { team_id: "GRP-worship", name: "Vocals", remaining: 1, pending: 0, lead: "not-required", ...own("GRP-worship", "Vocals", "POS-vocals") },
+      { team_id: "GRP-worship", name: "Guitar", remaining: 1, pending: 0, lead: "not-required", ...own("GRP-worship", "Guitar", "POS-guitar") },
+      { team_id: "GRP-hosp", name: "Greeter", remaining: 1, pending: 1, lead: "not-required", ...own("GRP-hosp", "Greeter", "POS-greeter") },
     ]);
   });
 

@@ -5,7 +5,7 @@
 // (no count of visitor cards, none of the church's lists). The church's own lists are searched by their names and the
 // people's names in them, never by any other cell and never the church's notes (owner decision 2026-11-24, item 3); what is
 // found goes no further than this box, and choosing it opens that list on Church lists by the list's id.
-import type { SundayBrief } from "../../../core/src/sunday-brief.js";
+import { leadTime, leadWaiting, roleOfFinding, type SundayBrief } from "../../../core/src/sunday-brief.js";
 import { applyDecisions, type DecidedItem, type SundayDecision } from "../../../core/src/sunday-decisions.js";
 import type { SundayCapture } from "../../../core/src/sunday-capture.js";
 import type { SystemCapture } from "../../../core/src/church-systems/types.js";
@@ -154,13 +154,14 @@ function findingRow(i: DecidedItem, names: Readonly<Record<string, string>>, zon
   // when the church's zone isn't known (second review of issue 50).
   const at = f.position?.interval ? `, ${new Date(f.position.interval.starts_at).toLocaleString("en-US",
     { weekday: "short", hour: "numeric", minute: "2-digit", ...onChurchClock(zone) })}` : "";
+  const led = leadTime(f) ? at : "";
   switch (f.kind) {
     case "needs-people": return { title: `${role} still needs ${f.remaining === 1 || f.remaining === undefined ? "one more person" : `${f.remaining} more people`}`,
       other: ["open role", "needs people", "unfilled", "cover", "who could help"] };
     case "pending": return { title: `${who} is pending for ${role}`, other: ["pending", "waiting", "no answer", "unanswered", "request", "hasn't answered"] };
     case "streak": return { title: `${who} is scheduled ${f.sundays ?? 0} weeks in a row`, other: [role, "streak", "weeks in a row", "check in", "care"] };
-    case "lead-missing": return { title: `No one is scheduled to lead ${role}`, other: ["lead", "leader", "scheduled lead"] };
-    case "lead-unverified": return { title: `The scheduled lead for ${role} couldn't be confirmed`, other: ["lead", "leader", "scheduled lead"] };
+    case "lead-missing": return { title: leadWaiting(f) ? `The scheduled lead for ${role} couldn't be confirmed${led}` : `No one is scheduled to lead ${role}${led}`, other: ["lead", "leader", "scheduled lead"] };
+    case "lead-unverified": return { title: `The scheduled lead for ${role} couldn't be confirmed${led}`, other: ["lead", "leader", "scheduled lead"] };
     case "too-few-confirmed": return { title: `${role} has fewer confirmed people than your rule asks${at}`, other: ["kids", "confirmed", "rule", "kids team"] };
     case "background-check": return { title: `A background check for someone on ${role}`, other: ["background check", "kids", "kids team"] };
     case "blockout": return { title: `${who} has a blockout while scheduled for ${role}`, other: ["blockout", "away", "conflict", "unavailable"] };
@@ -180,10 +181,9 @@ const openItems = (s: FindService): DecidedItem[] => {
 
 /** What the Services page shows to decide or look at, for every service watched, each with its own card. */
 function decideItems(services: readonly FindService[]): FindItem[] {
-  const several = services.length > 1;
   const out: FindItem[] = [];
   services.forEach((s, at) => {
-    const service = several && s.name ? ` · ${s.name}` : "";
+    const service = s.name ? ` · ${s.name}` : "";
     for (const i of openItems(s)) {
       const row = findingRow(i, s.names, s.brief.time_zone);
       const tag = i.state === "reopened" ? "Needs attention again" : i.finding.tone === "decision" ? "Needs a decision" : "Worth a look";
@@ -248,7 +248,6 @@ const collator = new Intl.Collator("en-US", { sensitivity: "base", numeric: true
  * a card that needs a decision first, then A to Z (PEOPLE_ORDER says so).
  */
 function peopleItems(services: readonly FindService[]): FindItem[] {
-  const several = services.length > 1;
   const rows: { item: FindItem; first: boolean; name: string; role: string; at: number }[] = [];
   services.forEach((s, at) => {
     if (!s.capture) return;
@@ -258,10 +257,10 @@ function peopleItems(services: readonly FindService[]): FindItem[] {
       const name = s.names[p.person_id]!.trim();
       const sameTeam = (team: string | undefined) => !p.team_id || !team || team === "?" || team === p.team_id;
       const own = items.find(i => i.finding.person_id === p.person_id && (!i.finding.position || (i.finding.position.name === p.role && sameTeam(i.finding.position.team_id))));
-      const role = items.find(i => !i.finding.person_id && i.finding.position?.name === p.role && sameTeam(i.finding.position.team_id));
+      const role = items.find(i => !i.finding.person_id && roleOfFinding(s.brief, i.finding) === p.role && sameTeam(i.finding.position?.team_id));
       const card = own ?? role;
       rows.push({ item: { id: `person:${at}:${p.person_id}:${p.team_id ?? ""}:${p.role}`, group: "people", title: name,
-        detail: several && s.name ? `${p.role} · ${s.name}` : p.role, other: [p.role, ...(s.name ? [s.name] : [])],
+        detail: s.name ? `${p.role} · ${s.name}` : p.role, other: [p.role, ...(s.name ? [s.name] : [])],
         target: card ? { to: "card", key: s.key(card.finding.key) } : { to: "page", page: "sunday" } },
         first: own?.finding.tone === "decision" || role?.finding.tone === "decision", name, role: p.role, at });
     }

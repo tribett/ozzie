@@ -298,6 +298,12 @@ describe("Keeping watch: the home for responsibilities", () => {
     expect(runText(run(), FRI, { ...report, kind: "clear", decisions: 0, looks: 0 })).toMatch(/Finished: nothing new needs a decision; 1 note ready to review\.$/u);
   });
 
+  it("with its report gone, a run with nothing found never says nothing needs a decision (Codex review 7, #12)", () => {
+    // The report may have said part of it wasn't read, and only the run record is left once later reports pushed it out.
+    expect(runText(run({ noticed: 0, drafts: 0 }), FRI, null)).toMatch(/Finished: nothing new to tell you\.$/u);
+    expect(list({ noticed: [] })).not.toContain("nothing new needs a decision");
+  });
+
   it("a card says when the last check couldn't finish or couldn't start, and offers to try again", () => {
     const r = responsibility(sunday(), { runs: [run()] });
     const at = (over: Partial<RunnerView>) => render(React.createElement(ResponsibilityList, { view: view({ items: [r], ...over }), context: context(), runner: fakeRunner(view()), actions }));

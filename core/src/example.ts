@@ -11,10 +11,16 @@ import { withFictionalOperations } from "./fictional-operations.js";
 import { nov22Capture, nov22LaterCapture } from "./fictional-sunday.js";
 import type { SundayCapture } from "./sunday-capture.js";
 
+const examples = new WeakSet<object>();
+/** Notes `check` as the example church's own, so what it is never has to be told from what is on screen (`isExample`). */
+export const asExample = <T extends object>(check: T): T => { examples.add(check); return check; };
+/** Whether a check is the example church's own. Anything not made here is a real church's, whatever ids it carries. */
+export const isExample = (check: object): boolean => examples.has(check);
+
 /** The example's Sunday check, with its rooms, follow-ups and group meetings. */
-export const exampleCapture = (shift: ExampleShift): SundayCapture => shiftExample(withFictionalOperations(nov22Capture()), shift);
+export const exampleCapture = (shift: ExampleShift): SundayCapture => asExample(shiftExample(withFictionalOperations(nov22Capture()), shift));
 /** The same Sunday checked again two hours later ("See a later fictional check"). */
-export const exampleLaterCapture = (shift: ExampleShift): SundayCapture => shiftExample(withFictionalOperations(nov22LaterCapture()), shift);
+export const exampleLaterCapture = (shift: ExampleShift): SundayCapture => asExample(shiftExample(withFictionalOperations(nov22LaterCapture()), shift));
 /** The Sunday check alone, for the sample of what the AI is sent. */
 export const exampleSundayOnly = (shift: ExampleShift): SundayCapture => shiftExample(nov22Capture(), shift);
 /** The day the fictional email import was written for (fictional-attention.ts): its email came that morning, its orientation is that evening. */
@@ -82,5 +88,5 @@ export function exampleSystem(system: "b1" | "breeze" | "genesis", shift: Exampl
     const over = Date.parse(event.ends_at ?? event.starts_at) <= checked;
     return over && Date.parse(byWeeks.ends_at ?? byWeeks.starts_at) > movedCheck ? shiftExample(event, { weeks: shift.weeks - 1, back: 0 }, zone) : byWeeks;
   });
-  return { ...moved, events };
+  return asExample({ ...moved, events });
 }

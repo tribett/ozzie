@@ -3,7 +3,7 @@
 // Names stay in `capture.names`; nothing in this module copies them into output.
 import type {
   Completeness, CoverageCandidate, CoverageInput, CoveragePosition, CoverageScope,
-  Observation, ScheduledPerson, ServingAssignment, ServingInterval,
+  LeadNeed, Observation, ScheduledPerson, ServingAssignment, ServingInterval,
 } from "./coverage.js";
 import type { FeedbackEntry } from "./finding-feedback.js";
 
@@ -92,11 +92,36 @@ export const CHURCH_COLLECTIONS: ReadonlySet<string> = new Set([
 export const isChurchRead = (read: Pick<SundayRead, "collection">) => CHURCH_COLLECTIONS.has(read.collection);
 /** The Services Organization read: only the church's time zone (core/src/church-time.ts). Not part of coverage. */
 export const ORGANIZATION_COLLECTION = "organization";
-export interface PositionLabel { position_id: string; team_id: string; name: string; interval: ServingInterval | null }
+const rolesOf = new WeakMap<object, readonly string[]>();
+/**
+ * Every role name a check holds, wherever it holds one: the open positions, the people scheduled (declined too), each
+ * person's own schedule on other plans, a team's assignments, and a church system's own labels (`position:<id>`). What a
+ * typed question is masked of (harness positionNames), so it follows what was read, never what the brief says of it.
+ * Local only.
+ */
+export function roleNamesIn(capture: Pick<SundayCapture, "reads" | "labels">): readonly string[] {
+  const known = rolesOf.get(capture);
+  if (known) return known;
+  const out = new Set<string>();
+  const add = (v: unknown) => { if (typeof v === "string" && v.trim()) out.add(v.trim()); };
+  for (const r of capture.reads) for (const row of [r.body?.data ?? [], r.body?.included ?? []].flat() as ({ type?: unknown; attributes?: Record<string, unknown> } | null)[]) {
+    add(row?.attributes?.["team_position_name"]);
+    if (row?.type === "TeamPosition") add(row.attributes?.["name"]);
+  }
+  for (const [key, name] of Object.entries(capture.labels ?? {})) if (key.startsWith("position:")) add(name);
+  rolesOf.set(capture, [...out]);
+  return rolesOf.get(capture)!;
+}
+/** `lead_only`: on the plan only because its team's lead is scheduled in it, with nothing else of that team there. */
+export interface PositionLabel { position_id: string; team_id: string; name: string; interval: ServingInterval | null; lead_only?: true }
 export interface MappedSunday {
   input: CoverageInput;
   positions: PositionLabel[];
   plan: { title: string | null; dates: string | null; sort_date: string | null };
+  /** Whether a time is one of the plan's services: Planning Center marks some "rehearsal" or "other". */
+  service: (t: ServingInterval) => boolean;
+  /** For each of `input.leads`, the team's position a lead there is said beside: null when only the lead's own role is at that time. */
+  leadBeside: (string | null)[];
 }
 
 /** How long a live check is treated as current before it must be refreshed. */
@@ -170,6 +195,10 @@ export function captureToCoverage(capture: SundayCapture, rules: SundayRules, no
     if (row.type === "PlanTime" && starts_at && ends_at) planTimes.set(row.id, { starts_at, ends_at });
   };
   rowsOf("plan_times", "plan_times").forEach(addTime);
+  const timeKey = (t: ServingInterval) => `${t.starts_at}|${t.ends_at}`;
+  const notService = (r: Row) => r.attributes?.time_type === "rehearsal" || r.attributes?.time_type === "other";
+  const services = new Set(rowsOf("plan_times", "plan_times").filter(r => !notService(r)).flatMap(r => planTimes.has(r.id) ? [timeKey(planTimes.get(r.id)!)] : []));
+  const service = (t: ServingInterval) => services.has(timeKey(t));
   const intervalFor = (ids: string[]): ServingInterval | null => {
     const times = [...new Set(ids)].map(id => planTimes.get(id));
     return times.length === 1 && times[0] ? times[0] : null;
@@ -187,11 +216,15 @@ export function captureToCoverage(capture: SundayCapture, rules: SundayRules, no
   };
   needs.forEach(n => slot(relId(n, "team"), n.attributes?.team_position_name).needs.push(n));
   const leadNames = new Map(rules.sundayLeads.map(l => [l.team_id, l.lead_position]));
+  const isLead = (m: Row) => leadNames.get(relId(m, "team") ?? "") === m.attributes?.team_position_name;
   members.forEach(m => {
-    const team = relId(m, "team");
-    if (leadNames.get(team ?? "") === m.attributes?.team_position_name) return; // lead rows attach to their team below
-    slot(team, m.attributes?.team_position_name).members.push(m);
+    if (isLead(m)) return; // lead rows attach to their team below
+    slot(relId(m, "team"), m.attributes?.team_position_name).members.push(m);
   });
+  // A team whose only role here is its scheduled lead has nothing to attach them to: the lead's role is one of its own,
+  // after the others, so a pending, declined or unread request is never lost and the role stays in Church rules (Codex review 8, #8).
+  const held = new Set([...slots.values()].map(s => s.team));
+  members.filter(m => isLead(m) && !held.has(relId(m, "team") ?? "?")).forEach(m => slot(relId(m, "team"), m.attributes?.team_position_name).members.push(m));
 
   const assignmentOf = (m: Row): ServingAssignment => {
     const ids = relIds(m, "times");
@@ -237,9 +270,11 @@ export function captureToCoverage(capture: SundayCapture, rules: SundayRules, no
     const quantity = s.needs.length === 0 ? 0 : s.needs.length === 1 ? (s.needs[0]!.attributes?.quantity as number) : null;
     const leadPosition = leadNames.get(s.team);
     const leadRows = leadPosition ? members.filter(m => relId(m, "team") === s.team && m.attributes?.team_position_name === leadPosition) : [];
-    const assignments = [...s.members, ...leadRows].map(assignmentOf);
+    // (A lead-only role's rows are its own members too: each once.)
+    const rowsHere = [...new Set([...s.members, ...leadRows])];
+    const assignments = rowsHere.map(assignmentOf);
     // Who each scheduled row is, with their own blockouts, when the check read them (it reads everyone on the plan first).
-    const scheduled: ScheduledPerson[] = [...s.members, ...leadRows].flatMap(m => {
+    const scheduled: ScheduledPerson[] = rowsHere.flatMap(m => {
       const person = relId(m, "person");
       if (!person || !(grouped.get(`person:${person}`) ?? []).some(r => r.collection === "person_blockouts")) return [];
       const facts = personFacts(person);
@@ -273,12 +308,38 @@ export function captureToCoverage(capture: SundayCapture, rules: SundayRules, no
       assignments: { scope_id: "team_members", value: assignments },
       candidates, scheduled,
     });
-    labels.push({ position_id, team_id: s.team, name: s.name, interval });
+    labels.push({ position_id, team_id: s.team, name: s.name, interval, ...(!s.needs.length && leadNames.get(s.team) === s.name ? { lead_only: true as const } : {}) });
   }
+  // Each team with a lead rule, once for each service time it serves: anyone's there, whatever their answer, or an opening's
+  // (a rehearsal's only when nothing of theirs is at a service), and once more with no time where one of their roles has none
+  // the check could read and the plan has a service they aren't known to serve (Codex review 14, #3, #9).
+  // (Two that start together are one time, to the later end: what is said of a lead says only when it starts; Codex review 18, #3.)
+  const unique = (ts: ServingInterval[]) => [...new Map([...ts].sort((a, b) => Date.parse(a.ends_at) - Date.parse(b.ends_at)).map(t => [t.starts_at, t])).values()].sort((a, b) => Date.parse(a.starts_at) - Date.parse(b.starts_at));
+  const leadBeside: (string | null)[] = [];
+  const leads: LeadNeed[] = [...leadNames].flatMap(([team, role]) => {
+    const known = (ids: string[]) => ids.flatMap(id => planTimes.get(id) ?? []);
+    const mine = order.flatMap((k, i) => {
+      const s = slots.get(k)!;
+      return s.team === team ? [{ id: `position:${i + 1}`, times: known([...s.needs.flatMap(n => relId(n, "time") ?? []), ...s.members.flatMap(m => relIds(m, "times"))]) }] : [];
+    });
+    if (!mine.length) return [];
+    const rows = members.filter(m => relId(m, "team") === team && isLead(m));
+    const all = [...mine.flatMap(s => s.times), ...known(rows.flatMap(m => relIds(m, "times")))];
+    // (Services are told first, then what starts together is one: a set-up that starts with a service is never told in its place; Codex review 19, #6.)
+    const told = (ts: ServingInterval[]) => unique(all.some(service) ? ts.filter(service) : ts), served: (ServingInterval | null)[] = told(all);
+    const plan = unique([...planTimes.values()].filter(service));
+    if (mine.some(s => !s.times.length) && (!served.length || plan.some(t => !served.some(x => x && x.starts_at === t.starts_at)))) served.push(null);
+    return served.map((interval): LeadNeed => {
+      const has = (s: typeof mine[number]) => interval ? told(s.times).some(t => t.starts_at === interval.starts_at) : !s.times.length;
+      leadBeside.push((mine.find(s => unique(s.times).length <= 1 && has(s)) ?? mine.find(has))?.id ?? null);
+      return { team_id: team, role, interval,
+        assignments: { scope_id: "team_members", value: rows.map(assignmentOf) }, times_scope_id: "plan_times" };
+    });
+  });
   const plan = asRows(capture.reads.find(r => r.collection === "plan" && r.outcome === "ok")?.body?.data)[0];
   return {
-    input: { evaluated_at, required_scope_ids, scopes, positions },
-    positions: labels,
+    input: { evaluated_at, required_scope_ids, scopes, positions, ...(leads.length ? { leads } : {}) },
+    positions: labels, service, leadBeside,
     plan: { title: str(plan?.attributes?.title), dates: str(plan?.attributes?.dates), sort_date: str(plan?.attributes?.sort_date) },
   };
 }

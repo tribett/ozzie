@@ -47,6 +47,7 @@ const OVERVIEW_LINES = [
   "{{person:503}} is scheduled for Lyrics (pending) at 9:30 AM while their group meets at 9:30 AM.",
 ];
 /** Every fact of the five lookups sunday-ready reads: the overview's rows first, in its order, then what only the others say. */
+// (A request or a check-in the overview's own row says isn't said again by its lookup: Codex review 12, #M9.)
 const EVERY_LINES = [
   "For Sunday, November 22, 3 things need a decision and 5 are worth a look. This is fictional example data.",
   "Needs a decision: Greeter at 9:30 AM still needs 1 more person, by Planning Center's count. Already confirmed: {{person:501}}. On the team: 1 with no overlap found, 1 with a possible conflict, 1 whose availability needs confirmation and 2 left out. Planning Center lists no team leader.",
@@ -58,9 +59,7 @@ const EVERY_LINES = [
   "Worth a look: Some room or follow-up details couldn't be confirmed.",
   "Worth a look: {{person:503}} is scheduled for Lyrics (pending) at 9:30 AM while their group meets at 9:30 AM.",
   "Planning Center shows 1 pending request and 0 scheduled leads who haven't accepted. Pending means not accepted yet, which is not the same as asked.",
-  "{{person:503}} is pending for Lyrics at 9:30 AM. The request hasn't been sent yet.",
   "Your Church rules suggest a check-in after 3 weeks in a row; 1 person reached that this Sunday.",
-  "{{person:501}} is scheduled 3 weeks in a row; a check-in is about care, not performance.",
   "All 26 Planning Center reads completed. Whether someone is willing to serve isn't something Planning Center records.",
   "People are listed in no particular order, not ranked.",
 ];

@@ -377,3 +377,33 @@ describe("a role's own time elsewhere", () => {
     expect(view.items.find(i => i.finding.id === "need:POS-greeter")).toMatchObject({ state: "resolved", changes: [] });
   });
 });
+
+describe("a role B1 gives no time of its own, when what changed is told (Codex review 23, #2)", () => {
+  // Guitar has none; Greeter's 11:00 is Greeter's alone. The plan starts at 9:00.
+  const at = (guitar: string | null, needed: number, now: string, times?: Record<string, typeof NINE | undefined>) => {
+    const base = plan({ started_at: now, completed_at: now }, times ?? { "POS-greeter": ELEVEN });
+    const c = { ...base, reads: base.reads.map(r => ({ ...r, checked_at: now })), positions: base.positions.map(p => p.id === "POS-guitar" ? { ...p, needed } : p),
+      assignments: [...base.assignments.filter(a => a.position_id !== "POS-guitar"), ...(guitar ? [{ id: "ASN-guitar", position_id: "POS-guitar", person_id: "PER-rowan", status: guitar as "accepted", asked: true }] : [])] };
+    const b = buildSystemBrief(c, RULES(c), now);
+    if (!b.ok) throw new Error(b.reason);
+    return recordSystemCheck(c, b.brief);
+  };
+  const told = (now: string, hours: number, after: string | null, times?: Record<string, typeof NINE | undefined>) => {
+    const options = { now, urgentWithinHours: hours }, first = compareSundayCheck(null, at("accepted", 1, now, times), options);
+    return compareSundayCheck(first.memory, at(after, 1, now, times), options).changes.map(c => [c.kind, c.urgency, c.service_starts_at]);
+  };
+  it("is as urgent as the plan's start makes it, and says no other role's time", () => {
+    for (const after of ["declined", null]) {
+      const kind = after ? "confirmed-declined" : "confirmed-removed";
+      // 8:30, half an hour before the plan starts; Greeter's own time is two and a half hours away.
+      expect(told("2026-11-22T14:30:00Z", 1, after)).toEqual([[kind, "urgent", NINE.starts_at], ["need-opened", "urgent", NINE.starts_at]]);
+      // Outside the window neither is urgent, and no time is said; nor once the plan has started.
+      expect(told("2026-11-22T12:00:00Z", 1, after)).toEqual([[kind, "attention", NINE.starts_at], ["need-opened", "attention", NINE.starts_at]]);
+      expect(told("2026-11-22T16:30:00Z", 1, after)).toEqual([[kind, "attention", NINE.starts_at], ["need-opened", "attention", NINE.starts_at]]);
+    }
+  });
+  it("is said the same whatever times the others have", () => {
+    for (const times of [{ "POS-greeter": ELEVEN }, { "POS-vocals": NINE, "POS-greeter": ELEVEN }, { "POS-vocals": ELEVEN, "POS-greeter": ELEVEN }])
+      expect(told("2026-11-22T14:30:00Z", 1, "declined", times)).toEqual([["confirmed-declined", "urgent", NINE.starts_at], ["need-opened", "urgent", NINE.starts_at]]);
+  });
+});

@@ -5,7 +5,8 @@
 import { describe, expect, it } from "vitest";
 import type { AgentStepReply, AgentStepRequest, ModelStep } from "../../src/harness/contract.js";
 import { bundledSkills } from "../../src/harness/bundled-skills.js";
-import { composeAnswer } from "../../src/harness/compose.js";
+import { CANT_TELL, composeAnswer, rosterNote, rosterQuestion } from "../../src/harness/compose.js";
+import { briefTarget } from "../../src/finding-feedback.js";
 import { envelopeProblems } from "../../src/harness/fixed.js";
 import { HarnessHost } from "../../src/harness/host.js";
 import { Harness, ASK_SKILL } from "../../src/harness/index.js";
@@ -305,5 +306,48 @@ describe("Ask never says a church system's role has no open need when the check 
     // A role whose need is known and met still says so.
     const vocals = await tools.run("sunday.who_could_help", { role: session.role("Greeter") }, signal);
     expect(JSON.stringify(vocals.payload)).not.toContain("not known");
+  });
+});
+
+describe("a church system's counts are the check's own (Codex review 12)", () => {
+  const signal = new AbortController().signal;
+  const at = async (capture: SystemCapture, confirmedZone: string | null, now: string) => {
+    const built = buildSystemBrief(capture, { confirmedZone }, now);
+    if (!built.ok) throw new Error(built.reason);
+    const tools = new HarnessTools({ ...dataFor(capture), brief: built.brief }, new HarnessSession(), { now: () => now });
+    const e = await tools.run("sunday.pending_requests", {}, signal);
+    return composeAnswer(JSON.stringify({ answer: "facts", facts: [(e.payload as { fact: string }).fact] }), [e], null, tools).paragraphs.join(" ");
+  };
+
+  it("keeps a request counted when the check goes out of date (Codex review 12, #5)", async () => {
+    const capture = b1Capture();
+    expect(await at(capture, capture.church.time_zone, "2027-01-01T00:00:00Z")).toContain("shows 1 pending request and 0 scheduled leads");
+  });
+
+  it("gives no count of none while the whole check waits for the time zone (Codex review 12, #2)", async () => {
+    expect(await at(b1Capture(), null, NOW)).toBe(CANT_TELL);
+  });
+
+  it("writes no note to someone else, and never says nobody waits, when a card was set aside (Codex review 13, #M2)", async () => {
+    const capture = breezeCapture({ assignments: [
+      { id: "71001", position_id: "9627", person_id: "157801", status: "unconfirmed", asked: null },
+      { id: "71002", position_id: "9628", person_id: "157802", status: "unconfirmed", asked: null }] });
+    const plain = dataFor(capture), card = plain.brief!.findings.find(f => f.kind === "pending" && f.person_id === "157801")!;
+    const built = buildSystemBrief(capture, { confirmedZone: capture.church.time_zone, feedback: [{ type: "stop", id: "s1", kind: "pending", at: NOW,
+      scope: briefTarget(card, capture.service!.id, null).scope, labels: {} }] }, NOW);
+    if (!built.ok) throw new Error(built.reason);
+    expect(built.brief.findings.filter(f => f.kind === "pending").map(f => f.person_id)).toEqual(["157802"]);
+    const note = async (typed: string) => {
+      const data = { ...plain, brief: built.brief }, tools = new HarnessTools(data, new HarnessSession(), { now: () => NOW });
+      const { local, finding } = await rosterNote(tools, rosterQuestion(typed, data)!, typed, signal);
+      return { to: finding?.person_id ?? null, said: local.paragraphs.join(" ") };
+    };
+    for (const typed of ["Draft a note for Juniper who hasn't answered.", "Draft a note for whoever hasn't answered for Teacher."]) {
+      const set = await note(typed);
+      expect(set.to, typed).toBeNull();
+      expect(set.said, typed).toMatch(/^\[Person \d+\] hasn't answered for \[Role \d+\]\. Breeze doesn't say whether the request was sent\.$/u);
+    }
+    expect((await note("Draft a note for Linden who hasn't answered.")).to).toBe("157802");
+    expect((await note("Draft a note for whoever hasn't answered.")).said).toMatch(/^More than one person hasn't answered: /u);
   });
 });

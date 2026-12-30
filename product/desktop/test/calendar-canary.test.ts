@@ -146,7 +146,7 @@ describe("App and Today pass calendar state only where it is shown", () => {
   it("Today: only into the calendar group", () => {
     const uses = code("../src/today-page.tsx").filter(l => /(?:^|[\s{(,])calendar(?:\s*=|\?:|\s*&&|\s*\?\.|\.\w)/u.test(l) && !l.startsWith("import "));
     const allowed = [
-      /^ {2}feedback = null, example = false, church = null, calendar = null, regular = null, notConnected = null, asked = NO_ASKED, onSundayCard,$/u,
+      /^ {2}feedback = null, example = false, church = null, calendar = null, regular = null, notConnected = null, passedAll = null, asked = NO_ASKED, onSundayCard,$/u,
       /^ {2}calendar\?: \{ reads: readonly CalendarRead\[\]; reading: boolean; onSettings\?: \(\) => void \} \| null;$/u,
       /^ {4}\{calendar && <CalendarGroup reads=\{calendar\.reads\} now=\{now\} zone=\{zone\} reading=\{calendar\.reading\} onSettings=\{calendar\.onSettings\} phone=\{phoneKind\(\)\} \/>\}$/u,
     ];

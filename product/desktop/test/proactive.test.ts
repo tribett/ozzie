@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 
-import { createProactive, notifySundayAttention, proactiveReadiness, sundayDigest, verifiedSundayCheck, verifySavedOnLaunch, SYSTEM_KEYS, type KeyValueStore, type ProactiveContext, type ProactiveDeps, type ProactiveHooks } from "../src/proactive.js";
+import { createProactive, notifySundayAttention, proactiveReadiness, sundayDigest, verifiedSundayCheck, verifySavedOnLaunch, viewFor, SYSTEM_KEYS, type KeyValueStore, type ProactiveContext, type ProactiveDeps, type ProactiveHooks } from "../src/proactive.js";
 import { PC_KEYS } from "../src/check-compare.js";
 import { sundayProblem, type Settings } from "../src/sunday-source.js";
 import type { ConnectionStatus } from "../src/connection.js";
@@ -35,6 +35,11 @@ const rows = (c: SundayCapture, collection: string) => c.reads.find(r => r.colle
 const decline = (c: SundayCapture) => {
   rows(c, "team_members").find(m => m.id === "401")!.attributes.status = "D";
   rows(c, "needed_positions").find(n => n.attributes.team_position_name === "Greeter")!.attributes.quantity = 2;
+};
+/** The plan given one more service time, on Monday evening. */
+const andMonday = (c: SundayCapture) => {
+  const times = rows(c, "plan_times"), one = times.find(t => t.attributes["time_type"] === "service")!;
+  times.push({ ...one, id: "2999999", attributes: { ...one.attributes, starts_at: "2026-11-23T23:00:00Z", ends_at: "2026-11-24T00:30:00Z" } });
 };
 
 function harness(start: string, store = memoryStore(), base: () => SundayCapture = nov22Capture, phone?: () => boolean) {
@@ -108,6 +113,49 @@ describe("proactive Sunday checks while Ozzie is open", () => {
     expect(h.notify).toHaveBeenCalledTimes(1);
     expect(h.p.view().history).toHaveLength(2);
     for (const name of names) expect(h.store.dump()).not.toContain(name);
+  });
+
+  it("tells and lists nothing of a plan whose day has passed, the first service's or another's; the church's own follow-ups still come (issue 229)", async () => {
+    const h = harness("2026-11-22T20:00:00Z");
+    h.context.also = [{ serviceTypeId: "1700", planId: "94000001" }];
+    h.hooks.onChanges = vi.fn(() => Promise.resolve(true));
+    await h.launch();
+    const changes = () => h.p.view().history.filter(e => e.kind === "changes");
+    // Monday in the church's zone: someone let go of Sunday's plans in Planning Center.
+    h.changeTo(decline);
+    h.set("2026-11-23T15:00:00Z");
+    await h.p.tick();
+    expect(h.check.mock.calls.length).toBeGreaterThan(2);
+    expect(changes()).toEqual([]);
+    expect(h.notify).not.toHaveBeenCalled();
+    expect(h.hooks.onChanges).not.toHaveBeenCalled();
+    // A new follow-up with no owner is the church's, asked to be told right away: no service's day decides it.
+    const church = harness("2026-11-22T20:00:00Z", memoryStore(), () => withFictionalOperations(nov22Capture()));
+    church.context.rules = { ...rules, feedback: [{ type: "urgency", id: "r", kind: "unowned-overdue", at: "2026-11-20T14:00:00Z", level: "right-away" }] };
+    church.changeTo(c => { rows(c, "people_workflow_ready_cards").length = 0; });
+    await church.launch();
+    church.changeTo(decline);
+    church.set("2026-11-23T15:00:00Z");
+    await church.p.tick();
+    expect(church.p.view().history[0]).toMatchObject({ kind: "changes" });
+    expect(church.p.view().history[0]!.changes!.map(c => c.finding?.kind)).toEqual(["unowned-overdue"]);
+    expect(church.notify).toHaveBeenCalledTimes(1);
+  });
+
+  it("a check that couldn't read the church's time zone is told by the one App knows, not this Mac's: on the plan's own evening its changes still come", async () => {
+    const noZone = () => { const c = nov22Capture(); for (const r of c.reads.filter(x => x.collection === "organization")) { r.outcome = "timeout"; delete r.body; } return c; };
+    // 1 AM on Monday on this Mac, 9 PM on Sunday where this church is.
+    const after = async (dayZone?: () => string) => {
+      const h = harness("2026-11-22T20:00:00Z", memoryStore(), noZone);
+      if (dayZone) h.context.dayZone = dayZone;
+      await h.launch();
+      h.changeTo(decline);
+      h.set("2026-11-23T07:00:00Z");
+      await h.p.tick();
+      return h.p.view().history.filter(e => e.kind === "changes").length;
+    };
+    expect(await after()).toBe(0);
+    expect(await after(() => "Pacific/Honolulu")).toBe(1);
   });
 
   it("tells each check how it started, so the task ledger can say automatic or manual", async () => {
@@ -198,6 +246,66 @@ describe("proactive Sunday checks while Ozzie is open", () => {
     expect(h.p.view().history.find(e => e.kind === "changes")!.notice).toBe("sent-later");
     await h.p.tick();
     expect(h.notify).toHaveBeenCalledTimes(1);
+  });
+
+  it("a notice held on a plan's own evening is let go once its day has passed: nothing of it is left to decide (issue 229)", async () => {
+    // 04:00Z on Monday is 10:00 PM on Sunday in Chicago: the plan's own day, in quiet hours.
+    const h = harness("2026-11-23T02:30:00Z");
+    await h.launch();
+    h.changeTo(decline);
+    h.set("2026-11-23T04:00:00Z");
+    await h.p.tick();
+    expect(h.p.view().history[0]).toMatchObject({ kind: "changes", notice: "held" });
+    h.set("2026-11-23T13:01:00Z"); // 7:01 AM on Monday
+    await h.p.tick();
+    expect(h.notify).not.toHaveBeenCalled();
+    expect(h.p.view().schedule.held).toBeNull();
+    expect(h.p.view().history.find(e => e.kind === "changes")!.notice).toBe("none");
+  });
+
+  it("a held notice lasts as long as its plan does now: a service time added after it was held keeps it, one taken off lets it go (Codex review 2, M7)", async () => {
+    // Held at 10:00 PM on Sunday in Chicago, the plan's own day; read again at 11:00 PM.
+    const later = async (first: (c: SundayCapture) => void, then: (c: SundayCapture) => void) => {
+      const h = harness("2026-11-23T02:30:00Z");
+      await h.launch();
+      h.changeTo(first);
+      h.set("2026-11-23T04:00:00Z");
+      await h.p.tick();
+      expect(h.p.view().history[0]).toMatchObject({ kind: "changes", notice: "held" });
+      h.changeTo(then);
+      h.set("2026-11-23T05:00:00Z");
+      await h.p.checkNow("automatic");
+      h.set("2026-11-23T13:01:00Z"); // 7:01 AM on Monday
+      await h.p.tick();
+      return h.notify.mock.calls.length;
+    };
+    const both = (c: SundayCapture) => { decline(c); andMonday(c); };
+    expect(await later(decline, both)).toBe(1);
+    expect(await later(both, decline)).toBe(0);
+    expect(await later(decline, decline)).toBe(0);
+  });
+
+  it("a notice version 0.18.1 held, with no day of its own, goes by what is kept of its plan (Codex review 4, M10)", async () => {
+    const HISTORY = "ozzie.proactive.history.v1";
+    const sent = async (dayKept: NonNullable<ProactiveContext["dayKept"]>) => {
+      const h = harness("2026-11-23T02:30:00Z");
+      await h.launch();
+      h.changeTo(decline);
+      h.set("2026-11-23T04:00:00Z");
+      await h.p.tick();
+      expect(h.p.view().history[0]).toMatchObject({ kind: "changes", notice: "held", last_day: { date: "2026-11-22" } });
+      h.store.set(HISTORY, h.store.get(HISTORY)!.replace(/,"last_day":\{[^}]*\}/u, ""));
+      expect(h.store.get(HISTORY)).not.toContain("last_day");
+      const again = harness("2026-11-23T13:01:00Z", h.store);
+      Object.assign(again.context, { dayKept });
+      again.failWith("offline");
+      again.p.start(again.hooks);
+      await again.p.tick();
+      return again.notify.mock.calls.length;
+    };
+    expect(await sent(() => ({ sort_date: "2026-11-22T09:00:00Z", times: [] }))).toBe(0);
+    expect(await sent(() => null)).toBe(0);
+    expect(await sent(() => ({ sort_date: "2026-11-22T09:00:00Z", times: ["2026-11-23T23:00:00Z"] }))).toBe(1);
   });
 
   it("a held notice is rechecked against the person's Church rules too: a kind kept for the briefing overnight sends none", async () => {
@@ -849,6 +957,30 @@ describe("changes handed to Keep Sunday covered", () => {
     expect(h.notify).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["while it is read", "while its notice goes out"])("a check the saved checks were deleted %s is never handed on, and whoever asked is told so (Codex review 2, H8)", async when => {
+    const h = harness("2026-11-20T15:00:00Z");
+    let deleted = false;
+    h.hooks.deleted = () => deleted;
+    await h.launch();
+    const onCapture = vi.mocked(h.hooks.onCapture);
+    expect(onCapture).toHaveBeenCalledTimes(1);
+    h.changeTo(decline); h.set("2026-11-20T16:00:00Z");
+    const during = when === "while it is read";
+    if (during) h.check.mockImplementationOnce(async () => { deleted = true; return captureAt("2026-11-20T16:00:00Z", decline); });
+    else h.notify.mockImplementationOnce(async () => { deleted = true; });
+    await h.p.tick();
+    expect(onCapture).toHaveBeenCalledTimes(1);
+    // One deleted while it was read is told nothing of; the next one brings what is still so.
+    expect(h.notify).toHaveBeenCalledTimes(during ? 0 : 1);
+    const asked = h.p.checkNow("automatic");
+    await expect(asked).rejects.toBe("stopped");
+    deleted = false;
+    h.set("2026-11-20T17:00:00Z");
+    await h.p.tick();
+    expect(onCapture).toHaveBeenCalledTimes(2);
+    expect(h.notify).toHaveBeenCalledTimes(1);
+  });
+
   it("sends no notice after all when its plan was forgotten while Keep Sunday covered had it", async () => {
     const h = harness("2026-11-20T15:00:00Z");
     const hand = handOff();
@@ -860,6 +992,42 @@ describe("changes handed to Keep Sunday covered", () => {
     await new Promise(r => setTimeout(r, 10));
     expect(h.notify).not.toHaveBeenCalled();
     expect(h.p.view().schedule.held).toBeNull();
+  });
+
+  it("sends none after all once the plan's day has passed while Keep Sunday covered had it (issue 229)", async () => {
+    /** A change found at 11:59 PM on Sunday where the church is, not taken up by `at`. */
+    const ends = async (at: string) => {
+      const h = harness("2026-11-23T03:00:00Z");
+      const hand = handOff();
+      h.hooks.onChanges = hand.onChanges;
+      h.p.setPrefs({ ...h.p.view().prefs, quietStart: "02:00", quietEnd: "06:00" });
+      await h.launch();
+      await changed(h, "2026-11-23T04:59:00Z");
+      expect(entry(h).notice).toBe("handed");
+      h.set(at);
+      hand.settle(false);
+      await vi.waitFor(() => expect(entry(h).notice).not.toBe("handed"));
+      return [entry(h).notice, h.notify.mock.calls.length];
+    };
+    expect(await ends("2026-11-23T04:59:30Z")).toEqual(["sent", 1]);
+    expect(await ends("2026-11-23T05:01:00Z")).toEqual(["none", 0]);
+  });
+
+  it("sends it after all when the plan was given a later day while Keep Sunday covered had it (Codex review 2, M7)", async () => {
+    const h = harness("2026-11-23T03:00:00Z");
+    const hand = handOff();
+    h.hooks.onChanges = hand.onChanges;
+    h.p.setPrefs({ ...h.p.view().prefs, quietStart: "02:00", quietEnd: "06:00" });
+    await h.launch();
+    await changed(h, "2026-11-23T04:59:00Z");
+    expect(entry(h).notice).toBe("handed");
+    h.changeTo(c => { decline(c); andMonday(c); });
+    h.set("2026-11-23T04:59:30Z");
+    await h.p.checkNow("automatic");
+    h.set("2026-11-23T06:01:00Z");
+    hand.settle(false);
+    await vi.waitFor(() => expect(h.p.view().history.some(e => e.notice === "handed")).toBe(false));
+    expect(h.notify).toHaveBeenCalledTimes(1);
   });
 
   it("the fallback respects quiet hours: held, then sent once when they end", async () => {
@@ -1216,6 +1384,30 @@ describe("several services watched: one round reads each (owner decision 2026-11
     expect(h.p.view().history.filter(e => e.kind === "failed")).toEqual([]);
     expect(h.hooks.onAlsoFailure).not.toHaveBeenCalled();
     expect(h.p.view().schedule).toMatchObject({ failures: 0, last_run: { outcome: "ok" } });
+  });
+
+  it("one of the other services' checks the saved checks were deleted while it was read is never handed on (Codex review 2, H8)", async () => {
+    const h = many("2026-11-20T15:00:00Z");
+    h.hooks.deleted = c => c.plan_id === YOUTH;
+    await h.launch();
+    expect(plansRead(h)).toEqual([MAIN, YOUTH]);
+    expect(h.hooks.onCapture).toHaveBeenCalledTimes(1);
+    expect(h.hooks.onAlsoCapture).not.toHaveBeenCalled();
+  });
+
+  it("one made Settings' own while it was read, the saved checks deleted meanwhile, is still App's to delete (Codex review 3, H2)", async () => {
+    const h = many("2026-11-20T15:00:00Z");
+    let times = 0;
+    h.hooks.deletions = () => times;
+    const asked: [string, number][] = [];
+    h.hooks.deleted = (c, since) => { asked.push([c.plan_id, since]); return since !== times; };
+    h.hooks.onAlsoDropped = vi.fn();
+    const read = h.check.getMockImplementation()!;
+    h.check.mockImplementation(async (...args) => { const c = await read(...args); if (c.plan_id === YOUTH) { times++; h.context.also = []; } return c; });
+    await h.launch();
+    expect(asked.filter(([plan]) => plan === YOUTH)).toEqual([[YOUTH, 0]]);
+    expect(h.hooks.onAlsoDropped).not.toHaveBeenCalled();
+    expect(h.hooks.onAlsoCapture).not.toHaveBeenCalled();
   });
 
   it("a service no longer watched isn't read, and what was kept of it is forgotten", async () => {
@@ -1709,7 +1901,7 @@ describe("reading again what the store keeps (a phone, when watch.json's value w
     // What another writer left in the store: paused, a failure in What changed, no earlier checks remembered, every
     // two hours with the person's own quiet hours, and seen before that failure.
     const schedule = JSON.stringify({ ...h.p.view().schedule, paused: true });
-    const history = JSON.stringify({ version: 1, entries: [{ at: "2026-11-20T15:30:00Z", kind: "failed", trigger: "scheduled", problem: "The check couldn't finish just now." }] });
+    const history = JSON.stringify({ version: 1, entries: [{ at: "2026-11-20T15:30:00Z", kind: "failed", trigger: "scheduled", problem: "The check couldn't finish just now.", church: "1001" }] });
     const memory = JSON.stringify({ version: 1, sundays: {} });
     const prefs = JSON.stringify({ intervalMinutes: 120, runOnLaunch: true, quietStart: "22:00", quietEnd: "06:00", urgentDuringQuiet: true, urgentWithinHours: 48, settled: 1 });
     const left: [string, string][] = [[KEPT.schedule, schedule], [KEPT.history, history], [KEPT.memory, memory], [KEPT.prefs, prefs], [KEPT.seen, JSON.stringify("2026-11-20T15:00:00Z")]];
@@ -1775,5 +1967,130 @@ describe("reading again what the store keeps (a phone, when watch.json's value w
     // App wires both of its controllers at once, beside where it makes them.
     const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
     expect(app).toMatch(/\nconst systemProactive = desktopSystemProactive\(\);\n(?:\/\/ .*\n)*reloadWhenStored\(\[proactive, systemProactive\]\);\n/u);
+  });
+});
+
+// Whatever Keeping watch keeps is of one church: shown, counted and told only while Ozzie uses that one (Codex review 18, C1).
+describe("what Keeping watch keeps, by the church it is of", () => {
+  /** Another church signed in to, on another plan. */
+  const OTHER = { ...settings, organization: "2002", planId: "92909999" };
+  const other = (h: ReturnType<typeof harness>) => { h.context.settings = OTHER; h.context.status = { ...status("connected"), organization: "2002" }; };
+  const back = (h: ReturnType<typeof harness>) => { h.context.settings = settings; h.context.status = status("connected"); };
+  /** The fake's check, of the church it was asked for. */
+  const ofIts = (h: ReturnType<typeof harness>) => {
+    const read = h.check.getMockImplementation()!;
+    h.check.mockImplementation(async ctx => ({ ...await read(ctx), organization: ctx.settings.organization }));
+  };
+  const HELD_AT = "2026-11-20T21:30:04Z", NIGHT = "2026-11-20T22:30:04Z", MORNING = "2026-11-21T07:30:00Z";
+
+  it("one church's changes and badge are never another's, and are its own again once it is back (Codex review 18, #1)", async () => {
+    const h = harness("2026-11-20T15:00:00Z"); ofIts(h);
+    await h.launch();
+    h.changeTo(decline); h.set("2026-11-20T16:00:00Z");
+    await h.p.tick();
+    expect(viewFor(h.p.view(), "1001")).toMatchObject({ unseen: 1, history: [{ kind: "changes" }, { kind: "first-check" }] });
+    other(h);
+    // Before anything of the new church is read, and after.
+    expect(viewFor(h.p.view(), "2002")).toMatchObject({ unseen: 0, history: [], schedule: { last_run: null, failures: 0, held: null } });
+    h.set("2026-11-20T17:00:00Z");
+    await h.p.tick();
+    expect(viewFor(h.p.view(), "2002").history.map(e => e.kind)).toEqual(["first-check"]);
+    // The new church's list is opened: the first church's change wasn't on it, so it is new still when that one is back.
+    h.p.markSeen();
+    back(h);
+    expect(viewFor(h.p.view(), "1001")).toMatchObject({ unseen: 1, history: [{ kind: "changes" }, { kind: "first-check" }] });
+    h.p.markSeen();
+    expect(viewFor(h.p.view(), "1001").unseen).toBe(0);
+    expect(viewFor(h.p.view(), null)).toMatchObject({ unseen: 0, history: [] });
+  });
+
+  it("keeps the newest of each church, never one's instead of another's (Codex review 18, #1)", async () => {
+    const h = harness("2026-11-20T15:00:00Z"); ofIts(h);
+    await h.launch();
+    other(h);
+    for (let i = 0; i < 25; i++) { h.changeTo(i % 2 ? undefined : decline); h.set(new Date(Date.parse("2026-11-20T16:00:00Z") + i * 3_600_000).toISOString()); await h.p.checkNow(); }
+    expect(viewFor(h.p.view(), "2002").history).toHaveLength(20);
+    expect(viewFor(h.p.view(), "1001").history.map(e => e.kind)).toEqual(["first-check"]);
+  });
+
+  it("a notice held for quiet hours is never sent once another church is in use (Codex review 18, #1)", async () => {
+    for (const change of [false, true]) {
+      const h = harness(HELD_AT); ofIts(h);
+      await h.launch();
+      h.changeTo(decline); h.set(NIGHT);
+      // (8:00 at night in the church's zone is within quiet hours.)
+      h.p.setPrefs({ ...h.p.view().prefs, quietStart: "00:00", quietEnd: "23:59" });
+      await h.p.tick();
+      expect(h.p.view().history[0]).toMatchObject({ kind: "changes", notice: "held" });
+      if (change) other(h);
+      h.changeTo(change ? undefined : decline);
+      h.p.setPrefs({ ...h.p.view().prefs, quietStart: "02:00", quietEnd: "02:01" });
+      h.set(MORNING);
+      await h.p.tick();
+      expect(h.notify, String(change)).toHaveBeenCalledTimes(change ? 0 : 1);
+    }
+  });
+
+  it("how one church's last check went is never said of another, whose own check starts the count (Codex review 18, #1)", async () => {
+    const h = harness("2026-11-20T15:00:00Z"); ofIts(h);
+    h.failWith("not-connected");
+    await h.launch().catch(() => undefined);
+    await h.p.tick();
+    expect(h.p.view().schedule.failures).toBe(1);
+    other(h);
+    h.set("2026-11-20T16:30:00Z");
+    await h.p.tick();
+    // Its own first failure: told as one, not counted on from the other church's.
+    expect(h.p.view().schedule).toMatchObject({ failures: 1, church: "2002" });
+    expect(viewFor(h.p.view(), "2002").history.map(e => e.kind)).toEqual(["failed"]);
+    // (The one missed meanwhile was due for the church the schedule was run for until then.)
+    expect(viewFor(h.p.view(), "1001").history.map(e => e.kind)).toEqual(["missed", "failed"]);
+  });
+
+  it("a check that fails after another church is in use is charged to neither (Codex review 18, #5)", async () => {
+    const h = harness("2026-11-20T15:00:00Z"); ofIts(h);
+    const onFailure = vi.fn(); h.hooks.onFailure = onFailure;
+    const release = h.holdChecks();
+    h.p.start(h.hooks);
+    const round = h.p.tick();
+    await new Promise(r => setTimeout(r, 0));
+    other(h); h.failWith("not-connected"); release();
+    await round;
+    expect(onFailure).not.toHaveBeenCalled();
+    expect(viewFor(h.p.view(), "2002")).toMatchObject({ history: [], schedule: { failures: 0 } });
+  });
+
+  it("what version 0.18.1 kept without a church stays only where its church is sure (Codex review 18, #1)", () => {
+    const kept = (sundays: Record<string, { organization: string; plan_id: string }>) => {
+      const store = memoryStore();
+      const latest = (o: { organization: string; plan_id: string }) => ({ latest: { version: 2, ...o, completed_at: "2026-11-20T15:00:00Z" }, known: { version: 2 } });
+      store.set("ozzie.proactive.sundays.v1", JSON.stringify({ version: 1, sundays: Object.fromEntries(Object.entries(sundays).map(([k, v]) => [k, latest(v)])) }));
+      store.set("ozzie.proactive.history.v1", JSON.stringify({ version: 1, entries: [
+        { at: "2026-11-20T15:03:00Z", kind: "failed", trigger: "scheduled", problem: "The check couldn't finish just now." },
+        { at: "2026-11-20T15:02:00Z", kind: "first-check", plan_id: "92902197", notice: "none" },
+        { at: "2026-11-20T15:01:00Z", kind: "first-check", plan_id: "95550000", notice: "none" },
+      ] }));
+      store.set("ozzie.proactive.schedule.v1", JSON.stringify({ version: 1, paused: false, next_run_at: null, next_trigger: "scheduled", waiting_since: null, running: null, failures: 2, held: { since: "2026-11-20T15:03:00Z", urgent: true }, last_run: null }));
+      return harness("2026-11-20T16:00:00Z", store).p.view();
+    };
+    const one = kept({ "1001:92902197": { organization: "1001", plan_id: "92902197" } });
+    expect(one.history.map(e => [e.kind, e.church])).toEqual([["failed", "1001"], ["first-check", "1001"]]);
+    expect(one.schedule).toMatchObject({ church: "1001", failures: 2 });
+    // Two churches' Sundays: only the entry that names one of them, and nothing of how the last check went.
+    const two = kept({ "1001:92902197": { organization: "1001", plan_id: "92902197" }, "2002:92909999": { organization: "2002", plan_id: "92909999" } });
+    expect(two.history.map(e => [e.kind, e.church])).toEqual([["first-check", "1001"]]);
+    expect(two.schedule).toMatchObject({ failures: 0, held: null });
+  });
+
+  it("what a check while Ozzie was closed left for Keep services covered waits for its own church (Codex review 18, #1)", async () => {
+    const h = harness("2026-11-20T15:00:00Z"); ofIts(h);
+    const onChanges = vi.fn(async () => true); h.hooks.onChanges = onChanges;
+    await h.launch();
+    const WAITING = "ozzie.proactive.waiting.v1", w = (plan_id: string, church?: string) => ({ at: "2026-11-20T15:30:00Z", plan_id, changes: [], told: false, ...(church ? { church } : {}) });
+    h.store.set(WAITING, JSON.stringify({ version: 1, entries: [w("92902197", "1001"), w("92909999", "2002"), w("95550000")] }));
+    other(h); h.set("2026-11-20T16:00:00Z");
+    await h.p.tick();
+    expect(onChanges.mock.calls.map(c => (c as unknown[])[1])).toEqual([expect.objectContaining({ plan_id: "92909999" })]);
+    expect((JSON.parse(h.store.get(WAITING)!) as { entries: { plan_id: string }[] }).entries.map(e => e.plan_id)).toEqual(["92902197"]);
   });
 });

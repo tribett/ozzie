@@ -11,7 +11,7 @@ import { ConnectionPage, SavedRecordings } from "../src/connection-page.js";
 import { OPENABLE_PAGES, SHORTCUTS_START_PROBLEM, SHORTCUTS_STOP_PROBLEM, ShortcutsControl, syncShortcuts, takeOpenedPage, type ShortcutsView } from "../src/siri-shortcuts.js";
 import { readFileSync } from "node:fs";
 import { ACTION_NAMES, ACTION_PHRASES, ACTIONS_IN_SHORTCUTS, ACTIONS_SIRI, ACTIONS_NOT_FOUND, ACTIONS_READY, ASK_NAME, ASK_STEPS, askCommand, BY_HAND, OPEN_LINK, OPEN_NAME, OPEN_STEPS, SCRIPTS_SETTING, SHORTCUTS_MISSING, SHORTCUTS_MOVE, SIRI_BODY, SIRI_HOW, SIRI_NEVER, SIRI_SEES, SiriShortcutsSection } from "../src/siri-shortcuts-section.js";
-import type { ShareContext } from "../src/share-check.js";
+import { type ShareContext } from "../src/share-check.js";
 import type { ConnectionStatus } from "../src/connection.js";
 import { HarnessSession } from "../../../core/src/harness/session.js";
 import { namedIn } from "../../../core/src/harness/names.js";
@@ -90,7 +90,7 @@ describe("keeping the copy", () => {
     // A check whose saved recordings were deleted is no longer kept.
     const forgotten = { ...data, capture: { ...data.capture!, organization: ORG } };
     const invoke = vi.fn(async () => undefined);
-    expect(await syncShortcuts(forgotten, new HarnessSession(), { ...here, forgotten: forgotten.capture }, invoke as never)).toBe(false);
+    expect(await syncShortcuts(forgotten, new HarnessSession(), { ...here, deleted: () => true }, invoke as never)).toBe(false);
     expect(commands(invoke)).toEqual(["clear_shortcuts_check"]);
   });
 });

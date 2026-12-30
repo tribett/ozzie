@@ -11,9 +11,24 @@ import { fictionalGenesis } from "../../../core/src/church-systems/fictional.js"
 import { nov22Capture } from "../../../core/src/fictional-sunday.js";
 import { withFictionalOperations } from "../../../core/src/fictional-operations.js";
 import { promise } from "../src/promises.js";
+import { pickReply, SUNDAY_MORNING } from "./onboarding-fakes.js";
+import { storesWithNames } from "./name-stores.js";
+
+const STORES = await storesWithNames();
 
 const native = vi.hoisted(() => ({ calls: [] as [string, Record<string, unknown>][], connect: [] as string[], capture: "" as string, keyGone: false, failForget: false, forgetting: null as Promise<void> | null,
-  choices: null as unknown, pcSaved: null as unknown, pcStatus: null as unknown, saved: "" as string, savedList: null as unknown, loadDelay: 0 }));
+  choices: null as unknown, pcSaved: null as unknown, pcStatus: null as unknown, saved: "" as string, savedList: null as unknown, loadDelay: 0,
+  checkHold: null as Promise<void> | null, sharing: false,
+  /** Planning Center's live check, for a case that reads it; without one it never answers, nor does a sign-out. `pcHold`: what it waits for. */
+  pcCheck: null as unknown, pcHold: null as Promise<void> | null,
+  /** Planning Center's list of services, for the first time a case asks for it. */
+  pick: null as unknown,
+  /** An AI model set up on this Mac, and every request it was sent. */
+  model: false, steps: [] as unknown[],
+  /** This Mac's own record of the changes made in Planning Center, newest first (native's change_history, a page of it, and change_roles, every role in it). */
+  changesMade: null as unknown,
+  /** The AI's answer to each step waits until this settles. */
+  stepHold: null as Promise<void> | null }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (command: string, args: Record<string, unknown> = {}) => {
     native.calls.push([command, args]);
@@ -24,12 +39,22 @@ vi.mock("@tauri-apps/api/core", () => ({
       case "dev_defaults": return { clientId: "", organization: "", serviceTypeId: "", planId: "", autopilot: false };
       case "planning_center_app": return true;
       // A Mac that used Planning Center before switching keeps its saved Planning Center checks (native's, per church).
-      case "list_sunday_recordings": return native.pcSaved ? [{ organization: "1001", plan_id: "9001", completed_at: "2026-11-20T15:00:00Z", path_id: "saved-1" }] : [];
+      case "pick_service": { const pick = native.pick; native.pick = null; return await pick ?? new Promise(() => {}); }
+      case "check_sunday": await native.pcHold; return native.pcCheck ?? new Promise(() => {});
+      case "disconnect_planning_center": if (!native.pcCheck) return new Promise(() => {}); native.pcStatus = { state: "disconnected", organization: "", checked_at_ms: null, source: "", problem: null }; return native.pcStatus;
+      case "delete_sunday_recordings": if (args["organization"] === "1001") native.pcSaved = null; return null;
+      case "list_sunday_recordings": return native.pcSaved && args["organization"] === ((native.pcSaved as { organization?: string }).organization ?? "1001") ? [{ organization: args["organization"], plan_id: "9001", completed_at: "2026-11-20T15:00:00Z", path_id: "saved-1" }] : [];
       case "load_sunday_recording": return native.pcSaved ? { ...native.pcSaved as object, kind: "recording" } : Promise.reject("not-found");
+      case "change_history": return native.changesMade ? (native.changesMade as unknown[]).slice(0, args["limit"] as number) : new Promise(() => {});
+      case "change_roles": return [...new Set((native.changesMade as { role: string }[] ?? []).map(r => r.role))];
       case "background_info": return { fastSchedule: false, probe: false, tickMs: 30_000 };
       case "update_status": return null;
       case "notification_permission": return "unknown";
-      case "model_status": return { configured: false, route: "none", label: "", setup: "no-route" };
+      case "ledger_admit": case "ledger_transition": case "ledger_event": return native.model ? null : new Promise(() => {});
+      case "agent_step": native.steps.push(structuredClone(args.request)); await native.stepHold; return { content: '{"answer":"not-covered"}', tool_calls: [], finish: "stop" };
+      case "reword_draft": return "Hi [Volunteer A],\n\nCould you help as [Role]? No pressure at all.\n\nThank you,\n[Your name]";
+      case "remember_watched_services": return null;
+      case "model_status": return native.model ? { configured: true, route: "local", label: "AI model on this Mac (qwen3:8b)", setup: "ready", key_account: null, checked_at_ms: Date.parse("2026-11-20T15:00:00Z") } : { configured: false, route: "none", label: "", setup: "no-route" };
       case "responsibility_list": throw "unavailable";
       case "set_no_ai": return { configured: false, route: "none", label: "", setup: "no-route" };
       case "own_key_providers": return [];
@@ -44,6 +69,7 @@ vi.mock("@tauri-apps/api/core", () => ({
       }
       case "church_system_choices": return native.choices ?? { outcome: "ok", choices: [{ id: "PLA0000nov22", day: "2099-11-22", name: "Sunday Gathering", shared: true }] };
       case "church_system_check": {
+        await native.checkHold;
         if (native.keyGone) return { outcome: "key-refused", capture: null };
         // B1 Church's own zone is back-filled; the confirmed zone (an argument) is what the check is placed in.
         const zone = typeof args.zone === "string" ? args.zone : null;
@@ -59,8 +85,11 @@ vi.mock("@tauri-apps/api/core", () => ({
       case "church_system_saved": return [];
       // A check kept on this Mac (native's saved checks), when the case sets one.
       case "church_system_saved_checks": return native.savedList ?? (native.saved ? [{ path_id: "b1.CHU0000cedar.PLA0000nov22.1795014004000.json", service_id: "PLA0000nov22", completed_at: "2026-11-19T15:00:04Z" }] : []);
-      case "church_system_load_check": if (native.loadDelay) await new Promise(r => setTimeout(r, native.loadDelay)); return native.saved ? { outcome: "ok", capture: native.saved } : { outcome: "not-found", capture: null };
+      case "church_system_load_check": { const read = native.saved; if (native.loadDelay) await new Promise(r => setTimeout(r, native.loadDelay)); return read ? { outcome: "ok", capture: read } : { outcome: "not-found", capture: null }; }
       case "church_system_delete_checks": { const had = native.saved ? 1 : 0; native.saved = ""; return had; }
+      // The copies for other AI apps and for Siri, both on when the case says so.
+      case "sharing_check_status": case "shortcuts_status": return native.sharing;
+      case "share_last_check": case "clear_shared_check": case "save_shortcuts_check": case "clear_shortcuts_check": return null;
       // The coverage notice: native shows its own fixed words.
       case "notify_sunday_attention": return null;
       // Ozzie is on screen, as when a person opens it: what an iPhone or iPad waits for before it checks (on-screen-first.ts).
@@ -104,7 +133,7 @@ let unmount: (() => Promise<void>) | null = null;
 // The fixtures' checks were read at 15:00 UTC on November 20: the app's clock is just after.
 // Each case is a fresh app: the page's module-level schedulers (proactive.ts, the jobs' runner) never carry over.
 beforeEach(() => { vi.resetModules(); vi.useFakeTimers({ shouldAdvanceTime: true }); vi.setSystemTime(new Date("2026-11-20T15:05:00Z")); kept.clear(); native.calls = []; native.connect = []; native.capture = ""; native.keyGone = false; native.failForget = false; native.forgetting = null;
-  native.choices = null; native.pcSaved = null; native.pcStatus = null; native.saved = ""; native.savedList = null; native.loadDelay = 0; });
+  native.stepHold = null; native.choices = null; native.pcSaved = null; native.pcStatus = null; native.saved = ""; native.savedList = null; native.loadDelay = 0; native.checkHold = null; native.sharing = false; native.changesMade = null; native.model = false; native.steps = []; native.pcCheck = null; native.pcHold = null; native.pick = null; });
 afterEach(async () => { await unmount?.(); unmount = null; vi.useRealTimers(); });
 
 async function launch() {
@@ -677,12 +706,18 @@ describe("a Mac set up on B1 Church, opened again", () => {
     expect(misnamed(t)).toEqual([]);
     await app.go("Today");
     expect(misnamed(dom.seen())).toEqual([]);
-    // Its saved Planning Center check holds names: Settings counts it and Delete saved checks removes it (release review L2).
+    // Settings counts and deletes the checks of the church on screen alone: the one saved from Planning Center before the
+    // switch stays, as the switch said, to be opened once it is back (Codex review 18, #3).
+    native.saved = JSON.stringify(b1Capture());
+    await app.press("Check B1 Church now").catch(() => undefined);
+    await app.go("Services");
+    await app.press("Check B1 Church now");
     await app.go("Settings");
     await app.waitFor("1 saved for this church.");
     await app.press("Delete saved checks");
     await app.press("Yes, delete it");
-    expect(native.calls.filter(([c]) => c === "delete_sunday_recordings").map(([, a]) => a)).toEqual([{ organization: "1001" }]);
+    expect(native.calls.filter(([c]) => c === "church_system_delete_checks").map(([, a]) => a)).toEqual([expect.objectContaining({ system: "b1", churchId: "CHU0000cedar" })]);
+    expect(native.calls.filter(([c]) => c === "delete_sunday_recordings")).toEqual([]);
   }, 60_000);
 
   it("shows what else the check read from B1 Church, and Planning Center's scheduled checks never run, even if it is still signed in", async () => {
@@ -1143,6 +1178,214 @@ describe("a Mac set up on B1 Church, opened again", () => {
     expect(dom.seen()).toContain("No saved checks for this church.");
   }, 60_000);
 
+  // (One named by a sign alone, too: Codex review 6, H1.)
+  it.each(["Sunday Gathering", "🎸"])("names its own check read behind the example are never sent from it, nor its service's (%s)", async service => {
+    seed("b1");
+    kept.set("ozzie.church-system.v1", kept.get("ozzie.church-system.v1")!.replace("Sunday Gathering", service));
+    native.model = true;
+    native.capture = JSON.stringify(b1Capture()).replaceAll("Rowan Fictional", "Corin Ashvale").replaceAll('"Greeter"', '"Candle Lighter"');
+    let read!: () => void;
+    native.checkHold = new Promise(r => { read = r; });
+    const app = await launch();
+    await app.go("Services");
+    await app.press("See a fictional example");
+    await app.waitFor("Example church, not real.");
+    read();
+    await app.settle();
+    await app.press("Ask Ozzie");
+    const typed = async (question: string) => {
+      const { act } = await import("react");
+      await app.type("ask-input", question);
+      const form = all(dom.root as unknown as { childNodes: unknown[] }).find(n => (n as { tagName?: string }).tagName === "FORM" && byIdIn(n, "ask-input"));
+      await act(async () => { (propsOf(form) as { onSubmit?: (e: unknown) => void }).onSubmit!({ preventDefault() {} }); await tick(); });
+      await app.settle(60);
+    };
+    await typed("Could Corin Ashvale be a Candle Lighter?");
+    expect(native.steps.length).toBeGreaterThan(0);
+    const sent = native.steps.length;
+    await typed(`Is ${service} covered?`);
+    expect(native.steps).toHaveLength(sent);
+    await typed("What still needs a decision?");
+    expect(native.steps.length).toBeGreaterThan(sent);
+    expect(JSON.stringify(native.steps)).not.toMatch(/Corin|Ashvale|Candle|Sunday Gathering|🎸/u);
+  }, 60_000);
+
+  it("B1 Church and Breeze keep every service name out of notes, and out of Ask but one only a day or date (Codex review 12, #H1; review 14, #2)", async () => {
+    const { PREPARE_NOTE, REWORD_LABEL } = await import("../src/sunday-page.js");
+    const pressIn = async (app: Awaited<ReturnType<typeof launch>>, label: string, within: unknown = dom.root) => {
+      const { act } = await import("react");
+      const b = all(within as { childNodes: unknown[] }).filter(n => (n as { tagName?: string }).tagName === "BUTTON" && (n as { textContent: string }).textContent === label).at(-1) as Parameters<typeof dom.press>[0] | undefined;
+      if (!b) throw new Error(`no button "${label}" in: ${dom.seen().slice(0, 1200)}`);
+      await act(async () => { dom.press(b); await tick(); });
+      await app.settle();
+    };
+    const askTyped = async (app: Awaited<ReturnType<typeof launch>>, question: string) => {
+      const { act } = await import("react");
+      await app.type("ask-input", question);
+      const form = all(dom.root as unknown as { childNodes: unknown[] }).find(n => (n as { tagName?: string }).tagName === "FORM" && byIdIn(n, "ask-input"));
+      await act(async () => { (propsOf(form) as { onSubmit?: (e: unknown) => void }).onSubmit!({ preventDefault() {} }); await tick(); });
+      await app.settle(60);
+    };
+    for (const [svc, masked] of [["Sunday +", true], ["Sunday 晨光", true], ["❶ Sunday", true], ["Sunday", false], ["Nov 22, 2026", false]] as const) {
+      // Exact H1 repro on B1 Church: plan named `svc`, opening `${svc} Host` with available volunteer from its linked group, Warmer.
+      vi.resetModules(); kept.clear(); native.calls = []; native.steps = []; native.model = true;
+      const role = `${svc} Host`;
+      native.capture = JSON.stringify(b1Capture({ names: { ...b1Capture().names, "PER-ember": "Clover Fictional" }, labels: { ...b1Capture().labels, service: svc, "position:POS-guitar": role } }));
+      kept.set("ozzie.church-system.v1", JSON.stringify({ main: "b1", genesis: null, connection: { system: "b1", church_id: "CHU0000cedar", church_name: "Cedar Hollow Fellowship",
+        address: "cedarhollow", service_id: "PLA0000nov22", service_day: "2026-11-22", service_name: svc, zone: "America/Chicago", result_seen: true } }));
+      let app = await launch();
+      await app.go("Services");
+      await app.waitFor(role);
+      const card = () => all(dom.root as unknown as { childNodes: unknown[] }).find(n => (n as { tagName?: string }).tagName === "ARTICLE" && (n as { textContent: string }).textContent.includes(role) && (n as { textContent: string }).textContent.includes("still needs"))!;
+      if (all(card() as { childNodes: unknown[] }).some(n => (n as { tagName?: string }).tagName === "BUTTON" && (n as { textContent: string }).textContent === "See who could help")) await pressIn(app, "See who could help", card());
+      await pressIn(app, PREPARE_NOTE, card());
+      await pressIn(app, REWORD_LABEL.warmer);
+      const sent = native.calls.filter(([c]) => c === "reword_draft").map(([, a]) => JSON.stringify(a));
+      expect(sent, `b1 ${svc}`).toHaveLength(1);
+      expect(sent[0], `b1 ${svc} masked`).toContain("We still need someone for [Role] on ");
+      expect(sent[0], `b1 ${svc} no leak`).not.toContain(role);
+      if (masked) expect(sent[0], `b1 ${svc} no svc`).not.toContain(svc);
+      await unmount!(); unmount = null;
+
+      // Breeze real path: event named `svc` read behind the example keeps its name out of Ask and tells native; "Sunday" and a date stay sent.
+      vi.resetModules(); kept.clear(); native.calls = []; native.steps = []; native.model = true;
+      native.capture = JSON.stringify(breezeCapture({ church: { id: "juniperstreet", time_zone: "America/Chicago" }, labels: { ...breezeCapture().labels, service: svc, "position:9627": role } }));
+      kept.set("ozzie.church-system.v1", JSON.stringify({ main: "breeze", genesis: null, connection: { system: "breeze", church_id: "juniperstreet", church_name: "Juniper Street Church",
+        address: "juniperstreet", service_id: "88120031", service_day: "2026-11-22", service_name: svc, zone: "America/Chicago", result_seen: true } }));
+      let read!: () => void;
+      native.checkHold = new Promise(r => { read = r; });
+      app = await launch();
+      await app.go("Services");
+      await app.press("See a fictional example");
+      await app.waitFor("Example church, not real.");
+      read();
+      await app.settle();
+      await app.press("Ask Ozzie");
+      const before = native.steps.length;
+      await askTyped(app, `Is ${svc} covered?`);
+      const afterExample = native.calls.filter(([c]) => c === "remember_watched_services").at(-1)?.[1]?.names as string[] | undefined;
+      if (masked) {
+        expect(afterExample, `breeze remembered ${svc}`).toContain(svc);
+        expect(native.steps, `breeze ask refused ${svc}`).toHaveLength(before);
+      } else {
+        expect(afterExample ?? [], `breeze not remembered ${svc}`).not.toContain(svc);
+        expect(native.steps.length, `breeze ask sent ${svc}`).toBeGreaterThan(before);
+      }
+      await unmount!(); unmount = null;
+    }
+  }, 120_000);
+
+  // A question is answered over the check held when it was asked: one chosen instead stops it, Ozzie moving on doesn't (Codex review 46).
+  it.each([["the person chooses another service", true], ["Ozzie moves on by itself", false]] as const)("a question in progress when %s: stopped is %s", async (what, stops) => {
+    seed("b1");
+    native.model = true;
+    native.choices = { outcome: "ok", choices: [{ id: "PLA0000nov22", day: "2026-11-22", name: "Sunday Gathering", shared: true }, { id: "PLA0000nov29", day: "2026-11-29", name: "Sunday Gathering", shared: true }] };
+    const app = await launch();
+    await app.go("Services");
+    let release = () => {};
+    native.stepHold = new Promise<void>(done => { release = done; });
+    const { act } = await import("react");
+    await app.press("Ask Ozzie");
+    await app.type("ask-input", "What still needs a decision?");
+    const form = all(dom.root as unknown as { childNodes: unknown[] }).find(n => (n as { tagName?: string }).tagName === "FORM" && byIdIn(n, "ask-input"));
+    await act(async () => { (propsOf(form) as { onSubmit?: (e: unknown) => void }).onSubmit!({ preventDefault() {} }); await tick(); });
+    await app.settle(60);
+    expect(native.steps).toHaveLength(1);
+    if (stops) {
+      await app.go("Settings");
+      await app.press("Choose a different one");
+      await app.waitFor("Watch this one");
+      const next = (all(dom.root as unknown as { childNodes: unknown[] }) as { tagName?: string; textContent?: string; childNodes: unknown[] }[]).find(n => n.tagName === "LI" && n.textContent?.includes("November 29") && n.textContent.includes("Watch this one"))!;
+      await act(async () => { dom.press((all(next) as { tagName?: string }[]).find(n => n.tagName === "BUTTON") as Parameters<typeof dom.press>[0]); await tick(); });
+    } else {
+      vi.setSystemTime(new Date("2026-11-24T15:05:00Z"));
+      await app.go("Services");
+      await app.press("Check B1 Church now");
+    }
+    await app.settle(60);
+    expect(storage.getItem("ozzie.church-system.v1")).toContain("PLA0000nov29");
+    release();
+    await app.settle(60);
+    const panel = (all(dom.root as unknown as { childNodes: unknown[] }) as { getAttribute?: (k: string) => string | null; textContent?: string }[]).find(n => n.getAttribute?.("id") === "ask-panel")!.textContent!;
+    if (stops) expect(panel).toContain("Stopped"); else expect(panel).not.toContain("Stopped");
+  }, 60_000);
+
+  it.each(["held", "still being opened"] as const)("a saved check of a service watched before, %s when the saved checks are deleted, is never shown or shared once that service is chosen again (Codex review 2, H7)", async how => {
+    seed("b1");
+    native.sharing = true;
+    native.saved = JSON.stringify(b1Capture());
+    if (how === "still being opened") native.loadDelay = 15_000;
+    const NEXT = { id: "PLA0000nov29", day: "2099-11-29", name: "Evening Gathering", shared: true };
+    native.choices = { outcome: "ok", choices: [{ id: "PLA0000nov22", day: "2099-11-22", name: "Sunday Gathering", shared: true }, NEXT] };
+    /** Holds every check until it is let go. */
+    const holding = () => { let go!: () => void; native.checkHold = new Promise(r => { go = r; }); return go; };
+    const sent = () => native.calls.filter(([c]) => c === "share_last_check" || c === "save_shortcuts_check").length;
+    const { act } = await import("react");
+    const wait = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
+    let land = holding();
+    const app = await launch();
+    const choose = async (name: string) => {
+      await app.go("Settings");
+      await app.press("Choose a different one");
+      await wait(500);
+      const rows = all(dom.root as unknown as { childNodes: unknown[] }) as { tagName?: string; textContent?: string; childNodes: unknown[] }[];
+      const row = rows.find(n => n.tagName === "LI" && n.textContent?.includes(name) && n.textContent.includes("Watch this one"))!;
+      const button = (all(row) as { tagName?: string }[]).find(n => n.tagName === "BUTTON");
+      await act(async () => { dom.press(button as Parameters<typeof dom.press>[0]); await tick(); });
+      await app.settle();
+    };
+    if (how === "held") { await wait(1000); await app.go("Services"); expect(dom.seen()).toContain("Saved copy"); }
+    // The other service's own check lands, and stands on screen in its place.
+    const b = b1Capture();
+    native.capture = JSON.stringify({ ...b, service: { ...b.service!, id: NEXT.id } });
+    if (how === "held") { await choose(NEXT.name); land(); await wait(3000); }
+    await app.go("Settings");
+    await app.press("Delete saved checks");
+    await app.press("Yes, delete");
+    const before = sent();
+    // The first is chosen again, and its new check is slow.
+    if (how === "held") { land = holding(); await choose("Sunday Gathering"); }
+    await wait(20_000);
+    await app.go("Services");
+    expect(dom.seen()).not.toContain("Saved copy");
+    expect(sent()).toBe(before);
+    land();
+  }, 60_000);
+
+  it("a check deleted while the example is on screen never goes out to other apps once the example is left", async () => {
+    seed("b1");
+    native.sharing = true;
+    native.savedList = [{ path_id: "b1.CHU0000cedar.PLA0000nov22.1795014004000.json", service_id: "PLA0000nov22", completed_at: "2026-11-19T15:00:04Z" }];
+    let read!: () => void;
+    native.checkHold = new Promise(r => { read = r; });
+    const app = await launch();
+    await app.go("Services");
+    await app.press("See a fictional example");
+    await app.waitFor("Example church, not real.");
+    // The check of the church itself finishes behind the example, and the leader deletes what was read.
+    read();
+    await app.settle();
+    await app.go("Settings");
+    await app.press("Delete saved checks");
+    await app.press("Yes, delete");
+    const sent = () => native.calls.filter(([c]) => c === "share_last_check" || c === "save_shortcuts_check").length;
+    const before = sent();
+    expect(before).toBeGreaterThan(0);
+    await app.press("Leave the example");
+    const { act } = await import("react");
+    for (let i = 0; i < 4; i++) await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    await app.settle();
+    expect(sent()).toBe(before);
+    // The next check is a new one, and goes out as always.
+    // (Begun after the deletion, as native says of one asked for then.)
+    const began = new Date().toISOString();
+    native.capture = JSON.stringify(b1Capture({ started_at: began, completed_at: began, reads: b1Capture().reads.map(r => ({ ...r, checked_at: began })) }));
+    await app.go("Services");
+    await app.press("Check B1 Church now");
+    await app.settle();
+    expect(sent()).toBeGreaterThan(before);
+  }, 60_000);
+
   it("a live check replaces the saved one, and Show the last saved check brings it back on request", async () => {
     seed("b1");
     native.saved = JSON.stringify(b1Capture({ started_at: "2026-11-19T14:59:58Z", completed_at: "2026-11-19T15:00:04Z", reads: b1Capture().reads.map(r => ({ ...r, checked_at: "2026-11-19T15:00:00Z" })) }));
@@ -1460,4 +1703,404 @@ describe("on a phone", () => {
     expect(app).toMatch(/const refreshInput = \{[^}]*\bphone: onPhone\(\) \};/u);
     expect(app).toMatch(/const maySystemRefresh = shouldRefreshStale\(\{[^}]*\bphone: onPhone\(\), nowMs/u);
   });
+});
+
+// Whatever Ozzie keeps of a church is shown, counted and sent only while that church is the one in use (Codex review 18, part C).
+describe("what is kept of one church, while another is in use", () => {
+  const connected = (organization: string) => ({ state: "connected", organization, checked_at_ms: Date.parse("2026-11-20T15:00:00Z"), source: "Planning Center /oauth/userinfo", problem: null,
+    in_use: { organization, client_id: "", name: organization === "1001" ? "Fictional Grace Church" : "Fictional Hill Church" }, organization_name: organization === "1001" ? "Fictional Grace Church" : "Fictional Hill Church" });
+  /** A Mac on Planning Center, this church in use, with a check of it to read. */
+  const onPc = (organization = "1001") => {
+    kept.set("ozzie.church-system.v1", JSON.stringify({ main: "planning-center", genesis: null, connection: null }));
+    kept.set("ozzie.setup.v2", JSON.stringify({ version: 2, resultSeen: true, aiOffered: true, aiAnswer: "none" }));
+    kept.set("ozzie.settings.v1", JSON.stringify({ clientId: "", organization, serviceTypeId: "1500", planId: "92902197" }));
+    native.pcStatus = connected(organization);
+    native.pcCheck = { ...withFictionalOperations(nov22Capture()), organization };
+  };
+  const ROLE = "Courtyard Greeter";
+  /** What changed as version 0.18.1 kept it for church 1001: an opening on a plan of its own, not seen yet. */
+  const changed = (church?: string) => {
+    kept.set("ozzie.proactive.history.v1", JSON.stringify({ version: 1, entries: [{ at: "2026-11-20T14:00:00Z", kind: "changes", trigger: "scheduled", plan_id: "95550000", plan_dates: "November 29, 2026", notice: "sent",
+      changes: [{ id: "x", kind: "need-opened", effect: "worse", urgency: "attention", position: ROLE, to: 1 }], ...(church ? { church } : {}) }] }));
+    kept.set("ozzie.proactive.sundays.v1", JSON.stringify({ version: 1, sundays: { "1001:95550000": { latest: { version: 2, organization: "1001", plan_id: "95550000", completed_at: "2026-11-20T14:00:00Z", findings: [] }, known: { version: 2 } } } }));
+  };
+  const ask = async (app: Awaited<ReturnType<typeof launch>>, question: string) => {
+    const { act } = await import("react");
+    await app.type("ask-input", question);
+    const form = all(dom.root as unknown as { childNodes: unknown[] }).find(n => (n as { tagName?: string }).tagName === "FORM" && byIdIn(n, "ask-input"));
+    await act(async () => { (propsOf(form) as { onSubmit?: (e: unknown) => void }).onSubmit!({ preventDefault() {} }); await tick(); });
+    await app.settle(60);
+  };
+
+  it.each(["1001", "2002"])("What changed of church 1001, with no church written on it, is on Keeping watch only while that one is in use: %s (Codex review 18, #1)", async organization => {
+    onPc(organization); changed();
+    const app = await launch();
+    await app.waitFor(organization === "1001" ? "Fictional Grace Church" : "Fictional Hill Church");
+    await app.go("Keeping watch");
+    if (organization === "1001") expect(dom.seen()).toContain(ROLE); else expect(dom.seen()).not.toContain(ROLE);
+  }, 60_000);
+
+  it("a role only What changed still names never goes to an AI (Codex review 18, #1)", async () => {
+    onPc(); changed("1001"); native.model = true;
+    const app = await launch();
+    await app.go("Services");
+    await app.waitFor("Live read from Planning Center");
+    await app.press("Ask Ozzie");
+    await ask(app, `Is ${ROLE} covered?`);
+    await ask(app, "What still needs a decision?");
+    expect(native.steps.length).toBeGreaterThan(0);
+    expect(JSON.stringify(native.steps)).not.toMatch(/Courtyard/iu);
+  }, 60_000);
+
+  it("Planning Center's kept changes and \"Moved on to\" wait for its sign-in after a switch and back, and are new still then (Codex review 19, #2)", async () => {
+    onPc(); changed("1001");
+    kept.set("ozzie.moved-on.v1", JSON.stringify({ line: "Moved on to Wednesday, November 25 (Recovery Night) because November 19 has passed.", at: Date.now(), service: "1500", church: "1001" }));
+    const app = await launch();
+    await app.go("Services");
+    await app.waitFor("Live read from Planning Center");
+    await app.go("Today");
+    const badge = () => /Keeping watch\s*1/u.test(dom.seen());
+    expect(dom.seen()).toContain("Recovery Night"); expect(badge()).toBe(true);
+    await app.go("Settings");
+    await app.press("Switch to Breeze"); await app.press("Switch to Breeze");
+    await app.press("Not now").catch(() => undefined);
+    await app.go("Settings");
+    await app.press("Switch to Planning Center"); await app.press("Switch to Planning Center");
+    await app.press("Not now").catch(() => undefined);
+    expect(badge()).toBe(false);
+    await app.go("Today");
+    expect(dom.seen()).not.toContain("Recovery Night");
+    await app.go("Keeping watch");
+    expect(dom.seen()).not.toContain(ROLE);
+    await app.go("Settings");
+    native.pcStatus = connected("1001");
+    await app.waitFor("Fictional Grace Church");
+    expect(badge()).toBe(true);
+    await app.go("Keeping watch");
+    expect(dom.seen()).toContain(ROLE);
+  }, 60_000);
+
+  it("a notice held for quiet hours goes with a Disconnect in Settings, and what changed stays for when it is back (Codex review 19, #2)", async () => {
+    onPc(); changed("1001");
+    const history = JSON.parse(kept.get("ozzie.proactive.history.v1")!) as { entries: { notice: string }[] };
+    history.entries[0]!.notice = "held";
+    kept.set("ozzie.proactive.history.v1", JSON.stringify(history));
+    kept.set("ozzie.proactive.prefs.v1", JSON.stringify({ intervalMinutes: 60, runOnLaunch: false, quietStart: "00:00", quietEnd: "23:59", urgentDuringQuiet: false }));
+    kept.set("ozzie.proactive.schedule.v1", JSON.stringify({ version: 1, paused: false, next_run_at: "2026-11-21T15:00:00Z", last_run: null, failures: 0, held: { since: "2026-11-20T14:00:00Z", urgent: false }, church: "1001" }));
+    const app = await launch();
+    await app.waitFor("Fictional Grace Church");
+    const held = () => (JSON.parse(kept.get("ozzie.proactive.schedule.v1")!) as { held: unknown }).held;
+    expect(held()).not.toBeNull();
+    await app.go("Settings");
+    await app.press("Disconnect Planning Center");
+    await app.settle();
+    expect(held()).toBeNull();
+    expect(kept.get("ozzie.proactive.history.v1")).toContain(ROLE);
+    expect(kept.get("ozzie.proactive.history.v1")).not.toContain('"held"');
+  }, 60_000);
+
+  it.each(STORES.map(s => [s.title, s] as const))("a name only kept in %s never goes to an AI (Codex review 19, #1)", async (_title, store) => {
+    onPc(); kept.set(store.key, store.value); native.model = true;
+    const app = await launch();
+    await app.go("Services");
+    await app.waitFor("Live read from Planning Center");
+    await app.press("Ask Ozzie");
+    for (const name of store.names) await ask(app, `Is anyone still needed for ${name}?`);
+    await ask(app, "What still needs a decision?");
+    expect(native.steps.length).toBeGreaterThan(0);
+    // (By its first word: the check held has a Greeter of its own, whose name alone would be kept in.)
+    for (const name of store.names) expect(JSON.stringify(native.steps), name).not.toMatch(new RegExp(`\\b${name.split(" ")[0]!}\\b`, "iu"));
+  }, 60_000);
+
+  it("a team's roles put together for its rule are asked about each, never as one name (Codex review 21, #5)", async () => {
+    onPc(); native.model = true;
+    kept.set("ozzie.rules.v1", JSON.stringify({ sundayLeads: [], checkInAfterSundaysInARow: 3, kidsTeams: [{ team_id: "77", min_confirmed: 2, name: "Greeter and Pavilion Host and Trellis Guide" }] }));
+    const app = await launch();
+    await app.go("Services");
+    await app.waitFor("Live read from Planning Center");
+    await app.press("Ask Ozzie");
+    await ask(app, "Greeter and Pavilion Host?");
+    expect(JSON.stringify(native.steps)).toMatch(/\[Role \d+\] and \[Role \d+\]\?/u);
+    expect(JSON.stringify(native.steps)).not.toMatch(/Pavilion|Trellis/iu);
+  }, 60_000);
+
+  it.each([true, false])("nor one of a change made long ago, whichever church it was made for, connected %s (Codex review 20, #5)", async on => {
+    onPc(); native.model = true;
+    const made = (person: number, role: string, organization = "1001") => ({ action: "added-unconfirmed", organization, service_type: "1500", plan: "9", team: "77", person: String(person), role, sunday: "2026-11-15" });
+    native.changesMade = [...Array.from({ length: 400 }, (_, i) => made(i + 1, "Greeter")), made(900, "Pavilion Host"), made(901, "Trellis Guide", "2002")];
+    if (!on) { native.pcSaved = native.pcCheck; native.pcStatus = { state: "disconnected", organization: "", checked_at_ms: null, source: "", problem: null }; }
+    const app = await launch();
+    await app.go("Services");
+    await app.waitFor("Greeter");
+    await app.press("Ask Ozzie");
+    for (const name of ["Pavilion Host", "Trellis Guide"]) await ask(app, `Is anyone still needed for ${name}?`);
+    await ask(app, "What still needs a decision?");
+    expect(native.steps.length).toBeGreaterThan(0);
+    expect(JSON.stringify(native.steps)).not.toMatch(/Pavilion|Trellis/iu);
+  }, 60_000);
+
+  /** Another church's Organization ID typed under Advanced in Settings, over the one signed in to. */
+  const typeOrganization = async (organization: string) => {
+    const { act } = await import("react");
+    const field = all(dom.root as unknown as { childNodes: unknown[] }).find(n => (n as { tagName?: string }).tagName === "INPUT" && (n as { getAttribute: (a: string) => string | null }).getAttribute("id")?.endsWith("-org"));
+    await act(async () => { propsOf(field)!.onChange!({ target: { value: organization } }); await tick(); });
+    return () => (propsOf(field) as unknown as { value: string }).value;
+  };
+  it.each([[true, "1001"], [false, "1001"]] as const)("another church's Organization ID typed in Settings shows, counts and marks seen nothing of it, connected %s (Codex review 20, #2)", async (on, typed) => {
+    onPc("2002"); changed("1001");
+    if (!on) { kept.set("ozzie.church-in-use-seen.v1", "2002|"); native.pcStatus = { state: "disconnected", organization: "", checked_at_ms: null, source: "", problem: null }; }
+    kept.set("ozzie.moved-on.v1", JSON.stringify({ line: "Moved on to Wednesday, November 25 (Recovery Night) because November 19 has passed.", at: Date.now(), service: "1500", church: "1001" }));
+    const app = await launch();
+    if (on) await app.waitFor("Fictional Hill Church");
+    await app.go("Settings");
+    const seen = kept.get("ozzie.proactive.seen.v1"), said = await typeOrganization(typed);
+    await app.settle(60);
+    // (What is typed stays in its box, for "Connect with these IDs".)
+    expect(said()).toBe(typed);
+    expect(dom.seen()).not.toMatch(/Keeping watch\s*1/u);
+    await app.go("Keeping watch");
+    expect(dom.seen()).not.toContain(ROLE);
+    await app.go("Today");
+    expect(dom.seen()).not.toContain("Recovery Night");
+    // (Opened for the church in use, the page keeps the other one's as new; for none, it marks nothing.)
+    if (on) expect(kept.get("ozzie.proactive.history.v1")).toContain('"unseen":true'); else expect(kept.get("ozzie.proactive.seen.v1")).toBe(seen);
+    expect(JSON.parse(kept.get("ozzie.settings.v1")!)).toMatchObject({ organization: "2002", serviceTypeId: "1500", planId: "92902197" });
+  }, 60_000);
+
+  it("another church's Organization ID typed in Settings leaves its saved checks alone, and Delete saved checks is of the church signed in to (Codex review 20, #3)", async () => {
+    onPc("2002"); native.pcSaved = { ...native.pcCheck as object, organization: "1001" };
+    const app = await launch();
+    await app.waitFor("Fictional Hill Church");
+    await app.go("Settings");
+    await typeOrganization("1001");
+    await app.settle(60);
+    expect(native.calls.filter(([c, a]) => c === "list_sunday_recordings" && a["organization"] === "1001")).toEqual([]);
+    expect(buttonStarting("Delete saved checks")).toBeUndefined();
+    native.pcSaved = { ...native.pcCheck as object, organization: "2002" };
+    await app.go("Services");
+    await app.press("Check Planning Center now");
+    await app.settle(60);
+    await app.go("Settings");
+    await typeOrganization("1001");
+    await app.press("Delete saved checks");
+    await app.press("Yes, delete");
+    expect(native.calls.filter(([c]) => c === "delete_sunday_recordings").map(([, a]) => a["organization"])).toEqual(["2002"]);
+  }, 60_000);
+
+  it("while disconnected, Delete saved checks is still of the church last signed in to (Codex review 20, #3)", async () => {
+    onPc(); native.pcSaved = native.pcCheck;
+    const app = await launch();
+    await app.waitFor("Fictional Grace Church");
+    await app.go("Settings");
+    await app.press("Disconnect Planning Center");
+    await app.settle();
+    await typeOrganization("2002");
+    await app.press("Delete saved checks");
+    await app.press("Yes, delete");
+    expect(native.calls.filter(([c]) => c === "delete_sunday_recordings").map(([, a]) => a["organization"])).toEqual(["1001"]);
+  }, 60_000);
+
+  it("a church whose number was typed before its sign-in starts with no service of the last one's (Codex review 20, #2)", async () => {
+    onPc();
+    const app = await launch();
+    await app.waitFor("Fictional Grace Church");
+    await app.go("Services");
+    await app.waitFor("Live read from Planning Center");
+    await app.go("Settings");
+    await typeOrganization("2002");
+    native.pcStatus = connected("2002");
+    await app.waitFor("Fictional Hill Church");
+    expect(JSON.parse(kept.get("ozzie.settings.v1")!)).toEqual({ clientId: "", organization: "2002", serviceTypeId: "", planId: "" });
+  }, 60_000);
+
+  it("a number version 0.18.1 kept typed over the church in use is still only typed, and stays in its box while disconnected (Codex review 20, #2)", async () => {
+    onPc(); changed("2002");
+    kept.set("ozzie.settings.v1", JSON.stringify({ clientId: "", organization: "2002", serviceTypeId: "1500", planId: "92902197" }));
+    kept.set("ozzie.church-in-use-seen.v1", "1001|");
+    // What it kept of the watched plan says no church: it is the one in use's, never the one typed.
+    kept.set("ozzie.watched-day.v1", JSON.stringify({ planId: "92902197", sort_date: "2026-11-22T14:00:00Z", times: [], zone: "America/Chicago", service: "Weekend Service" }));
+    native.pcSaved = { ...native.pcCheck as object, organization: "2002" };
+    native.pcStatus = { state: "disconnected", organization: "", checked_at_ms: null, source: "", problem: null };
+    const app = await launch();
+    await app.go("Keeping watch");
+    expect(dom.seen()).not.toContain(ROLE);
+    expect(native.calls.filter(([c, a]) => c === "list_sunday_recordings" && a["organization"] === "2002")).toEqual([]);
+    expect(JSON.parse(kept.get("ozzie.watched-day.v1")!)).toMatchObject({ organization: "1001" });
+    expect(JSON.parse(kept.get("ozzie.settings.v1")!)).toMatchObject({ organization: "1001", planId: "92902197", typed: { organization: "2002" } });
+    await app.go("Settings");
+    const { act } = await import("react");
+    const field = all(dom.root as unknown as { childNodes: unknown[] }).find(n => (n as { tagName?: string }).tagName === "INPUT" && (n as { getAttribute: (a: string) => string | null }).getAttribute("id")?.endsWith("-org"));
+    await act(async () => { await tick(); });
+    expect((propsOf(field) as unknown as { value: string }).value).toBe("2002");
+  }, 60_000);
+
+  // (Named only by words every church uses, with a number in it, and with a day in it: a service watched before keeps to the rules
+  // for services wherever it is kept, never those for forms and groups.)
+  const EVERYDAY = ["Student Worship", "Youth Night", "Kids Team", "Service 2", "Worship 1115", "Wednesday Youth", "Kids Church Sunday"];
+  const service = (serviceTypeId: string, name: string) => ({ serviceTypeId, planId: `9${serviceTypeId}`, name, sort_date: null, times: [], zone: null, past: [] });
+  const EVERYDAY_IN = [
+    ["the services' own names kept with the plan", () => kept.set("ozzie.watched-day.v1", JSON.stringify({ planId: "92902197", serviceTypeId: "1500", organization: "1001", sort_date: null, times: [], zone: null, service: null,
+      names: Object.fromEntries(EVERYDAY.map((n, i) => [String(1800 + i), n])) }))],
+    ["another church's services watched", () => kept.set("ozzie.also-watched.v1", JSON.stringify({ organization: "2002", services: EVERYDAY.slice(0, 3).map((n, i) => service(String(8002 + i), n)) })), EVERYDAY.slice(0, 3)],
+    ["roles", () => kept.set("ozzie.rules.v1", JSON.stringify({ sundayLeads: EVERYDAY.map((n, i) => ({ team_id: String(70 + i), lead_position: n })), checkInAfterSundaysInARow: 3, feedback: [] }))],
+  ] as const;
+  it.each(EVERYDAY_IN)("a name every church could use is kept in whatever kind it is: %s (Codex review 20, #1)", async (_kind, keep, names = EVERYDAY) => {
+    onPc(); keep(); native.model = true;
+    const app = await launch();
+    await app.go("Services");
+    await app.waitFor("Live read from Planning Center");
+    await app.press("Ask Ozzie");
+    for (const name of names) await ask(app, `Is anyone still needed for ${name}?`);
+    await ask(app, "What still needs a decision?");
+    expect(native.steps.length).toBeGreaterThan(0);
+    for (const name of names) expect(JSON.stringify(native.steps), name).not.toContain(name);
+  }, 60_000);
+
+  it("the name another system's service had until it was renamed never goes to an AI (Codex review 20, #1)", async () => {
+    native.model = true;
+    kept.set("ozzie.church-system.v1", JSON.stringify({ main: "b1", genesis: null, connection: { system: "b1", church_id: "CHU0000cedar", church_name: "Cedar Hollow Fellowship",
+      address: "cedarhollow", service_id: "PLA0000nov22", service_day: "2026-11-22", service_name: "Sunday Gathering", zone: "America/Chicago", result_seen: true } }));
+    const named = (service: string) => JSON.stringify(b1Capture({ labels: { ...b1Capture().labels, service } }));
+    native.capture = named("Youth Night 2");
+    const app = await launch();
+    await app.go("Services");
+    await app.waitFor("Live read from B1 Church");
+    native.capture = named("Sunday Gathering");
+    await app.press("Check B1 Church now");
+    await app.waitFor("Live read from B1 Church");
+    await app.press("Ask Ozzie");
+    await ask(app, "Is anyone still needed for Youth Night 2?");
+    await ask(app, "What still needs a decision?");
+    expect(native.steps.length).toBeGreaterThan(0);
+    expect(JSON.stringify(native.steps)).not.toContain("Youth Night");
+  }, 60_000);
+
+  it("nor one of a change Ozzie made, before What happened is ever opened, nor of a check another took the place of (Codex review 19, #1)", async () => {
+    onPc(); native.model = true; native.changesMade = [{ action: "added-unconfirmed", organization: "1001", service_type: "1500", plan: "9", team: "77", person: "6", role: "Pavilion Host", sunday: "2026-11-15" }];
+    const usual = native.pcCheck;
+    native.pcCheck = JSON.parse(JSON.stringify(usual).replaceAll("Greeter", ROLE)) as unknown;
+    const app = await launch();
+    await app.go("Services");
+    await app.waitFor(ROLE);
+    native.pcCheck = usual;
+    await app.press("Check Planning Center now");
+    await app.waitFor("Greeter");
+    expect(dom.seen()).not.toContain(ROLE);
+    await app.press("Ask Ozzie");
+    for (const name of ["Pavilion Host", ROLE]) await ask(app, `Is anyone still needed for ${name}?`);
+    await ask(app, "What still needs a decision?");
+    expect(native.steps.length).toBeGreaterThan(0);
+    expect(JSON.stringify(native.steps)).not.toMatch(/Pavilion|Courtyard/iu);
+  }, 60_000);
+
+  it.each([["1001", undefined, "1500", true], ["2002", "1001", "1500", false], ["2002", undefined, "1700", false], ["2002", "2002", "1700", true]] as const)(
+    "\"Moved on to\" is on Today only for the church it was said of: %s in use, said of %s (Codex review 18, #2)", async (organization, church, service, shown) => {
+      onPc(organization); native.pcSaved = native.pcCheck;
+      kept.set("ozzie.moved-on.v1", JSON.stringify({ line: "Moved on to Wednesday, November 25 (Recovery Night) because November 19 has passed.", at: Date.now(), service, ...(church ? { church } : {}) }));
+      await launch();
+      if (shown) expect(dom.seen()).toContain("Recovery Night"); else expect(dom.seen()).not.toContain("Recovery Night");
+    }, 60_000);
+
+  it("Ask's list of questions is empty in the example, after it, and once saved checks are deleted (Codex review 18, #4)", async () => {
+    // (Its live check takes its time: only the saved one is there to be asked about, or deleted.)
+    onPc(); native.pcSaved = native.pcCheck; native.pcHold = new Promise(() => {});
+    const app = await launch();
+    await app.go("Services");
+    await app.press("Ask Ozzie");
+    const REAL = "Has Zebulon Ashvale answered?", MADE = "Has Bartholomew Pike answered?";
+    await ask(app, REAL);
+    expect(dom.seen()).toContain("Zebulon");
+    await app.go("Settings");
+    await app.press("Delete saved checks");
+    await app.press("Yes, delete");
+    expect(dom.seen()).not.toContain("Zebulon");
+    await ask(app, REAL);
+    expect(dom.seen()).toContain("Zebulon");
+    await app.go("Services");
+    await app.press("See a fictional example");
+    await app.waitFor("Example church, not real.");
+    expect(dom.seen()).not.toContain("Zebulon");
+    await ask(app, MADE);
+    expect(dom.seen()).toContain("Bartholomew");
+    await app.press("Leave the example");
+    expect(dom.seen()).not.toMatch(/Zebulon|Bartholomew/u);
+  }, 60_000);
+
+  it("a switch to another system and back leaves Planning Center's saved check openable, with nothing of it on screen or shared meanwhile (Codex review 18, #5)", async () => {
+    onPc(); native.sharing = true;
+    native.pcSaved = { ...native.pcCheck as object, plan_id: "9001" };
+    kept.set("ozzie.settings.v1", JSON.stringify({ clientId: "", organization: "1001", serviceTypeId: "1500", planId: "9001" }));
+    native.pcCheck = native.pcSaved;
+    const app = await launch();
+    await app.go("Services");
+    await app.waitFor("Live read from Planning Center");
+    await app.go("Settings");
+    await app.press("Switch to Breeze"); await app.press("Switch to Breeze");
+    // (Breeze's own fictional example may go out, as always.)
+    const sent = () => native.calls.filter(([c, a]) => (c === "share_last_check" || c === "save_shortcuts_check") && JSON.stringify(a).includes("Planning Center Services")).length;
+    const before = sent();
+    expect(before).toBeGreaterThan(0);
+    await app.go("Services");
+    await app.press("See a fictional example");
+    await app.press("Leave the example");
+    await app.go("Settings");
+    await app.press("Switch to Planning Center"); await app.press("Switch to Planning Center");
+    await app.go("Services");
+    // Nothing of the check from before the switch is there by itself.
+    expect(dom.seen()).not.toContain("Live read from Planning Center");
+    expect(sent()).toBe(before);
+    await app.press("Show the last saved check");
+    expect(dom.seen()).toContain("Saved copy");
+  }, 60_000);
+
+  it("a check still being read when the church switches lands nowhere after it, and its saved copy stays (Codex review 18, #5)", async () => {
+    onPc();
+    const app = await launch();
+    await app.go("Services");
+    await app.waitFor("Live read from Planning Center");
+    let land!: () => void;
+    native.pcHold = new Promise(r => { land = r; });
+    native.pcCheck = JSON.parse(JSON.stringify(native.pcCheck).replaceAll("Greeter", ROLE)) as unknown;
+    await app.press("Check Planning Center now");
+    await app.go("Settings");
+    await app.press("Switch to Breeze"); await app.press("Switch to Breeze");
+    const reads = native.calls.filter(([c]) => c === "check_sunday").length;
+    land();
+    await app.settle();
+    await app.press("Not now").catch(() => undefined);
+    await app.go("Settings");
+    await app.press("Switch to Planning Center"); await app.press("Switch to Planning Center");
+    await app.go("Services");
+    expect(dom.seen()).not.toContain(ROLE);
+    expect(native.calls.filter(([c]) => c === "check_sunday")).toHaveLength(reads);
+    expect(native.calls.filter(([c]) => c === "delete_sunday_recordings")).toEqual([]);
+    expect(kept.get("ozzie.proactive.history.v1") ?? "").not.toContain(ROLE);
+  }, 60_000);
+
+  it("a list of services asked for before another church was signed in to picks nothing for that one (Codex review 18, #5)", async () => {
+    onPc(); native.pcSaved = native.pcCheck;
+    kept.set("ozzie.settings.v1", JSON.stringify({ clientId: "", organization: "1001", serviceTypeId: "", planId: "" }));
+    let answer!: (pick: unknown) => void;
+    native.pick = new Promise(r => { answer = r; });
+    const app = await launch();
+    await app.press("Not now").catch(() => undefined);
+    expect(native.calls.map(([c]) => c)).toContain("pick_service");
+    native.pcStatus = connected("2002");
+    await app.waitFor("Fictional Hill Church");
+    answer(pickReply(SUNDAY_MORNING));
+    await app.settle();
+    expect(JSON.parse(kept.get("ozzie.settings.v1")!)).toMatchObject({ organization: "2002", planId: "" });
+    expect(kept.get("ozzie.watched-day.v1") ?? "").not.toContain("Sunday Morning");
+  }, 60_000);
+
+  it("\"not checked yet\", set aside for one church, is back on Today for another (Codex review 18, #1)", async () => {
+    const aside = () => Object.keys((JSON.parse(kept.get("ozzie.today.set-aside.v1") ?? "{}") as { items?: object }).items ?? {});
+    onPc(); native.pcSaved = native.pcCheck;
+    kept.set("ozzie.today.set-aside.v1", JSON.stringify({ version: 1, items: { "sunday-unchecked": "2126-11-25T14:00:00Z", "sunday:93000001": "2126-11-25T14:00:00Z" } }));
+    const app = await launch();
+    expect(aside()).toEqual(["sunday-unchecked", "sunday:93000001"]);
+    native.pcStatus = connected("2002");
+    await app.waitFor("Fictional Hill Church");
+    expect(aside()).toEqual(["sunday:93000001"]);
+  }, 60_000);
 });

@@ -434,18 +434,24 @@ describe("\"Skip it\" skips a finding until it changes (owner decision 2026-12-0
 
   it("isn't offered once the plan's last day has passed, where it would never be kept (review of 0506a826, L3)", async () => {
     connected();
+    // Read at 11:50 PM on the plan's own Sunday, on the church's clock (New York).
+    vi.setSystemTime(new Date("2026-11-23T04:50:00Z"));
+    native.next = () => { const c = nov22Capture(); return { ...c, reads: c.reads.map(r => ({ ...r, checked_at: new Date().toISOString() })) }; };
     const app = await start(PIXEL);
     await openFirst(app);
     expect(app.button("Skip it", app.sheet()!)).toBeDefined();
-    await app.click(all(app.sheet()!).find(n => attr(n, "aria-label") === "Close")!);
-    // Monday, the day after the plan, on the church's clock (New York).
-    vi.setSystemTime(new Date("2026-11-23T15:00:00Z"));
-    await app.click(app.tab("Services")!);
-    await app.click(app.tab("Today")!);
-    await app.click(byClass("phone-row-open", byClass("phone-row")[0])[0]!);
+    // Monday, fifteen minutes later, with the sheet still open.
+    vi.setSystemTime(new Date("2026-11-23T05:05:00Z"));
+    await app.settle();
     expect(app.sheet()).toBeDefined();
     expect(app.button("Skip it", app.sheet()!)).toBeUndefined();
     expect(app.button("This isn't right", app.sheet()!)).toBeDefined();
+    // Closed, there is no row to open it from again: a service that has passed counts nowhere (issue 229).
+    await app.click(all(app.sheet()!).find(n => attr(n, "aria-label") === "Close")!);
+    await app.click(app.tab("Services")!);
+    await app.click(app.tab("Today")!);
+    expect(byClass("phone-row").filter(r => classed(r, "is-attn"))).toEqual([]);
+    expect(app.button("Skip it")).toBeUndefined();
     expect(kept.has(SKIPS)).toBe(false);
   }, 60_000);
 

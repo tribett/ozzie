@@ -80,8 +80,12 @@ export class HarnessSession {
   /** Whether this session issued the label (through a tool or a prepared question). */
   has(label: string): boolean { return this.#targets.has(label); }
   target(label: string): LabelTarget | undefined { return this.#targets.get(label); }
+  /** Questions asked about every service though one has a service's label (ask.ts `about`): it may name another that has none (Codex review 30). */
+  readonly #ofEvery = new Set<string>();
+  ofEvery(question: string): boolean { return this.#ofEvery.has(question); }
   /** Labels a prepared Ask question used, so later tool arguments and restores know them. */
   record(asked: AskedQuestion, scope: string): void {
+    if (asked.services.size) this.#ofEvery.delete(asked.placed); else if (asked.placed.includes("[Service ")) this.#ofEvery.add(asked.placed);
     for (const [label, id] of asked.people) if (label.startsWith("[Person ")) this.#targets.set(label, { kind: "person", scope, id });
     for (const [label, name] of asked.roles) if (!this.#targets.has(label)) this.#targets.set(label, { kind: "role", name });
   }

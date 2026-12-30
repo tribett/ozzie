@@ -42,6 +42,8 @@ export interface ScheduleState {
   failures: number;
   /** A notice held for quiet hours, delivered once they end. */
   held: { since: string; urgent: boolean } | null;
+  /** The church the last check, its failures and the notice held are of; none in what an earlier version kept (Codex review 18, C1). */
+  church?: string;
 }
 /** Result of a transition: the new state plus what the caller should do or report. */
 export interface Step {

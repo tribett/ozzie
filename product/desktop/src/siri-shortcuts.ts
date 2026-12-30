@@ -11,14 +11,13 @@
 // Also here: the pages an ozzie:// link opens (native accepts only these, and only while this is on).
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { HarnessData } from "../../../core/src/harness/index.js";
 import type { HarnessSession } from "../../../core/src/harness/session.js";
 import { HarnessTools } from "../../../core/src/harness/tools.js";
 import { sharedEnvelopes } from "../../../core/mcp/snapshot.js";
 import { shortcutsEnvelopes } from "../../../core/mcp/shortcuts.js";
-import type { SundayCapture } from "../../../core/src/sunday-capture.js";
-import { copyIdFor, shareable, systemArgs, type Invoke, type ShareContext } from "./share-check.js";
+import { contentKey, copyIdFor, shareable, systemArgs, type Invoke, type ShareContext } from "./share-check.js";
 
 const nativeInvoke: Invoke = (command, args) => tauriInvoke(command, args);
 
@@ -52,7 +51,8 @@ export function syncShortcuts(data: HarnessData, session: HarnessSession, contex
     }
     let envelopes: string[] = [];
     try {
-      if (shareable(data, context)) envelopes = shortcutsEnvelopes(await sharedEnvelopes(new HarnessTools(data, session))).map(e => JSON.stringify(e));
+      if (shareable(data, context)) envelopes = shortcutsEnvelopes(await sharedEnvelopes(new HarnessTools(data, session, { day: context.through ?? context.day ?? null })))
+        .map(e => JSON.stringify(e));
     } catch { envelopes = []; }
     if (envelopes.length) {
       try { await invoke<void>("save_shortcuts_check", { envelopes, copyId: copyIdFor(session), ...systemArgs(context) }); return true; }
@@ -95,13 +95,13 @@ export interface ShortcutsSettings { on: boolean; onChange: (on: boolean) => voi
 export interface Shortcuts {
   /** For Settings (siri-shortcuts-section.tsx). */
   settings: ShortcutsSettings;
-  /** The leader deleted saved recordings: the check on screen is no longer kept for Shortcuts. */
+  /** The leader deleted saved recordings: what is kept for Shortcuts is looked at again now (ShareContext `deleted`). */
   forget: () => void;
 }
 
 /**
- * Keeps the copy current while it's on: after each new check, a change to the Church rules or decisions, the church in
- * Settings or the connection. No timer: the helper works out how old the check is when it's asked. Never throws.
+ * Keeps the copy current while it's on: after each new check, a change to anything it says (share-check.ts `contentKey`), the
+ * church in Settings or the connection. No timer: the helper works out how old the check is when it's asked. Never throws.
  */
 export function useShortcuts(data: HarnessData, session: HarnessSession, context: ShareContext, invoke: Invoke = nativeInvoke): Shortcuts {
   const [view, setView] = useState<ShortcutsView>({ on: false, problem: null });
@@ -109,19 +109,17 @@ export function useShortcuts(data: HarnessData, session: HarnessSession, context
   useEffect(() => { void control.load(); }, [control]);
   const latest = useRef({ data, context });
   latest.current = { data, context };
-  const forgotten = useRef<SundayCapture | null>(null);
   const [forgets, setForgets] = useState(0);
-  const { capture, rules, decisions, granted, mode, source } = data;
-  const { organization, status, system, genesis } = context;
+  const content = useMemo(() => view.on ? contentKey(data) : "", [view.on, data]);
+  const { organization, status, system, genesis } = context, day = context.through ?? context.day;
   useEffect(() => {
     if (!view.on) return;
     const now = latest.current;
-    void syncShortcuts(now.data, session, { ...now.context, forgotten: forgotten.current }, invoke).catch(() => undefined);
-  }, [view.on, capture, rules, decisions, granted.join(), mode, session, invoke, organization, status?.state, status?.organization, forgets,
-    source, system?.id, system?.role_numbers, system?.ready, genesis]);
+    void syncShortcuts(now.data, session, now.context, invoke).catch(() => undefined);
+  }, [view.on, content, session, invoke, organization, status?.state, status?.organization, forgets, system?.id, system?.role_numbers, system?.ready, genesis, day]);
   return {
     settings: { on: view.on, onChange: on => { void control.change(on); }, problem: view.problem },
-    forget: () => { forgotten.current = latest.current.data.capture; setForgets(n => n + 1); },
+    forget: () => setForgets(n => n + 1),
   };
 }
 

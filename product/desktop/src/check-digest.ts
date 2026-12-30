@@ -3,8 +3,9 @@
 // while Ozzie is closed (docs/planning/mobile-checks-while-closed.md 2.2) runs the very same code, bundled
 // (engine/findings.ts), in the phone's own script engine.
 import { foundOf, stableFindingKey } from "../../../core/src/finding-feedback.js";
+import { ownWords } from "../../../core/src/kids-rules.js";
 import { sundayOperations, type OperationsOptions, type SundayOperations } from "../../../core/src/operations-capture.js";
-import { buildSundayBrief, type SundayBrief } from "../../../core/src/sunday-brief.js";
+import { asBefore, buildSundayBrief, type SundayBrief } from "../../../core/src/sunday-brief.js";
 import type { SundayCapture, SundayRules } from "../../../core/src/sunday-capture.js";
 import { recordSundayCheck, type SundayCheckRecord } from "../../../core/src/sunday-changes.js";
 
@@ -39,9 +40,9 @@ export function checkDigest(capture: SundayCapture, rules: SundayRules, now: str
 /**
  * When things were read, and the row-order ids and "Why I flagged this" lines that carry it: left out of a check's print.
  * So are a role's plain reasons under its card's title (`role_facts`), which repeat Why I flagged this in the system's
- * order: the print is as it was before they were shown (polish 2026-11-21).
+ * order: the print is as it was before they were shown (polish 2026-11-21). And its `role_gaps`, for the same reason.
  */
-const READ_TIMES: ReadonlySet<string> = new Set(["id", "why", "source", "checked_at", "check_time", "valid_until", "evaluated_at", "stale", "role_facts"]);
+const READ_TIMES: ReadonlySet<string> = new Set(["id", "why", "source", "checked_at", "check_time", "valid_until", "evaluated_at", "stale", "role_facts", "role_gaps"]);
 /**
  * What a check shows, as a short hash (cyrb53): the service page's findings and, while current, its rooms, follow-ups and
  * group meetings, without when anything was read. Two checks that show the same have the same print. Ids and fixed words
@@ -51,7 +52,7 @@ const READ_TIMES: ReadonlySet<string> = new Set(["id", "why", "source", "checked
 export function shownPrint(brief: SundayBrief, ops: SundayOperations | null): string {
   const fresh = ops && !ops.stale ? ops : null;
   const result = fresh?.result ? { status: fresh.result.status, findings: fresh.result.findings, uncertainties: fresh.result.uncertainties, unchecked: fresh.result.unchecked_scope_ids } : null;
-  const text = JSON.stringify([brief.findings, result, fresh?.group_meetings ?? null],
+  const text = JSON.stringify([brief.findings.map(f => ownWords(asBefore(f))), result, fresh?.group_meetings ?? null],
     (k, v: unknown) => READ_TIMES.has(k) ? undefined : k === "finding_id" && typeof v === "string" ? stableFindingKey(v) : v);
   let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
   for (let i = 0; i < text.length; i++) { const c = text.charCodeAt(i); h1 = Math.imul(h1 ^ c, 2654435761); h2 = Math.imul(h2 ^ c, 1597334677); }

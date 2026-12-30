@@ -17,9 +17,9 @@ import type { NoticedItem, RunnerView, WriteUp } from "../src/responsibility-run
 import { copyText, NoticedCard } from "../src/responsibility-views.js";
 import { preparedTitle } from "../src/responsibility-words.js";
 import {
-  ageText, backText, CAN_SET_ASIDE, checkedText, checkIsOld, compareShown, countText, decisionLines, DECISIONS_NAMED, eventDayText, firstStart, GROUP_OF, groupToday, ledeText, markText, newestCheck, partOf,
+  ageText, backText, CAN_SET_ASIDE, checkedText, checkIsOld, compareShown, countText, decisionLines, DECISIONS_NAMED, eventDayText, firstStart, followUpsText, GROUP_OF, groupToday, ledeText, markText, newestCheck, partOf,
   notesReadyText, oldestCheck, pageNotes, serviceChecks, deadlineCap,
-  progressEmptyText, regularLine, regularMissedText, reportState, setAsideChoices, sundayCount, sundayCountText, todayItems, todayMemory, type RegularCheck, type TodayInput, type TodayItem,
+  progressEmptyText, regularLine, regularMissedText, reportState, setAsideChoices, type SundayShown, sundayCount, sundayCountText, todayItems, todayMemory, type RegularCheck, type TodayInput, type TodayItem,
 } from "../src/today-groups.js";
 import { sundayItemIds, TodayPage, unreadLines } from "../src/today-page.js";
 import { DayProvider } from "../src/day-words.js";
@@ -224,6 +224,40 @@ describe("Sunday's decisions show once", () => {
     const none = writeup("keep-found", { none: true, why: "off" });
     expect(todayItems(input({ watch: keepWatch({ writeups: { "keep-found": none } }), sunday: sundayAt(CHECKED) }))[0]!.subject).toMatchObject({ writeup: none });
     expect(preparedTitle({ summary: null, draft: "Hi" })).toBe("Ozzie drafted a note for your services.");
+  });
+
+  it("leaves out a Keep services covered report that counts a service that has passed, and no other job's (issues 227 and 229)", () => {
+    const rooms = { ...report({ check: { plan_id: "92902197", completed_at: CHECKED } }), id: "rooms-found", responsibility_id: ROOMS, template: "watch-room-bookings" as const };
+    const watch = view({ items: [...keepWatch().items, responsibility(ROOMS, "watch-room-bookings")], noticed: [...keepWatch().noticed, rooms] });
+    // Counted by the plan the report's check was of: its own item while no check is on screen, as always.
+    expect(todayItems(input({ watch, sunday: null, countedPlan: "92902197" })).map(i => i.id)).toEqual(expect.arrayContaining(["noticed:keep-found", "noticed:rooms-found"]));
+    // Passed (null), or moved on to the next plan: only its old number goes.
+    for (const countedPlan of [null, "92903333"]) {
+      const ids = todayItems(input({ watch, sunday: null, countedPlan })).map(i => i.id);
+      expect(ids).not.toContain("noticed:keep-found");
+      expect(ids).toContain("noticed:rooms-found");
+    }
+  });
+
+  it("with no service to count, the church's follow-ups are an item of their own, counted as many as they are (issue 229)", () => {
+    const items = todayItems(input({ sunday: null, followUps: 2, firstSeen: {} }));
+    const own = items.find(i => i.subject.type === "follow-ups")!;
+    expect(own).toMatchObject({ id: "follow-ups:church", state: "needs-decision", onToday: true, subject: { count: 2 } });
+    expect(own.deadline).toBeUndefined();
+    const { attention } = groupToday(items, {}, CHECKED);
+    expect(attention.map(i => i.id)).toEqual(["sunday-unchecked", "follow-ups:church"]);
+    // The Sunday card's own line, never a day's name: they are no service's.
+    expect([1, 2].map(followUpsText)).toEqual([1, 2].map(n => decisionLines([], { rooms: 0, followUps: n }, "UTC").named[0]!.text));
+    expect(ledeText({ attention, review: [], progress: [] })).toBe("3 things need your attention.");
+    // Set aside like any other, and never beside a service's card, which counts them itself; none, no item.
+    expect(groupToday(items, { "follow-ups:church": "2026-12-20T12:00:00Z" }, CHECKED).setAside.map(e => e.item.id)).toEqual(["follow-ups:church"]);
+    // One church's, set aside, never hides another's (Codex review 4, M8).
+    const [here, there] = ["1001", "1002"].map(church => todayItems(input({ sunday: null, followUps: 1, church })).find(i => i.subject.type === "follow-ups")!.id);
+    expect([here, there]).toEqual(["follow-ups:1001", "follow-ups:1002"]);
+    const other = todayItems(input({ sunday: null, followUps: 1, church: "1002" }));
+    expect(groupToday(other, { [here!]: "2026-12-20T12:00:00Z" }, CHECKED).attention.map(i => i.id)).toContain(there);
+    expect(todayItems(input({ sunday: sundayAt(CHECKED), followUps: 2 })).some(i => i.subject.type === "follow-ups")).toBe(false);
+    expect(todayItems(input({ sunday: null, followUps: 0 })).some(i => i.subject.type === "follow-ups")).toBe(false);
   });
 
   it("leaves a report about another Sunday, or read by a newer check than the card's, as its own item", () => {
@@ -503,6 +537,13 @@ describe("Today on screen", () => {
     expect(render()).toContain("Sunday has 2 things to decide.");
   });
 
+  it("the church's follow-ups on a card of their own say where they were read and when (Codex review 5, L1)", () => {
+    const example = withFictionalOperations(capture), operations = sundayOperations(example, { sundayLeads: [], checkInAfterSundaysInARow: 3 }, { rooms: false });
+    const page = render({ brief: null, operations, followUpsAt: brief.completed_at });
+    expect(page).toContain("Planning Center People · Checked 10:00 AM");
+    expect(render({ brief: null, operations })).not.toContain("Planning Center People ·");
+  });
+
   it("shows the three groups in order, each but the first with a count of items, never people; the lede counts decisions", () => {
     const page = render();
     const at = (s: string) => page.indexOf(s);
@@ -613,6 +654,10 @@ describe("the fictional example never looks real (audit item 2)", () => {
     expect(notConnected).toContain("Not connected yet Planning Center Connect Planning Center to see your Sunday");
     expect(notConnected).toContain(`Nothing on this page is about your church yet. Connecting is a sign-in in your browser, and ${promise("connectAnd")}`);
     expect(notConnected).toContain("Connect Planning Center See an example church first");
+    // With a check of the church still held, its follow-ups are on the page: never that nothing on it is about the church.
+    const read = today({ notConnected: { onConnect: () => {}, onExample: () => {}, read: true } });
+    expect(read).toContain(`Connect Planning Center to see your Sunday Connecting is a sign-in in your browser, and ${promise("connectAnd")}`);
+    expect(read).not.toContain("Nothing on this page is about your church yet");
     // Nothing to brief before anything is read; no set-aside on a card asking to connect.
     expect(notConnected).not.toContain("Listen to today's briefing");
     expect(notConnected).not.toContain("Set aside");
@@ -1202,5 +1247,30 @@ describe("what Today keeps of a service no longer watched (Stop watching, issue 
     expect(todayMemory(over(new Map(Object.entries(values())), undefined, k => k === key)).forgetPlans(["94"])).toBe(false);
     // Its next try finishes it.
     expect(todayMemory(over(kept)).forgetPlans(["94"])).toBe(true);
+  });
+});
+
+describe("a change not yet seen, through an update that gives a card a longer key (Codex review 16, #10)", () => {
+  const T = ["2026-11-20T15:00:00Z", "2026-11-20T16:00:00Z", "2026-11-20T17:00:00Z"] as const, need = (id?: string) => JSON.stringify(["need", "G", "Greeter", ...(id ? [id] : [])]);
+  const lead = (at?: string) => JSON.stringify(["lead", "G", ...(at ? [at, "x"] : [])]), of = (key: string) => JSON.stringify(["service", "94", key]);
+  const step = (prev: SundayShown | null, checked_at: string, values: Record<string, number>) => compareShown(prev, { plan_id: "p", checked_at, values, checks: { "": checked_at, "94": checked_at } });
+  it("keeps the badge and its number, and drops it once the number goes back", () => {
+    for (const [old, now] of [[need(), need("1")], [lead(), lead("9")], [of(need()), of(need("1"))]] as const) {
+      const before = step(step(null, T[0], { [old]: 1 }), T[1], { [old]: 2 });
+      expect(before.marks).toEqual({ [old]: { was: 1, at: T[0] } });
+      const same = step(before, T[2], { [now]: 2 });
+      expect([same.values, same.marks]).toEqual([{ [now]: 2 }, { [now]: { was: 1, at: T[0] } }]);
+      expect(step(before, T[1], { [now]: 2 }).marks).toEqual({ [now]: { was: 1, at: T[0] } }); // (The same check, shown after the update.)
+      expect(step(before, T[2], { [now]: 1 }).marks).toEqual({});
+      expect(step(before, T[2], { [now]: 3 }).marks).toEqual({ [now]: { was: 1, at: T[0] } });
+    }
+  });
+  it("two alike shown as two lines keep one each, and a third is new", () => {
+    const before = step(step(null, T[0], { [need()]: 1 }), T[1], { [need()]: 1, [`${need()}#1`]: 3 });
+    const now = step(before, T[2], { [need("1")]: 3, [need("2")]: 1, [need("3")]: 1 });
+    expect(now.marks).toEqual({ [need("1")]: { was: null, at: T[0] }, [need("3")]: { was: null, at: T[1] } });
+    expect(Object.keys(now.values).sort()).toEqual([need("1"), need("2"), need("3")].sort());
+    // One of two gone: the other isn't marked.
+    expect(step(step(null, T[0], { [need()]: 1, [`${need()}#1`]: 1 }), T[1], { [need("2")]: 1 }).marks).toEqual({});
   });
 });

@@ -16,6 +16,7 @@ import { watchesSeveral } from "./services-merge.js";
 import { templateTitle } from "./responsibility-words.js";
 import { dailyLimitEnds, monthLimitText } from "./model.js";
 import { onThisDevice, staysOnPhone } from "./phone-words.js";
+import { OZZIE } from "./ai-words.js";
 import { type CheckFound, type TaskEnd, type TaskStart } from "./ledger-words.js";
 export { CHECK_FOUND, isTaskStart, TASK_ENDS, type CheckFound, type CheckTrigger, type TaskEnd, type TaskStart } from "./ledger-words.js";
 
@@ -196,6 +197,11 @@ export const ASK_FAILURES = Object.freeze({
   // Ozzie's AI refused with 402 allowance-paused: this month's answers are used (until the date the account gives), or
   // a pause for everyone. The daily ceiling and too many requests at once are 429 rate-limited (slowDown).
   paused: "Ozzie's AI is paused, so Ozzie didn't ask the AI: this month's answers are used, or Ozzie's AI is pausing for everyone for a while. It starts again by itself, and nothing extra is charged. Checks, lists, Church rules and briefings keep working.",
+  /**
+   * The same refusal when the account says the plan was cancelled: nothing starts again by itself, so Settings' own words
+   * (owner decision 2026-12-24, issue 232), never "paused".
+   */
+  ended: OZZIE.ended(null),
   // The account says when the pause ends (`paused_until`, on this Mac's clock: model.ts `pausedWhen`): that time, never "in a minute".
   pausedUntil: (when: string) => `Ozzie's AI is paused until ${when}, so Ozzie didn't ask the AI. Checks, lists, Church rules and briefings keep working.`,
   // The church's own key reached its monthly limit (native `month-limit`, contract N5): the limit's own paused sentence.
@@ -318,13 +324,15 @@ export function localSteps(evidence: readonly ToolEnvelope[], keptHere: boolean)
 /**
  * The Ask panel's message for a task's FailureCode, and the native code behind its failed step when there was one (review C9).
  * `pausedWhen`: when Ozzie's AI's account says its pause ends (model.ts `pausedWhen`), for a pause or a slow-down.
+ * `ended`: that account says its plan was cancelled (model.ts `planEnded`).
  */
-export function askFailureText(code: FailureCode | null, native?: string, pausedWhen?: string | null): string {
+export function askFailureText(code: FailureCode | null, native?: string, pausedWhen?: string | null, ended = false): string {
   if (native === "ledger-unavailable") return ASK_FAILURES.ledger;
   if (native === "month-limit") return ASK_FAILURES.monthLimit();
   if (native === "no-credit") return ASK_FAILURES.noCredit;
   if (native === "thought-only") return ASK_FAILURES.thoughtOnly;
   // rate-limited is only "busy" now: the account's daily ceiling is daily-limit (native re-check NM1).
+  if (ended && native === "allowance-paused") return ASK_FAILURES.ended;
   if (pausedWhen && native === "allowance-paused") return ASK_FAILURES.pausedUntil(pausedWhen);
   if (native === "daily-limit") { const when = pausedWhen ?? dailyLimitEnds(); return when ? ASK_FAILURES.todayUntil(when) : ASK_FAILURES.today; }
   if (native === "budget") return ASK_FAILURES.allowance;

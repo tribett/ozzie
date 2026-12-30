@@ -13,12 +13,22 @@ import type { SundayCapture, SundayRead, SundayRules } from "../../../core/src/s
 import { BACKGROUND_CHECKS } from "../../../core/src/kids-rules.js";
 import { buildSystemBrief } from "../../../core/src/church-systems/brief.js";
 import { b1Capture, NOW as SYSTEM_NOW } from "../../../core/test/church-systems/fixtures.js";
-import { checkLimit, phoneGap, phoneLimit, standingGapsText, SundayPage } from "../src/sunday-page.js";
+import { checkLimit, otherLimit, phoneGap, phoneLimit, standingGapsText, SundayPage } from "../src/sunday-page.js";
 import { answerText, NOTHING_READ } from "../src/phone-today.js";
+import { TodayPage, unreadLines } from "../src/today-page.js";
+import { sundayOperations } from "../../../core/src/operations-capture.js";
+import { withFictionalOperations } from "../../../core/src/fictional-operations.js";
+import { SundayReadyBrief } from "../src/sunday-ready.js";
 import { MANY_SERVICES, mergeParts } from "../src/services-merge.js";
 import { checkFindings, shownPrint } from "../src/check-digest.js";
 import { foundOf } from "../../../core/src/finding-feedback.js";
 import { markPhone } from "../src/phone.js";
+import { buildSpokenBriefing } from "../../../core/src/spoken-briefing.js";
+import { readShort } from "../../../core/src/sunday-brief.js";
+import { openDecisions, NOTHING_OPEN } from "../../../core/src/harness/compose.js";
+import { HarnessSession } from "../../../core/src/harness/session.js";
+import { HarnessTools } from "../../../core/src/harness/tools.js";
+import { harnessData } from "../../../core/test/harness/fixtures.js";
 
 const rules: SundayRules = { sundayLeads: [], checkInAfterSundaysInARow: 3 };
 const kids: SundayRules = { ...rules, kidsTeams: [{ team_id: TEAMS.nursery, min_confirmed: 2 }, { team_id: TEAMS.lyrics, min_confirmed: 1 }] };
@@ -189,6 +199,43 @@ describe("the Services page: named on a phone, the Mac's page byte for byte as b
     expect(lede(page(live(repeating(nov22Capture()))))).toMatch(/^\d+ things need a decision and \d+ (?:is|are) worth a look\. Ozzie couldn't check 1 person's repeating blockouts\.$/u);
   });
 
+  it("with nothing to decide in the services read while another watched isn't read yet, neither Today's answer nor its Sunday Ready brief vouches for them all (issues 227 and 229)", () => {
+    const PART = "Part of your services couldn't be checked, so this isn't a full picture.", brief = live(filled(nov22Capture()));
+    expect(phoneGap(brief, brief.day!)).toBeNull();
+    const store = { get: () => null, set: () => undefined };
+    const today = (over: object) => text(renderToStaticMarkup(React.createElement(TodayPage, { brief, names: nov22Capture().names, onSunday: () => undefined, now: AT, zone: "America/New_York", store, ...over })));
+    for (const device of [IPHONE, MAC]) {
+      markPhone({ classList: { add: () => {} } }, device);
+      expect(today({})).toMatch(/Nothing on Sunday needs a decision\./u);
+      const unread = today({ alsoUnread: true, notCounted: ["Youth Night hasn't been checked yet."] });
+      expect(unread).toContain(PART);
+      expect(unread).not.toMatch(/Nothing (?:on|in|needs)/u);
+    }
+    // Rooms and follow-ups that weren't read are said the same way, of the service itself.
+    const unreadRooms = sundayOperations(map(withFictionalOperations(filled(nov22Capture())), r => /^(?:calendar|people_workflow)/u.test(r.collection) ? ended(r, "timeout") : r), rules, { now: AT });
+    for (const device of [IPHONE, MAC]) {
+      markPhone({ classList: { add: () => {} } }, device);
+      expect(unreadLines(unreadRooms, undefined).length).toBeGreaterThan(0);
+      const said = today({ operations: unreadRooms });
+      expect(said).not.toMatch(/Nothing (?:on|in) /u);
+      expect(said).toContain("couldn't be checked, so this isn't a full picture.");
+    }
+    // Thursday's brief too (Codex review 7, sweep).
+    expect(text(renderToStaticMarkup(React.createElement(SundayReadyBrief, { brief, names: {}, operations: unreadRooms, onSunday: () => undefined })))).not.toContain("Nothing needs a decision");
+    const ready = (over: object) => text(renderToStaticMarkup(React.createElement(SundayReadyBrief, { brief, names: {}, onSunday: () => undefined, ...over })));
+    expect(ready({})).toContain("Nothing needs a decision");
+    // A repeating blockout Ozzie can't place is a part not checked there too (Codex review 4, M4).
+    const gap = ready({ brief: live(filled(repeating(nov22Capture()))) });
+    expect(gap).toContain(NOT_FULL);
+    expect(gap).not.toContain("Nothing needs a decision");
+    expect(ready({ unread: true, notCounted: ["Youth Night hasn't been checked yet."] })).toMatch(/Part of your services couldn't be checked, so this isn't a full picture\..*What I didn't check.*Youth Night hasn't been checked yet\./u);
+    expect(ready({ unread: true })).not.toContain("Nothing needs a decision");
+    // The service whose day has passed was checked: what Ozzie waits for, as Today's card says it.
+    const waiting = "Ozzie is waiting for the next Sunday Morning plan in Planning Center.";
+    expect(ready({ brief: null, waiting })).toContain(waiting);
+    expect(ready({ brief: null, waiting })).not.toContain("hasn't been checked yet");
+  });
+
   it("on the Mac, the page is the same with the field and without it, and never names the gap", () => {
     for (const b of [live(repeating(nov22Capture())), live(filled(repeating(nov22Capture()))), live(repeating(blakeDenied(withChecks())), kids)]) {
       expect(b.standing_gaps).toBeDefined();
@@ -209,5 +256,62 @@ describe("what Keeping watch compares and a check while closed gives back: uncha
     expect(digest.found).toEqual(foundOf(without(digest.brief), digest.ops));
     const text = JSON.stringify(digest.brief.standing_gaps);
     for (const name of Object.values(capture.names)) for (const part of name.split(" ")) expect(text).not.toContain(part);
+  });
+});
+
+// A Mac's headline, Today, the spoken briefing and Ask, beside a gap that isn't a repeating blockout.
+describe("never a plain all-clear beside a blockout Ozzie couldn't read (Codex review 7, #11)", () => {
+  const text = (html: string) => html.replace(/<[^>]+>/g, " ").replaceAll("&#x27;", "'").replace(/\s+/g, " ");
+  const run = (edit: (c: SundayCapture) => SundayCapture) => {
+    const capture = edit(filled(nov22Capture())), brief = live(capture);
+    const page = text(renderToStaticMarkup(React.createElement(SundayPage, { brief, names: capture.names, busy: false, problem: "", sender: "Pat", connected: true, hasRecording: false, configured: true,
+      canReword: false, decisions: [], onDecisions: () => undefined, operations: null, onCheck: () => undefined, onRecording: () => undefined, onExample: () => undefined })));
+    const today = text(renderToStaticMarkup(React.createElement(TodayPage, { brief, names: capture.names, onSunday: () => undefined, now: AT, zone: "America/New_York", store: { get: () => null, set: () => undefined }, operations: null } as never)));
+    const spoken = buildSpokenBriefing({ attention: null, sunday: brief, operations: null, ignoredInstructions: 0, quietCount: 0 }, { timeZone: "America/New_York" }).sections[0]!.sentences.join(" ");
+    return { brief, page, today, spoken };
+  };
+
+  it("says what was read, on a Mac, where the blockout's times can't be read", () => {
+    const gap = run(unreadableTimes);
+    expect(gap.brief.standing_gaps?.blockouts_other).toHaveLength(1);
+    expect(gap.page).toContain("Nothing in what was read needs a decision");
+    expect(gap.page).not.toContain("Nothing needs a decision");
+    expect(gap.today).not.toContain("Nothing on Sunday needs a decision.");
+    expect(gap.today).not.toContain("Nothing needs you right now.");
+    expect(gap.spoken).not.toMatch(/nothing needs a decision/iu);
+    // A repeating blockout alone leaves them as they were (owner decision).
+    const repeats = run(repeating);
+    expect(repeats.page).toContain("Nothing needs a decision");
+    expect(repeats.today).toContain("Nothing on Sunday needs a decision.");
+  });
+
+  it("says it in Ask too, and of several services when any one of them has such a gap", async () => {
+    const asked = async (edit: (c: SundayCapture) => SundayCapture) => {
+      // (Blake's background check is read and current, so nothing but the blockout is in question; Codex review 33, #1.)
+      const current = map(withChecks(), r => blakes(r) ? { ...r, body: { data: [{ type: "BackgroundCheck", id: "950", attributes: { status: "complete_clear", current: true, expires_on: null }, relationships: { person: { data: { type: "Person", id: PEOPLE.nurseryConfirmed } } } }] } } : r);
+      const marked: SundayRules = { ...rules, kidsTeams: [{ team_id: TEAMS.nursery, min_confirmed: 1 }] };
+      const capture = edit(filled(current)), data = harnessData({ mode: "live", capture, rules: marked });
+      // (No rooms or follow-ups, so only the Services check is in question.)
+      data.brief = live(capture, marked);
+      data.operations = null;
+      return (await openDecisions(new HarnessTools(data, new HarnessSession(), { now: () => AT }), new AbortController().signal)).paragraphs;
+    };
+    expect(await asked(unreadableTimes)).toContain("Nothing in what was read needs a decision.");
+    expect(await asked(unreadableTimes)).not.toContain(NOTHING_OPEN);
+    expect(await asked(repeating)).toContain(NOTHING_OPEN);
+    const merged = (other: SundayBrief) => mergeParts({ brief: live(filled(repeating(nov22Capture()))), decisions: [] }, [{ plan_id: "9100", brief: other, decisions: [] }]).brief;
+    expect(readShort(merged(live(filled(unreadableTimes(nov22Capture())))))).toBe(true);
+    expect(readShort(merged(live(filled(repeating(nov22Capture())))))).toBe(false);
+    expect(readShort(merged(live(filled(nov22Capture()))))).toBe(false);
+  });
+});
+
+describe("a first result's line about another service watched (Codex review 7, sweep)", () => {
+  it("says nothing of it as needing nothing when its own rooms weren't read", () => {
+    const brief = live(filled(nov22Capture())), day = brief.day!;
+    const operations = (r: (x: SundayRead) => SundayRead) => sundayOperations(map(withFictionalOperations(filled(nov22Capture())), r), rules, { now: AT });
+    expect(otherLimit({ brief, operations: operations(r => r) }, day)).toBeNull();
+    expect(otherLimit({ brief, operations: operations(r => r.collection.startsWith("calendar") ? ended(r, "timeout") : r) }, day))
+      .toBe(NOT_FULL);
   });
 });

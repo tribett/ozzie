@@ -10,7 +10,7 @@
 // are resolved on this Mac at render time. A correction's note is typed by a person; it stays on this
 // Mac and is never part of anything sent to an AI model (rules.current reads fixed fields only).
 import type { SundayChange } from "./sunday-changes.js";
-import type { Finding, SundayBrief } from "./sunday-brief.js";
+import { asBefore, cardKeys, everyCard, needKey, savedCard, settledKey, type Finding, type SundayBrief } from "./sunday-brief.js";
 import type { GroupMeeting, SundayOperations } from "./operations-capture.js";
 import type { FollowUpFinding, RoomFinding } from "./operations-findings/types.js";
 import { canEscalate } from "./escalation-draft.js";
@@ -46,6 +46,11 @@ export interface FeedbackTarget {
   tone: "decision" | "look";
   scope: FeedbackScope;
   labels?: FeedbackLabels;
+  /**
+   * The facts an earlier version kept a correction of it by, which say no service time: one role or team can have two that
+   * fit (Codex review 14, #3, #5).
+   */
+  before?: readonly string[];
   /** What "Always do this" would prepare for this finding, when anything fits. */
   action?: AlwaysAction | null;
 }
@@ -129,9 +134,14 @@ export function stopFor(entries: readonly FeedbackEntry[], t: Pick<FeedbackTarge
   if (NEVER_STOPPED.has(t.kind)) return null;
   return entries.find((e): e is StopEntry => e.type === "stop" && e.kind === t.kind && scopeMatches(e.scope, t.scope)) ?? null;
 }
-export function correctionFor(entries: readonly FeedbackEntry[], t: Pick<FeedbackTarget, "kind" | "key" | "occurrence" | "facts">): CorrectionEntry | null {
+/** Whether what a correction says is so of this finding (a team's lead was said beside one of its roles: only that one's). */
+type Corrected = Pick<FeedbackTarget, "kind" | "key" | "occurrence" | "facts" | "before" | "labels">;
+const fits = (e: CorrectionEntry, x: Corrected) => e.kind === x.kind && e.occurrence === x.occurrence && (e.facts === x.facts
+  || !!x.before?.includes(e.facts) && (e.labels.team === undefined || x.labels?.team === undefined || e.labels.team === x.labels.team));
+/** `among`: every finding the check shows, which one kept by an earlier version is told apart by (sunday-brief.ts savedCard). */
+export function correctionFor<T extends Corrected>(entries: readonly FeedbackEntry[], t: T, among: readonly T[] = [t]): CorrectionEntry | null {
   if (NEVER_HIDDEN.has(t.kind)) return null;
-  return entries.find((e): e is CorrectionEntry => e.type === "correction" && hidesFinding(e) && e.kind === t.kind && e.key === t.key && e.occurrence === t.occurrence && e.facts === t.facts) ?? null;
+  return entries.find((e): e is CorrectionEntry => e.type === "correction" && hidesFinding(e) && savedCard(among, e.key, x => fits(e, x)) === t) ?? null;
 }
 export function alwaysFor(entries: readonly FeedbackEntry[], t: Pick<FeedbackTarget, "kind" | "scope" | "action">): AlwaysEntry | null {
   if (!t.action) return null;
@@ -142,10 +152,9 @@ export function alwaysFor(entries: readonly FeedbackEntry[], t: Pick<FeedbackTar
 export interface Hidden<T> { item: T; entry: StopEntry | CorrectionEntry }
 /** Lay the entries over one check's findings. A stop entry wins over a correction; a check that couldn't be completed always shows. */
 export function applyFeedback<T>(items: readonly T[], targetOf: (item: T) => FeedbackTarget, entries: readonly FeedbackEntry[]): { shown: T[]; hidden: Hidden<T>[] } {
-  const shown: T[] = [], hidden: Hidden<T>[] = [];
-  for (const item of items) {
-    const t = targetOf(item);
-    const entry = entries.length ? stopFor(entries, t) ?? correctionFor(entries, t) : null;
+  const shown: T[] = [], hidden: Hidden<T>[] = [], targets = entries.length ? items.map(targetOf) : [];
+  for (const [i, item] of items.entries()) {
+    const t = targets[i], entry = t ? stopFor(entries, t) ?? correctionFor(entries, t, targets) : null;
     if (entry) hidden.push({ item, entry }); else shown.push(item);
   }
   return { shown, hidden };
@@ -164,6 +173,14 @@ export function stableFindingKey(findingId: string): string {
     return Array.isArray(parts) && parts.length > 3 ? JSON.stringify(parts.slice(3)) : findingId;
   } catch { return findingId; }
 }
+const factsOf = (f: Finding, ...more: unknown[]): string => JSON.stringify([f.remaining ?? null, f.notification ?? null, f.sundays ?? null, f.person_id ?? null, sorted(f.confirmed), sorted(f.pending_leads),
+  ...(f.kind === "too-few-confirmed" || f.kind === "background-check" ? [f.needed ?? null, sorted(f.asked), sorted(f.not_sent), f.check ?? null, f.tone] : []),
+  // Who hasn't answered where the system doesn't say whether the request was sent (Breeze): only when there is someone.
+  ...(f.waiting?.length ? [sorted(f.waiting)] : []),
+  // Whose answer couldn't be read (a kids count, any system): only when there is someone.
+  ...(f.unreadable?.length ? [["unreadable", sorted(f.unreadable)]] : []),
+  // A blockout adds each role it overlaps and how Planning Center counts the person there.
+  ...(f.kind === "blockout" ? [(f.serving ?? []).map(s => [s.team_id, s.name, s.status, s.interval?.starts_at ?? null, s.interval?.ends_at ?? null])] : []), ...more]);
 /** A Sunday finding. A missing or unconfirmed lead is about the whole team; everything else about its role, and its person when it has one. */
 export function briefTarget(f: Finding, occurrence: string, occurrenceLabel?: string | null): FeedbackTarget {
   const team = f.kind === "lead-missing" || f.kind === "lead-unverified";
@@ -171,19 +188,15 @@ export function briefTarget(f: Finding, occurrence: string, occurrenceLabel?: st
     ...(f.position ? team ? { team_id: f.position.team_id } : { team_id: f.position.team_id, position: f.position.name } : {}),
     ...(f.person_id ? { person_id: f.person_id } : {}),
   };
+  const timed = team || f.kind === "needs-people";
   const action: AlwaysAction | null = canRemind(f) ? "prepare-reminder" : canEscalate(f) ? "prepare-leader-note" : null;
   return {
     kind: f.kind, key: f.key, occurrence, tone: f.tone, scope, action,
     // Kids findings add what they state (the rule's number, who is pending, the background-check fact), so a
     // correction stops hiding one as soon as that changes. Other kinds keep their facts exactly as before.
-    facts: JSON.stringify([f.remaining ?? null, f.notification ?? null, f.sundays ?? null, f.person_id ?? null, sorted(f.confirmed), sorted(f.pending_leads),
-      ...(f.kind === "too-few-confirmed" || f.kind === "background-check" ? [f.needed ?? null, sorted(f.asked), sorted(f.not_sent), f.check ?? null, f.tone] : []),
-      // Who hasn't answered where the system doesn't say whether the request was sent (Breeze): only when there is someone.
-      ...(f.waiting?.length ? [sorted(f.waiting)] : []),
-      // Whose answer couldn't be read (a kids count, any system): only when there is someone.
-      ...(f.unreadable?.length ? [["unreadable", sorted(f.unreadable)]] : []),
-      // A blockout adds each role it overlaps and how Planning Center counts the person there.
-      ...(f.kind === "blockout" ? [(f.serving ?? []).map(s => [s.team_id, s.name, s.status, s.interval?.starts_at ?? null, s.interval?.ends_at ?? null])] : [])]),
+    // An open role and a team's lead add the time they are at: what was said of one service time is never said of another.
+    facts: timed ? factsOf(f, ["at", f.position?.interval?.starts_at ?? null]) : factsOf(f),
+    ...(timed ? { before: [factsOf(f), factsOf(asBefore(f))] } : {}),
     labels: { ...(team && f.position ? { team: f.position.name } : {}), ...(occurrenceLabel ? { occurrence: occurrenceLabel } : {}) },
   };
 }
@@ -354,16 +367,37 @@ export function urgencyEntry(t: Pick<FeedbackTarget, "kind" | "tone">, level: Ur
 /**
  * Adds an entry, replacing one that says the same thing (one urgency per kind). On one finding, a correction replaces
  * only an earlier one about the same `what`: a note about a person's details never undoes "the finding isn't right", or
- * the other way round (review P, L9). Oldest go first past the limit.
+ * the other way round (review P, L9). Oldest go first past the limit. `of`: the finding a correction is about, so one an
+ * earlier version kept of it goes too (Codex review 16, #9).
  */
-export function withEntry(entries: readonly FeedbackEntry[], entry: FeedbackEntry): FeedbackEntry[] {
+export function withEntry(entries: readonly FeedbackEntry[], entry: FeedbackEntry, of?: FeedbackTarget): FeedbackEntry[] {
   const same = (e: FeedbackEntry) => e.type === entry.type && e.kind === entry.kind && (
     entry.type === "urgency" ||
     (entry.type === "stop" && sameScope((e as StopEntry).scope, entry.scope)) ||
     (entry.type === "always" && (e as AlwaysEntry).action === entry.action && sameScope((e as AlwaysEntry).scope, entry.scope)) ||
-    (entry.type === "correction" && (e as CorrectionEntry).key === entry.key && (e as CorrectionEntry).occurrence === entry.occurrence
+    (entry.type === "correction" && ((e as CorrectionEntry).key === entry.key && (e as CorrectionEntry).occurrence === entry.occurrence
+      || !!of && cardKeys(of.key).includes((e as CorrectionEntry).key) && fits(e as CorrectionEntry, of))
       && ((e as CorrectionEntry).what ?? "finding") === (entry.what ?? "finding")));
   return [...entries.filter(e => !same(e)), entry].slice(-FEEDBACK_MAX);
+}
+/**
+ * The entries as kept after this check, each correction an earlier version kept of its plan now said of its one card: by
+ * its own key (sunday-brief.ts settledKey) and with its time. The same list when none changed.
+ */
+export function settleCorrections(brief: SundayBrief, entries: FeedbackEntry[]): FeedbackEntry[] {
+  const next = entries.map((e): FeedbackEntry => {
+    if (e.type !== "correction" || e.occurrence !== brief.plan.id || e.facts.includes('["at",')) return e;
+    const of = (f: Finding) => briefTarget(f, brief.plan.id), roles = brief.positions.map(p => ({ key: p.key ?? needKey(p.team_id, p.name), at: p.at }));
+    // (With no card of its own there now, the role or the lead it was said of, beside the same role; Codex review 17, #4.)
+    const gone = [...roles.map(r => r.key), ...(brief.leads ?? []).filter(l => e.labels.team === undefined || e.labels.team === l.beside).flatMap(l => [l.key, l.key.replace('"lead"', '"lead-unverified"')])];
+    const key = settledKey(brief, e.key, f => fits(e, of(f)), gone, true);
+    if (key === null) return e;
+    // (Planning Center's role has one key at every time: only its time says that another opening of the name isn't this one.)
+    const card = everyCard(brief).map(of).find(t => t.key === key && fits(e, t));
+    const at = roles.find(r => r.key === key)?.at;
+    return card ? { ...e, key: card.key, facts: card.facts } : key !== e.key ? { ...e, key } : at === undefined ? e : { ...e, facts: `${e.facts.slice(0, -1)},${JSON.stringify(["at", at])}]` };
+  });
+  return next.some((e, i) => e !== entries[i]) ? next : entries;
 }
 export const withoutEntry = (entries: readonly FeedbackEntry[], id: string) => entries.filter(e => e.id !== id);
 

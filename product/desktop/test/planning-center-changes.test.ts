@@ -1976,7 +1976,7 @@ describe("the change code stays on the page: nothing that reaches a model, a not
   const CHANGES = "product/desktop/src/planning-center-changes.ts";
   const CARD = "product/desktop/src/change-card.tsx";
   const APP = "product/desktop/src/App.tsx";
-  const COMMANDS = ["changes_status", "changes_set", "change_prepare", "change_confirm", "change_undo", "change_history"];
+  const COMMANDS = ["changes_status", "changes_set", "change_prepare", "change_confirm", "change_undo", "change_history", "change_roles"];
   /** Commands that reach a model, send a notice, write the copy for other AI apps or Siri, or carry text off the page. */
   const OUTWARD = ["reword_draft", "agent_step", "responsibility_agent_step", "share_last_check", "notify_sunday_attention", "notify_ozzie", "managed_connect",
     "save_shortcuts_check", "speak_briefing", "open_draft", "open_draft_to", "phone_notice_test", "look_up_card_name"];
@@ -2045,6 +2045,7 @@ describe("the change code stays on the page: nothing that reaches a model, a not
     await changes.confirm("0123456789abcdef0123456789abcdef", "pending");
     await changes.undo("88001");
     await changes.history(20);
+    await changes.roles();
     expect(native.calls).toEqual([
       { command: "changes_status", args: undefined },
       { command: "changes_set", args: { on: true } },
@@ -2053,6 +2054,7 @@ describe("the change code stays on the page: nothing that reaches a model, a not
       { command: "change_confirm", args: { change: "0123456789abcdef0123456789abcdef", despiteAdvice: "pending" } },
       { command: "change_undo", args: { row: "88001" } },
       { command: "change_history", args: { limit: 20 } },
+      { command: "change_roles", args: undefined },
     ]);
   });
 });

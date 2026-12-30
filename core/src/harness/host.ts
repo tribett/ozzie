@@ -7,8 +7,8 @@
 // this session issued), allows one Planning Center refresh per task, bounds each tool by
 // HARNESS_LIMITS.toolMs and the task's signal, and maps every failure to the contract's ToolError
 // codes. Each run goes through an AuthorizationBroker bound to the workspace and to the service types
-// this host was set up for, so a task for another workspace, or data from another service type
-// passed in later, is denied there too.
+// this host was set up for, else those of the checks held for the church now (HarnessData `serviceTypes`), so a task for
+// another workspace, or data from another service type passed in later, is denied there too.
 // An ask task whose question holds a watched service's [Service N] label (ask.ts prepareAsk) reads the services tools for
 // that service only: the services its question's own labels stand for in this session are the tools' `scope` (tools.ts),
 // decided here from the checked task, never from anything the model says.
@@ -17,10 +17,10 @@ import { HARNESS_LIMITS, type AgentTask, type Skill, type ToolEnvelope, type Too
 import type { HarnessSession } from "./session.js";
 import { checkArguments, isToolName, OPERATIONS_TOOLS, TOOL_SPECS, type HarnessTools, type Scope } from "./tools.js";
 
-/** The services an ask task's question names, by their own names, from its [Service N] labels this session issued. */
+/** The services an ask task's question names, by their own names, from its [Service N] labels this session issued; none where it is about every one (session.ts `ofEvery`). */
 export function serviceScope(question: string | undefined, session: HarnessSession): Scope {
   const names = new Set<string>();
-  for (const m of (question ?? "").matchAll(/\[Service [1-9]\d{0,3}\]/gu)) {
+  if (question !== undefined && !session.ofEvery(question)) for (const m of question.matchAll(/\[Service [1-9]\d{0,3}\]/gu)) {
     const t = session.target(m[0]);
     if (t?.kind === "service") names.add(t.name);
   }
@@ -32,7 +32,10 @@ export interface HostOptions {
   workspace_id: string;
   tools: HarnessTools;
   skills: ReadonlyMap<string, Skill>;
-  /** The Planning Center service types this workspace reads. Defaults to the service type of the first check the host sees. */
+  /**
+   * The Planning Center service types this workspace reads. Defaults to those of the checks held now, as the data says them
+   * (HarnessData `serviceTypes`), else the service type of the first check the host sees.
+   */
   serviceTypes?: readonly string[];
   /** Defaults to HARNESS_LIMITS.toolMs. */
   toolMs?: number;
@@ -42,7 +45,9 @@ export class HarnessHost implements ToolHost {
   readonly #workspace: string;
   readonly #tools: HarnessTools;
   readonly #skills: ReadonlyMap<string, Skill>;
-  #serviceTypes: readonly string[] | null;
+  /** The types this host was told it serves; null: the data's own (`serviceTypes`), else the first one seen. */
+  readonly #told: readonly string[] | null;
+  #first: string | null;
   readonly #toolMs: number;
   /** Tasks that already checked Planning Center again (review B-S8: one refresh per task). */
   readonly #refreshed = new Set<string>();
@@ -52,7 +57,8 @@ export class HarnessHost implements ToolHost {
     this.#skills = options.skills;
     // Fixed once, never re-read from later data (review N7: binding to each check's own service type checked nothing).
     const own = options.tools.data.capture?.service_type_id;
-    this.#serviceTypes = options.serviceTypes ? Object.freeze([...options.serviceTypes]) : own ? Object.freeze([own]) : null;
+    this.#told = options.serviceTypes ? Object.freeze([...options.serviceTypes]) : null;
+    this.#first = own ?? null;
     this.#toolMs = options.toolMs ?? HARNESS_LIMITS.toolMs;
   }
 
@@ -83,10 +89,11 @@ export class HarnessHost implements ToolHost {
       this.#refreshed.add(task.id);
     }
 
-    // The service type of the data the tool will read, checked against the types this host was set up for.
+    // The service type of the data the tool will read, checked against the types this host serves. With several services
+    // watched, another one's check stands for the first once its day has passed (issue 229): the data says which are held.
     const serviceType = this.#tools.data.capture?.service_type_id ?? "none";
-    if (this.#serviceTypes === null && this.#tools.data.capture?.service_type_id) this.#serviceTypes = Object.freeze([serviceType]);
-    const broker = new AuthorizationBroker(this.#workspace, [...(this.#serviceTypes ?? [])]);
+    this.#first ??= this.#tools.data.capture?.service_type_id ?? null;
+    const broker = new AuthorizationBroker(this.#workspace, [...(this.#told ?? this.#tools.data.serviceTypes ?? (this.#first ? [this.#first] : []))]);
     const tools = this.#tools;
     const scope = task.kind === "ask" ? serviceScope(task.question, tools.session) : [];
     broker.register({ name, read: (_args, context) => tools.run(name, checked, context?.signal ?? signal, task.id, scope) });

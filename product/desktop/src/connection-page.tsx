@@ -175,7 +175,7 @@ export function ConnectionPage({ system, others, watched, status, kept = null, c
   changes, onDisconnectTried, onPlanService }: {
   status: ConnectionStatus | null; settings: Settings; onSettings: (s: Settings) => void; onStatus: (s: ConnectionStatus) => void;
   /** The plan picked in the picker, with its service's Planning Center name, so App can name that service on screen. */
-  onPlanService?: ((planId: string, name: string | null) => void) | undefined;
+  onPlanService?: ((planId: string, name: string | null, serviceTypeId: string, sortDate: string) => void) | undefined;
   /** A church on B1 Church or Breeze: its own section (system-settings.tsx), in place of Planning Center's. */
   system?: ReactNode;
   /** Every church's way to the other church systems: switching, and Genesis read beside (system-settings.tsx). */

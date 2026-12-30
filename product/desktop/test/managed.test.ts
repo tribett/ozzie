@@ -181,6 +181,12 @@ describe("Ozzie's AI: native commands and the words wherever AI was asked for", 
     }
     expect(PAUSED_TEXT).toBe("Ozzie's AI is paused until this month's answers start again. Everything else in Ozzie still works.");
     expect(modelProblem("allowance-paused")).toBe(`${PAUSED_TEXT} Your draft is unchanged.`);
+    // A plan that was cancelled doesn't start again by itself (owner, 2026-12-26; issue 232), whatever day the account gives.
+    const none = { plan: "none", allowance_steps: 0, used_steps: 0, period_ends: "", warning: "paused", checked_at_ms: 1, offline: false };
+    const ended = "Ozzie's AI has ended. Everything else in Ozzie keeps working. Your draft is unchanged.";
+    expect(modelProblem("allowance-paused", { ...none, plan_reason: "cancelled" })).toBe(ended);
+    expect(modelProblem("allowance-paused", { ...none, plan_reason: "cancelled", paused_until: "2099-01-01T00:00:00Z" })).toBe(ended);
+    expect(modelProblem("allowance-paused", { ...none, plan_reason: "payment-failed" })).toBe(`${PAUSED_TEXT} Your draft is unchanged.`);
     expect(modelProblem("contact-detail")).toBe("This note looks like it holds a phone number or email address, so Ozzie's AI didn't send it. Your draft is unchanged.");
     expect(modelProblem("rate-limited")).toBe("The AI service asked Ozzie to slow down. Try again in a minute.");
     expect(modelProblem("not-configured")).toBe("Rewording needs AI, but everything else in Ozzie works without it. Your draft is unchanged.");

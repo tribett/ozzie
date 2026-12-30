@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildSundayBrief, byServiceTime, findingTime, leadKey, needKey, NO_ONE_TIME, shownUncertainties, sundayShownCount, teamLeaders } from "../src/sunday-brief.js";
+import { buildSundayBrief, byServiceTime, findingTime, leadKey, mayBeAt, needKey, NO_ONE_TIME, shownUncertainties, sundayShownCount, teamLeaders } from "../src/sunday-brief.js";
 import type { SundayCapture } from "../src/sunday-capture.js";
 import { nov22Capture, PEOPLE, SERVICE, TEAMS } from "../src/fictional-sunday.js";
 import { fictionalOperations, withFictionalOperations } from "../src/fictional-operations.js";
@@ -145,7 +145,7 @@ describe("Sunday lead rule", () => {
       relationships: { team: { data: { type: "Team", id: TEAMS.nursery } }, time: { data: { type: "PlanTime", id: "9001" } } } });
     const leads = buildSundayBrief(capture, nurseryLead, NOW).findings.filter(f => f.kind === "lead-missing");
     expect(leads).toHaveLength(1);
-    expect(leads[0]).toMatchObject({ key: leadKey(TEAMS.nursery), leaders: [PEOPLE.nurseryLeader], pending_leads: [] });
+    expect(leads[0]).toMatchObject({ key: leadKey(TEAMS.nursery, SERVICE), leaders: [PEOPLE.nurseryLeader], pending_leads: [] });
     expect(leads[0]!.why.join(" ")).toContain("isn't the same as being scheduled to lead");
   });
 
@@ -198,7 +198,7 @@ describe("Sunday lead rule", () => {
     expect(brief.findings.some(f => f.kind === "lead-missing")).toBe(false);
     const unverified = brief.findings.filter(f => f.kind === "lead-unverified");
     expect(unverified).toHaveLength(1);
-    expect(unverified[0]).toMatchObject({ tone: "look", key: JSON.stringify(["lead-unverified", TEAMS.nursery]) });
+    expect(unverified[0]).toMatchObject({ tone: "look", key: JSON.stringify(["lead-unverified", TEAMS.nursery, SERVICE.starts_at]) });
     expect(brief.positions.find(p => p.name === "Nursery")!.lead).toBe("unverified");
   });
 });
@@ -228,8 +228,8 @@ describe("Worth a look and What I didn't check", () => {
   it("lists each position as read, so a filled gap can be told apart from a decision", () => {
     const positions = buildSundayBrief(nov22Capture(), rules, NOW).positions;
     expect(positions).toEqual(expect.arrayContaining([
-      { team_id: TEAMS.greeter, name: "Greeter", remaining: 1, pending: 0, lead: "not-required" },
-      { team_id: TEAMS.lyrics, name: "Lyrics", remaining: 0, pending: 1, lead: "not-required" },
+      { team_id: TEAMS.greeter, name: "Greeter", remaining: 1, pending: 0, lead: "not-required", at: "2026-11-22T14:30:00Z" },
+      { team_id: TEAMS.lyrics, name: "Lyrics", remaining: 0, pending: 1, lead: "not-required", at: "2026-11-22T14:30:00Z" },
     ]));
   });
 
@@ -307,7 +307,7 @@ describe("someone scheduled with a blockout at that time", () => {
       ],
     }]);
     // The role still reads as Planning Center reads it: nothing remaining, nothing pending.
-    expect(brief.positions.find(p => p.name === "Greeter")).toEqual({ team_id: TEAMS.greeter, name: "Greeter", remaining: 0, pending: 0, lead: "not-required" });
+    expect(brief.positions.find(p => p.name === "Greeter")).toEqual({ team_id: TEAMS.greeter, name: "Greeter", remaining: 0, pending: 0, lead: "not-required", at: "2026-11-22T14:30:00Z" });
     expect(sundayShownCount(applyDecisions(brief, []), null)).toEqual({ decisions: 0, looks: 1, resolved: 0 });
   });
 
@@ -422,6 +422,16 @@ describe("one plan with two service times: what each service needs (owner decisi
     expect(byServiceTime(brief.findings, findingTime, undefined, brief.time_zone)).toBeNull();
   });
 
+  it("what may be about a service time: each it covers and no other, and any where its time isn't known (Codex review 15, #3)", () => {
+    const [nine, eleven, five] = ["09", "11", "17"].map(h => ({ starts_at: `2026-11-22T${h}:00:00Z`, ends_at: `2026-11-22T${h}:50:00Z` })) as [typeof SERVICE, typeof SERVICE, typeof SERVICE];
+    const base = { id: "x", key: "x", tone: "look" as const, why: [] }, at = (f: Parameters<typeof mayBeAt>[0]) => [nine, eleven, five].map(t => mayBeAt(f, t.starts_at));
+    const role = (interval: typeof SERVICE | null) => ({ id: "p", team_id: "t", name: "Greeter", interval });
+    expect(at({ ...base, kind: "pending", position: role(nine) })).toEqual([true, false, false]);
+    expect(at({ ...base, kind: "pending", position: role(null), covers: [nine, eleven] })).toEqual([true, true, false]);
+    expect(at({ ...base, kind: "pending", position: role(null) })).toEqual([true, true, true]);
+    for (const kind of ["worth-a-look", "streak"] as const) expect(at({ ...base, kind })).toEqual([false, false, false]);
+  });
+
   it("a check that couldn't be completed, and a person's weeks in a row, name no single time", () => {
     expect(findingTime({ kind: "worth-a-look" })).toBeNull();
     expect(findingTime({ kind: "streak" })).toBeNull();
@@ -429,3 +439,27 @@ describe("one plan with two service times: what each service needs (owner decisi
   });
 });
 
+
+describe("a team whose only role is its scheduled lead (Codex review 8, #8)", () => {
+  // Lyrics has one person, asked and not answered, and no open spot; Church rules name its only role as its scheduled lead.
+  const leadOnly = { ...rules, sundayLeads: [{ team_id: TEAMS.lyrics, lead_position: "Lyrics" }] };
+  const answered = (status: string) => {
+    const capture = nov22Capture();
+    const member = rowsOf(capture, "team_members").find(m => m.id === "403")!;
+    Object.assign(member.attributes, { status, notification_sent_at: "2026-11-01T12:00:00Z" });
+    return buildSundayBrief(capture, leadOnly, NOW);
+  };
+
+  it("never loses the lead's request, pending, declined or unread, and keeps the role", () => {
+    for (const [status, kinds] of [["U", ["pending", "lead-missing"]], ["D", ["lead-missing"]], ["Z", ["lead-unverified"]]] as const) {
+      const brief = answered(status);
+      const lyrics = brief.findings.filter(f => f.position?.team_id === TEAMS.lyrics);
+      for (const kind of kinds) expect(lyrics.map(f => f.kind), status).toContain(kind);
+      expect(brief.positions.filter(p => p.team_id === TEAMS.lyrics).map(p => [p.name, p.remaining]), status).toEqual([["Lyrics", 0]]);
+    }
+    expect(answered("C").findings.filter(f => f.position?.team_id === TEAMS.lyrics)).toEqual([]);
+    // With Church rules naming no lead, the same pending request as ever.
+    const plain = buildSundayBrief(nov22Capture(), rules, NOW);
+    expect(answered("U").findings.filter(f => f.kind === "pending")).toHaveLength(plain.findings.filter(f => f.kind === "pending").length);
+  });
+});

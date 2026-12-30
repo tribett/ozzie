@@ -68,7 +68,7 @@ fn the_list_is_the_one_file_the_page_reads_and_it_parses() {
     let ask = include_str!("../../src/ask.ts");
     for line in [
         "export const mentionsBackgroundCheck = (typed: string) => backgroundWording(typed);",
-        "if (mentionsBackgroundCheck(plain) || mentionsBackgroundCheck(typed)) return refuse(",
+        "if (mentionsBackgroundCheck(plain) || mentionsBackgroundCheck(typed)) {",
     ] {
         assert!(ask.contains(line), "{line}");
     }

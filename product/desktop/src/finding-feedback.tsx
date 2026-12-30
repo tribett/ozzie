@@ -179,7 +179,7 @@ export function FindingFeedback({ target, feedback, correction, onCorrection, on
   const level = urgencyFor(entries, target.kind);
   const promote = urgency && canPromote(target), demote = urgency && canDemote(target);
   const save = (entry: FeedbackEntry, said: string, whole = false) => {
-    feedback.change(withEntry(entries, entry), whole ? said : `${said} It's on your Church rules, where you can change it any time.`);
+    feedback.change(withEntry(entries, entry, target), whole ? said : `${said} It's on your Church rules, where you can change it any time.`);
     if (entry.type === "correction" && hidesFinding(entry)) onHideFinding?.();
     setProblem("");
     if (entry.type !== "correction" && correction) { setStage("correct"); return; }

@@ -5,6 +5,7 @@ use ozzie_native_auth::ledger::{LedgerError, TaskLedger, TaskRow};
 use ozzie_native_auth::model::{
     self as model_route, DraftRequest, KeychainKeys, ModelError, ModelStatus, Route,
 };
+use ozzie_native_auth::just_read::{HandingOver, JustRead, ON_ITS_WAY};
 use ozzie_native_auth::name_guard::NameGuard;
 use ozzie_native_auth::shared_check::{self, ShareError, SharedSystem};
 use ozzie_native_auth::{
@@ -228,6 +229,8 @@ enum ConsumerError {
     KeepUnchecked(AuthError),
     /// A church the person chose to leave isn't checked back into use.
     LeftChurch,
+    /// Saved checks of a church Ozzie isn't using, whatever number the page names (`only_in_use`): none is deleted.
+    OtherChurch,
     /// A sign-in Ozzie found saved isn't switched to as it is; the person signs in instead.
     SignInInstead,
     /// The test copy of Ozzie offers no Planning Center sign-in: Planning Center would send it to the real app's own
@@ -274,7 +277,7 @@ impl Consumer {
 /// their words ("for", "new", "group") would refuse ordinary drafts, so they are kept out of
 /// model input by the webview's placeholder boundary instead (contract: never model input).
 #[derive(Clone, Default)]
-struct SessionNames(Arc<Mutex<NameGuard>>);
+struct SessionNames(Arc<Mutex<NameGuard>>, JustRead);
 impl SessionNames {
     fn remember(&self, capture: &SundayCapture) {
         self.0
@@ -298,6 +301,19 @@ impl SessionNames {
             .unwrap_or_else(|e| e.into_inner())
             .remember(names);
     }
+    /// A check was read; held until its answer goes to the page (`just_read`).
+    pub(crate) fn handing_over(&self) -> HandingOver {
+        self.1.handing_over()
+    }
+    /// The live names for one request the page has just handed over: a role or room named by a check that
+    /// ends from now on, or whose answer may still be on its way, is one the page couldn't look for (`changed`).
+    fn asked(&self) -> Asked {
+        let now = std::time::Instant::now();
+        Asked {
+            names: self.clone(),
+            since: now.checked_sub(ON_ITS_WAY).unwrap_or(now),
+        }
+    }
     /// The watched services' own names while more than one is watched (`remember_watched_services`),
     /// replacing the last list. Guard-only: never returned or saved.
     fn set_services(&self, names: &[String]) {
@@ -308,6 +324,19 @@ impl SessionNames {
     }
     fn snapshot(&self) -> NameGuard {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+/// `SessionNames` for one request (`asked`).
+struct Asked {
+    names: SessionNames,
+    since: std::time::Instant,
+}
+impl model_route::KnownNames for Asked {
+    fn now(&self) -> NameGuard {
+        self.names.snapshot()
+    }
+    fn changed(&self) -> bool {
+        self.names.1.since(self.since)
     }
 }
 /// At most this many watched services' names are held (the webview watches at most four).
@@ -942,6 +971,7 @@ async fn check_sunday(
             )
         })?
         .map_err(|error| ConsumerError::SundayCheck(error.reason()))?;
+        let _handing = names.handing_over();
         names.remember(&capture);
         // Who "Open in Mail" or "Open in Messages" may put in To (draft_apps::open_draft_to).
         people.remember(&capture);
@@ -1493,6 +1523,7 @@ async fn load_sunday_recording(
     tauri::async_runtime::spawn_blocking(move || {
         let capture = sunday_check::load_recording(&recordings(&app)?, &organization, &path_id)
             .map_err(ConsumerError::Recording)?;
+        let _handing = names.handing_over();
         names.remember(&capture);
         people.remember(&capture);
         // A recording never makes a change: the last live check's roles are dropped.
@@ -1502,12 +1533,23 @@ async fn load_sunday_recording(
     .await
     .map_err(|_| ConsumerError::NativeUnavailable)?
 }
+/// Saved checks are deleted only for the church Ozzie uses, or used last (`church_in_use`: kept through a Disconnect, so
+/// its own can still be deleted then), never for one only typed in Settings (Codex review 20, #3). With no church known to
+/// have been in use, nothing says it is another's.
+fn only_in_use(consumer: &Consumer, organization: &str) -> Result<(), ConsumerError> {
+    match consumer.0.church_in_use() {
+        Some(church) if church != organization => Err(ConsumerError::OtherChurch),
+        _ => Ok(()),
+    }
+}
 /// Removes this organization's saved recordings from this Mac. Never automatic.
 #[tauri::command]
 async fn delete_sunday_recordings(
+    consumer: tauri::State<'_, Consumer>,
     app: tauri::AppHandle,
     organization: String,
 ) -> Result<(), ConsumerError> {
+    only_in_use(&consumer, &organization)?;
     tauri::async_runtime::spawn_blocking(move || {
         sunday_check::delete_recordings(&recordings(&app)?, &organization)
             .map(|_| ())
@@ -1564,11 +1606,13 @@ async fn sunday_watching(
 /// plans named only a file that isn't a saved check (sunday_check::delete_service_recordings_of).
 #[tauri::command]
 async fn delete_sunday_service_recordings(
+    consumer: tauri::State<'_, Consumer>,
     app: tauri::AppHandle,
     organization: String,
     service_type_id: String,
     plan_ids: Vec<String>,
 ) -> Result<Vec<String>, ConsumerError> {
+    only_in_use(&consumer, &organization)?;
     // Up to 128 of the plans noted for it at a time (the page sends more in further calls).
     if plan_ids.len() > 128 {
         return Err(recording_io(std::io::ErrorKind::InvalidInput.into()));
@@ -1803,8 +1847,9 @@ async fn reword_draft(
     app: tauri::AppHandle,
     request: DraftRequest,
 ) -> Result<String, ModelError> {
-    // A copy, so a long model call never holds the lock a Sunday check needs.
-    let names = names.inner().snapshot();
+    // The live names (`KnownNames`), copied only while one is looked for, so a long model call never holds the lock a
+    // Sunday check needs, and a name that check learns meanwhile is known before anything is sent.
+    let names = names.inner().asked();
     tauri::async_runtime::spawn_blocking(move || {
         let dir = model_dir(&app)?;
         // A model on this Mac only at its app's own address and once checked (review L8).
@@ -1839,8 +1884,9 @@ async fn agent_step(
     request: agent::Json,
 ) -> Result<AgentStepReply, AgentError> {
     let ledger = ledger.get().map_err(|_| AgentError::LedgerUnavailable)?;
-    // A copy, so a long model call never holds the lock a Sunday check needs.
-    let names = names.inner().snapshot();
+    // The live names (`KnownNames`), copied only while one is looked for, so a long model call never holds the lock a
+    // Sunday check needs, and a name that check learns meanwhile is known before anything is sent.
+    let names = names.inner().asked();
     tauri::async_runtime::spawn_blocking(move || {
         let request = agent::parse_request(request)?;
         let dir = app
@@ -2437,6 +2483,7 @@ fn main() {
             changes::change_confirm,
             changes::change_undo,
             changes::change_history,
+            changes::change_roles,
             planning_center_pages::open_in_planning_center,
             local_tools::voice_status_check,
             local_tools::listen_for_question,
@@ -3395,11 +3442,16 @@ mod tests {
                 }
             }
             consumer.0.keep_use_history(Arc::new(LastUsed));
+            // Saved checks go only for the church in use, another one's number typed or not (Codex review 20, #3).
+            assert!(only_in_use(&consumer, "1001").is_ok());
+            assert!(matches!(only_in_use(&consumer, "2002"), Err(ConsumerError::OtherChurch)));
             let _ = std::fs::remove_dir_all(&dir);
             pco.refuse.store(true, Ordering::SeqCst);
             clock.store(2 * HOUR + 60_000, Ordering::SeqCst);
             assert!(read_renewing(&consumer, |_| Ok(())).is_err());
             assert_eq!(current_church(&consumer), None);
+            // (Not signed in now, the saved checks of the church last used can still be deleted, and no other's.)
+            assert!(only_in_use(&consumer, "1001").is_ok() && only_in_use(&consumer, "2002").is_err());
             let sign_ins = SignIns::default();
             let (church, held) = church_before_grant(&consumer).unwrap();
             assert_eq!((church.as_str(), held), ("1001", false));

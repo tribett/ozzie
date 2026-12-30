@@ -13,6 +13,7 @@ import { defaultPlan, parseRequest, type Plan } from "../../../core/src/harness/
 import { DEFAULT_QUIET_HOURS } from "../../../core/src/schedule.js";
 import { buildSystemBrief } from "../../../core/src/church-systems/brief.js";
 import type { SystemCapture } from "../../../core/src/church-systems/types.js";
+import { plainKey } from "../../../core/src/sunday-brief.js";
 import { buildSpokenBriefing } from "../../../core/src/spoken-briefing.js";
 import { bundledSkills } from "../../../core/src/harness/bundled-skills.js";
 import type { AgentStepReply, AgentStepRequest, ModelStep } from "../../../core/src/harness/contract.js";
@@ -22,7 +23,7 @@ import { nov22Capture } from "../../../core/src/fictional-sunday.js";
 import { b1Capture, breezeCapture, breezeUntimedCapture } from "../../../core/test/church-systems/fixtures.js";
 import { SystemWordsContext, systemWords } from "../src/church-system.js";
 import { SystemReadFailure } from "../src/proactive.js";
-import { createRunner, type NoticedItem, type Prepared, type RunnerContext, type RunnerView, type Runner } from "../src/responsibility-runner.js";
+import { createRunner, findingsFor, type NoticedItem, type Prepared, type RunnerContext, type RunnerView, type Runner } from "../src/responsibility-runner.js";
 import { NoticedCard, PlanCard, ResponsibilityList, TemplatePicker, startedText, type PlanActions, type PlanContext } from "../src/responsibility-views.js";
 import { noticedChanges, noticedTitle, runText } from "../src/responsibility-words.js";
 import { SundayReadyBrief } from "../src/sunday-ready.js";
@@ -479,3 +480,47 @@ function nothingNamed(roles: readonly string[], names: readonly string[], sent: 
   for (const role of roles) expect(all, role).not.toContain(role.trim());
   for (const name of names) for (const word of name.split(/\s+/u)) expect(all, word).not.toContain(word);
 }
+
+describe("a B1 Church check with a part it couldn't count", () => {
+  it("never says nothing new needs a decision, and never says B1 Church shares no numbers (Codex review 7, #12)", () => {
+    const found = findingsFor("keep-sunday-covered", systemJobCheck(b1Partial(), CT)!, RULES, b1Partial().completed_at);
+    const item: NoticedItem = { id: "n", responsibility_id: "r", template: "keep-sunday-covered", at: FRI, kind: "clear", decisions: 0, looks: found.looks, system: "b1",
+      ...(found.unnumbered ? { unnumbered: true } : {}), ...(found.unread ? { unread: true } : {}) };
+    expect(noticedTitle(item, FRI)).toMatch(/Nothing new to tell you\.$/u);
+    const whole = findingsFor("keep-sunday-covered", systemJobCheck(b1Capture(), CT)!, RULES, b1Capture().completed_at);
+    expect(whole).not.toHaveProperty("unread");
+  });
+});
+
+describe("what 0.18.1 kept of an open role, by a key without the role's id (Codex review 16, #9)", () => {
+  const STATE = "ozzie.responsibilities.state.v1", NOTICED = "ozzie.responsibilities.noticed.v1", HELD = "ozzie.responsibilities.held.v1";
+  const kept = <T,>(h: ReturnType<typeof setup>, key: string) => JSON.parse(h.store.get(key)!) as T;
+  it("is not told as new, and a notice held overnight for it still goes while it is still open", async () => {
+    const vocals = (needed: number) => (c: SystemCapture): SystemCapture => ({ ...c, positions: c.positions.map(p => p.id === "POS-vocals" ? { ...p, needed } : p) });
+    const h = setup("b1", () => vocals(1)(b1Capture())), opened = vocals(2);
+    await h.start(keepPlan(h.zone));
+    // 10:00 PM in Chicago: one more person is needed for a role that was full.
+    h.set("2026-11-21T04:00:00.000Z");
+    h.runner.captured(systemJobCheck(readAt(opened(b1Capture()), h.now()), h.zone)!);
+    await h.runner.changes([{ id: "need-opened:x", kind: "need-opened", effect: "worse", urgency: "attention", position: "Vocals", from: 0, to: 1 }], { plan_id: "PLA0000nov22", notice: true });
+    const night = h.runner.view().noticed.find(i => i.trigger === "change")!;
+    expect(night.notice).toBe("held");
+    const held = kept<{ found: { key: string }[] }[]>(h, HELD), found = held[0]!.found.map(f => f.key);
+    expect(found).toEqual([JSON.stringify(["need", "GRP-worship", "Vocals", "POS-vocals"])]);
+    h.store.set(HELD, JSON.stringify(held.map(x => ({ ...x, found: x.found.map(f => ({ ...f, key: plainKey(f.key) })) }))));
+    const noticed = kept<{ items: NoticedItem[] }>(h, NOTICED), state = kept<Record<string, { reported: string[] }>>(h, STATE);
+    h.store.set(NOTICED, JSON.stringify({ ...noticed, items: noticed.items.map(i => ({ ...i, changes: [] })) }));
+    h.store.set(STATE, JSON.stringify(Object.fromEntries(Object.entries(state).map(([id, s]) => [id, { ...s, reported: s.reported.map(plainKey) }]))));
+    // The update: the morning's newer check still shows it.
+    const again = createRunner({ native: h.fake.native, store: h.store, now: h.now, notify: h.notify });
+    h.changeTo(opened);
+    again.start({ context: () => h.context, check: h.check, prepare: h.prepare, belongs: () => true });
+    h.set("2026-11-21T14:01:00.000Z");
+    again.captured(systemJobCheck(readAt(opened(b1Capture()), h.now()), h.zone)!);
+    await again.tick();
+    expect(again.view().noticed.find(i => i.id === night.id)!.notice).toBe("sent-later");
+    // One notice, the held one: the job's own check since found nothing it hadn't said.
+    expect(h.notify).toHaveBeenCalledTimes(1);
+    expect(Object.values(kept<Record<string, { reported: string[] }>>(h, STATE)).flatMap(s => s.reported).filter(k => k.includes("Vocals")).length).toBe(1);
+  });
+});

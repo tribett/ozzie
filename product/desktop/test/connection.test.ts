@@ -2,7 +2,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { ConnectionPage } from "../src/connection-page.js";
-import { cleanYourName, connectionProblem, foundOrganization, organizationDiagnosticProblem, signNote, yourName, YOUR_NAME_MAX, type ConnectionStatus } from "../src/connection.js";
+import { churchUsed, cleanYourName, connectionProblem, foundOrganization, organizationDiagnosticProblem, signNote, yourName, YOUR_NAME_MAX, type ConnectionStatus } from "../src/connection.js";
 import { promise } from "../src/promises.js";
 
 describe("private consumer status-only presentation", () => {
@@ -111,5 +111,15 @@ describe("one-click Planning Center connect", () => {
     expect(foundOrganization(empty, connectedStatus({ found: true, state: "checking" }), null)).toBeNull();
     expect(foundOrganization(empty, connectedStatus({ found: true, organization: "01" }), null)).toBeNull();
     expect(foundOrganization(empty, connectedStatus({ found: true, organization: "" }), null)).toBeNull();
+  });
+});
+
+describe("which church Ozzie uses (Codex review 20, #2, #3)", () => {
+  const typed = { clientId: "typed-client", organization: "2002", serviceTypeId: "", planId: "" };
+  it("is the sign-in's own, else the one last in use here, and the typed one only before any was", () => {
+    expect(churchUsed(typed, { organization: "1001", client_id: "public" }, "3003|other")).toMatchObject({ organization: "1001", clientId: "public" });
+    expect(churchUsed(typed, undefined, "3003|own-copy")).toMatchObject({ organization: "3003", clientId: "own-copy" });
+    expect(churchUsed(typed, undefined, null)).toBe(typed);
+    expect(churchUsed(typed, { organization: "2002", client_id: "typed-client" }, null)).toBe(typed);
   });
 });

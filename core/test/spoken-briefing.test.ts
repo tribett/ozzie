@@ -101,6 +101,39 @@ describe("spoken briefing script", () => {
     expect(s.text).not.toMatch(/covered|all clear|nothing to worry/i);
   });
 
+  it("says each service watched that isn't counted as its page does, and says no number of decisions while one isn't read (issues 227 and 229)", () => {
+    const waits = "Ozzie is waiting for the next Sunday Morning plan in Planning Center.", unread = "Sunday Morning hasn't been checked yet.";
+    const at = (s: ReturnType<typeof buildSpokenBriefing>, id: string) => s.sections.find(x => x.id === id)!.sentences;
+    // The only service has passed: it was checked, so never "hasn't been checked yet".
+    const passed = buildSpokenBriefing({ attention: null, sunday: null, notCounted: [waits] }, { timeZone: tz });
+    expect(at(passed, "unchecked")).toEqual([waits, "No email or calendar was read."]);
+    // A follow-up that couldn't be confirmed, with no service counted: worth a look, and nothing about decisions.
+    const church = { result: { findings: [], uncertainties: [{ id: "w1", scope_id: "w1", reason: "x", refs: [] }] }, labels: {}, group_meetings: [], not_checked: [], stale: false, clear: [], checked_at: null } as unknown as NonNullable<Parameters<typeof buildSpokenBriefing>[0]["operations"]>;
+    const looked = buildSpokenBriefing({ attention: null, sunday: null, operations: church, notCounted: [waits] }, { timeZone: tz });
+    expect(at(looked, "intro")).toEqual(["Here is today's briefing. One thing is worth a look."]);
+    // Another service is read with things worth a look alone, while the first isn't read yet.
+    const looks: SundayBrief = { ...sunday, findings: sunday.findings.filter(f => f.tone === "look") };
+    const other = buildSpokenBriefing({ attention: null, sunday: looks, notCounted: [unread], unread: true }, { timeZone: tz });
+    expect(at(other, "intro")[0]).toMatch(/^Here is today's briefing\. (?:One thing is|\d+ things are) worth a look\.$/u);
+    expect(at(other, "unchecked")).toContain(unread);
+    // Every service read, or waiting for a next plan that isn't there: as always.
+    expect(at(buildSpokenBriefing({ attention: null, sunday: looks, notCounted: [waits] }, { timeZone: tz }), "intro")[0]).toMatch(/Nothing needs a decision, and /u);
+    // One read only in part, though it counts: nothing about decisions either (Codex review 3, M5).
+    const part: SundayBrief = { ...looks, findings: [{ ...looks.findings[0]!, kind: "worth-a-look" }] };
+    expect(at(buildSpokenBriefing({ attention: null, sunday: part }, { timeZone: tz }), "intro")).toEqual(["Here is today's briefing. One thing is worth a look."]);
+  });
+
+  it("says when the church's follow-ups were checked when no service is left to count (issue 229)", () => {
+    const followUp = { finding_id: "x", kind: "unowned-overdue", workflow_id: "w1", step_id: "s1", due_at: "2026-11-01T10:00:00Z", scope_id: "w1", refs: [], evidence: [] };
+    const church = { result: { findings: [followUp], uncertainties: [] }, labels: {}, group_meetings: [], not_checked: [], stale: false, clear: [], checked_at: "2026-11-23T15:00:00Z" } as unknown as NonNullable<Parameters<typeof buildSpokenBriefing>[0]["operations"]>;
+    const waits = "Ozzie is waiting for the next Sunday Morning plan in Planning Center.";
+    const times = (operations: typeof church) => buildSpokenBriefing({ attention: null, sunday: null, operations, notCounted: [waits] }, { timeZone: tz }).sections.find(x => x.id === "times")?.sentences;
+    expect(times(church)).toEqual(["Planning Center was checked Monday, November 23 at 10:00 AM."]);
+    // Nothing of the check is said: nor when it was made.
+    expect(times({ ...church, stale: true })).toBeUndefined();
+    expect(times({ ...church, checked_at: null })).toBeUndefined();
+  });
+
   it("speaks each time the way its page shows it: email in the import's zone, Sunday in this Mac's", () => {
     const s = buildSpokenBriefing(base, { timeZone: "America/Chicago", attentionTimeZone: tz });
     expect(s.sections.find(x => x.id === "times")!.sentences).toEqual([

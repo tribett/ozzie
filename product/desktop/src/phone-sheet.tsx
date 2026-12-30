@@ -113,6 +113,8 @@ export interface FindingSheetProps {
   occurrence: { id: string; label: string | null };
   /** The plan's date, for a note about a role with no time of its own. */
   sunday: string | null;
+  /** The role's team list wasn't read (core sunday-brief.ts teamUnlisted). */
+  unlisted?: boolean;
   sender: string; canReword: boolean; people: PeopleAccess | null; asked: AskedSlot | null;
   feedback: FeedbackControls | null;
   /** "Got it…" with Undo, after "This isn't right" is saved: said in the sheet while it is open. */
@@ -129,7 +131,7 @@ export interface FindingSheetProps {
   onClose: () => void;
 }
 
-export function FindingSheet({ item, names, checkedAt, zone, occurrence, sunday, sender, canReword, people, asked, feedback, notice = null, skip = null, gone = false, onWriting, onClose: close }: FindingSheetProps) {
+export function FindingSheet({ item, names, checkedAt, zone, occurrence, sunday, unlisted = false, sender, canReword, people, asked, feedback, notice = null, skip = null, gone = false, onWriting, onClose: close }: FindingSheetProps) {
   const onClose = () => close();
   const id = useId();
   const d = useDay(), w = useSystemWords();
@@ -148,7 +150,7 @@ export function FindingSheet({ item, names, checkedAt, zone, occurrence, sunday,
   useBackCloses(stage !== "finding", () => setStage("finding"));
   useEffect(() => { title.current?.focus(); }, [stage]);
   const decision = finding.tone === "decision";
-  const { title: heading, body } = findingWords(finding, names, d, w, zone, checkedAt);
+  const { title: heading, body } = findingWords(finding, names, d, w, zone, checkedAt, unlisted);
   const where = whereText(finding, d, zone);
   const rule = finding.why.find(l => RULE_LINE.test(l)) ?? null;
   const why = finding.why.filter(l => l !== rule);
@@ -173,7 +175,7 @@ export function FindingSheet({ item, names, checkedAt, zone, occurrence, sunday,
     ? <Draft key={chosen.key} finding={finding} person={chosen.id} names={names} sender={sender} sunday={sunday} canReword={canReword} onClose={back} people={people}
       mark={markFor(asked, finding, chosen.id)} kept={kept(chosen.key)} />
     : chosen.kind === "leader"
-    ? <LeaderNote key={chosen.key} finding={finding} leader={chosen.id} names={names} sender={sender} sunday={sunday} onClose={back} people={people} mark={markFor(asked, finding, chosen.id)} kept={kept(chosen.key)} />
+    ? <LeaderNote key={chosen.key} finding={finding} leader={chosen.id} unlisted={unlisted} names={names} sender={sender} sunday={sunday} onClose={back} people={people} mark={markFor(asked, finding, chosen.id)} kept={kept(chosen.key)} />
     : <ReminderNote key={chosen.key} finding={finding} names={names} sender={sender} sunday={sunday} onClose={back} people={people} mark={markFor(asked, finding, chosen.id)} kept={kept(chosen.key)} />);
   // The page keeps its last notice across sheets. Only this sheet's own save can offer Undo here.
   const [saved, setSaved] = useState<StopEntry | "notice">();

@@ -34,7 +34,7 @@ import { isTimeZone, localDate, localDay } from "../../../core/src/church-time.j
 import type { NoticedItem, RunnerView, SwitchQuestion, WriteUp } from "./responsibility-runner.js";
 import type { KeyValueStore } from "./proactive.js";
 import { SUNDAY_WORDS, type DayWords } from "../../../core/src/service-day.js";
-import { roleWithService, serviceOfTeam, type TeamServices } from "../../../core/src/sunday-brief.js";
+import { cardKeys, roleWithService, serviceOfTeam, type TeamServices } from "../../../core/src/sunday-brief.js";
 import { eyeLine, genesisNoJobs, keepTitle, pageRef } from "./day-phrases.js";
 
 export type GroupId = "attention" | "review" | "progress";
@@ -52,6 +52,8 @@ export type TodaySubject =
   /** `noticed`: the Keep Sunday covered report folded into the card, if any; `writeup`: its run's write-up, or why there is none. */
   | { type: "sunday"; decisions: number; noticed: NoticedItem | null; writeup: WriteUp | null }
   | { type: "sunday-unchecked" }
+  /** The church's follow-ups with no owner, by how many, while no service is counted (its day has passed): they are no service's. */
+  | { type: "follow-ups"; count: number }
   /** Planning Center isn't connected and the fictional example isn't on: what to do next, never invented items (audit item 2). */
   | { type: "connect" }
   /** B1 Church lists several plans on a day and Ozzie can't tell which is the watched service (system-setup.ts `unclearDay`): the person chooses. */
@@ -143,7 +145,16 @@ export interface TodayInput {
   attention: { findings: readonly AttentionFinding[]; messages: readonly Message[]; evaluated_at: string; zone: string } | null;
   /** null: Sunday hasn't been checked (in this run of the app). */
   sunday: TodaySunday | null;
+  /** With no `sunday` because its day has passed (issue 229): the church's follow-ups with no owner, past due. */
+  followUps?: number;
+  /** The church those follow-ups are of, by its Planning Center id. */
+  church?: string | null;
   watch: RunnerView | null;
+  /**
+   * The plan the first service is counted by; null when its day has passed. A Keep services covered report of any other plan
+   * counts a service that has passed, so Today leaves it out (issues 227 and 229). Absent: every report is shown.
+   */
+  countedPlan?: string | null;
   /** When an item without a time of its own was first on Today on this Mac. */
   firstSeen: Readonly<Record<string, string>>;
 }
@@ -174,6 +185,12 @@ function onSundayCard(item: NoticedItem, sunday: TodaySunday | null): sunday is 
   return item.check ? item.check.plan_id === sunday.plan_id && ms(item.check.completed_at) <= ms(sunday.checked_at) : ms(item.at) <= ms(sunday.checked_at);
 }
 
+/** The follow-ups' own item: the church's, so by no plan, and by its church, so one set aside never hides another church's (Codex review 4, M8). */
+export const followUpsId = (church: string | null | undefined) => `follow-ups:${church || "church"}`;
+export const isFollowUps = (id: string) => id.startsWith("follow-ups:");
+/** Follow-ups with no owner, as the Sunday card's line and their own item say them. */
+export const followUpsText = (n: number) => n === 1 ? "A follow-up has no owner and is past due." : `${n} follow-ups have no owner and are past due.`;
+
 /** Every Today item, in the order shown within its group. */
 export function todayItems(input: TodayInput): TodayItem[] {
   const items: TodayItem[] = [];
@@ -198,6 +215,7 @@ export function todayItems(input: TodayInput): TodayItem[] {
   const noticed: TodayItem[] = [];
   for (const [rid, item] of reports) {
     if (!current(rid)) continue;
+    if (input.countedPlan !== undefined && SUNDAY_CARD.has(item.template) && item.check && item.check.plan_id !== input.countedPlan) continue;
     // About the Sunday on the card: the card carries its decisions, notes and write-up.
     if (onSundayCard(item, input.sunday)) {
       if (input.sunday.decisions === 0) continue;
@@ -224,6 +242,8 @@ export function todayItems(input: TodayInput): TodayItem[] {
     if (input.notConnected) items.push({ id: "connect:planning-center", state: "needs-you", since: null, subject: { type: "connect" } });
     // Not beside the card that asks which plan to watch: with no check on screen this one would say the same sentence.
     else if (!input.noService && !input.choosePlan) items.push({ id: "sunday-unchecked", state: "needs-you", since: null, subject: { type: "sunday-unchecked" } });
+    const id = followUpsId(input.church);
+    if (input.followUps) items.push({ id, state: "needs-decision", since: seen(id), onToday: true, subject: { type: "follow-ups", count: input.followUps } });
   } else if (input.sunday.decisions > 0) {
     const id = `sunday:${input.sunday.plan_id}`;
     const writeup = foldedIntoSunday ? view?.writeups[foldedIntoSunday.id] ?? null : null;
@@ -463,7 +483,9 @@ const more = (n: number) => n === 1 ? "1 more person needed" : `${n} more people
 export function decisionLines(items: readonly Decided[], ops: { rooms: number; followUps: number }, zone: string, d: DayWords = SUNDAY_WORDS,
   services?: TeamServices, rooms?: readonly { key: string; service: string | null; count: number }[],
   /** How many are named: DECISIONS_NAMED on the Mac's Sunday card; a phone's Today lists every one (phone-today.tsx). */
-  limit = DECISIONS_NAMED): { named: DecisionLine[]; more: number; values: Record<string, number>; hidden: Record<string, number> } {
+  limit = DECISIONS_NAMED,
+  /** Whether a role's team list wasn't read (core sunday-brief.ts teamUnlisted): the line says nothing about its team. */
+  unlisted: (f: Decided["finding"]) => boolean = () => false): { named: DecisionLine[]; more: number; values: Record<string, number>; hidden: Record<string, number> } {
   const z = zoneOr(zone);
   const at = (iso: string) => new Date(iso).toLocaleString("en-US", { weekday: "short", hour: "numeric", minute: "2-digit", timeZone: z });
   const lines: DecisionLine[] = items.filter(i => i.state !== "resolved" && i.finding.tone === "decision").map(({ finding: f }) => {
@@ -476,7 +498,7 @@ export function decisionLines(items: readonly Decided[], ops: { rooms: number; f
     switch (f.kind) {
       case "needs-people": {
         // A system that ties no team to its roles (Breeze) lists no one: the line says nothing about a team.
-        if (!f.people) return { key: f.key, text: `${role}: ${more(f.remaining ?? 1)}${tail}.`, people: false, size: f.remaining ?? 1 };
+        if (!f.people || (unlisted(f) && !(f.people.suggestions.length + f.people.conflicts.length))) return { key: f.key, text: `${role}: ${more(f.remaining ?? 1)}${tail}.`, people: false, size: f.remaining ?? 1 };
         const clear = f.people.suggestions.length;
         const team = clear === 0 ? "no one else on the team is clear" : clear === 1 ? "1 on the team is clear" : `${clear} on the team are clear`;
         return { key: f.key, text: `${role}: ${more(f.remaining ?? 1)}${tail}. ${team.charAt(0).toUpperCase()}${team.slice(1)}${f.position?.interval ? " for that time" : ""}.`,
@@ -497,7 +519,7 @@ export function decisionLines(items: readonly Decided[], ops: { rooms: number; f
     const text = r.count === 1 ? "A room has overlapping bookings to review." : `${r.count} room booking overlaps to review.`;
     lines.push({ key: r.key, text: r.service ? `At ${r.service}, ${text.charAt(0).toLowerCase()}${text.slice(1)}` : text, people: false, count: r.count });
   }
-  if (ops.followUps) lines.push({ key: "follow-ups", text: ops.followUps === 1 ? "A follow-up has no owner and is past due." : `${ops.followUps} follow-ups have no owner and are past due.`, people: false, count: ops.followUps });
+  if (ops.followUps) lines.push({ key: "follow-ups", text: followUpsText(ops.followUps), people: false, count: ops.followUps });
   const seen = new Map<string, number>();
   for (const l of lines) { const n = seen.get(l.key) ?? 0; seen.set(l.key, n + 1); l.slot = n ? `${l.key}#${n}` : l.key; }
   const named = lines.slice(0, limit);
@@ -530,6 +552,21 @@ export function partOf(key: string): string {
   try { const k = JSON.parse(key.replace(/#\d+$/u, "")) as unknown; return Array.isArray(k) && typeof k[1] === "string" ? k[1] : ""; } catch { return ""; }
 }
 /**
+ * What an earlier version showed, by the keys its cards have now, each number with its badge (Codex review 16, #10): a card
+ * not shown by its own key takes a line kept under its older one ("key", "key#1", …), first the one with its number.
+ */
+function byCard(prev: SundayShown, now: Readonly<Record<string, number>>): SundayShown {
+  const values = { ...prev.values }, marks = { ...prev.marks }, cards = Object.keys(now).filter(k => !Object.hasOwn(values, k));
+  for (const alike of [true, false]) for (const key of cards) {
+    const [own, ...older] = cardKeys(key), line = Object.hasOwn(values, key) || !own ? undefined
+      : Object.keys(values).find(k => !Object.hasOwn(now, k) && older.includes(k.replace(/#\d+$/u, "")) && (!alike || values[k] === now[key]));
+    if (line === undefined) continue;
+    values[key] = values[line]!; delete values[line];
+    if (marks[line]) { marks[key] = marks[line]!; delete marks[line]; }
+  }
+  return { ...prev, values, marks };
+}
+/**
  * Today showing `next`: each line is compared with what was shown by its own service's check. A newer check of its
  * service that changed or added it marks it, keeping what it was before the first unseen change (a line that goes back to
  * it loses its mark). The same check with other numbers (the person's own decisions on Services) is taken unmarked; an
@@ -539,9 +576,10 @@ export function partOf(key: string): string {
  */
 /** What Today shows, to compare: `unknown` names the lines this check couldn't read (rooms or follow-ups), whose absence is no change. */
 export type SundayToShow = Omit<SundayShown, "marks"> & { unknown?: readonly string[] | undefined };
-export function compareShown(prev: SundayShown | null, next: SundayToShow): SundayShown {
+export function compareShown(shown: SundayShown | null, next: SundayToShow): SundayShown {
+  const prev = shown && shown.plan_id === next.plan_id ? byCard(shown, next.values) : null;
   const after = next.checks ?? { "": next.checked_at };
-  if (!prev || prev.plan_id !== next.plan_id) return { plan_id: next.plan_id, checked_at: next.checked_at, values: { ...next.values }, marks: {}, checks: { ...after } };
+  if (!prev) return { plan_id: next.plan_id, checked_at: next.checked_at, values: { ...next.values }, marks: {}, checks: { ...after } };
   const before = prev.checks ?? { "": prev.checked_at };
   const checks = { ...before };
   for (const [part, t] of Object.entries(after)) if (!checks[part] || ms(t) > ms(checks[part]!)) checks[part] = t;
@@ -627,7 +665,9 @@ export function ledeText(g: Pick<Grouped, "attention" | "review" | "progress">, 
    */
   decision: (item: TodayItem) => LedeDecision | null = () => null): string {
   const decisions = g.attention.map(decision).filter((d): d is LedeDecision => d !== null);
-  const a = g.attention.length - decisions.length, r = g.review.length;
+  // Follow-ups in an item of their own count as many as they are, as in the sidebar's count.
+  const church = g.attention.map(i => i.subject as TodayItem["subject"] | undefined).find(s => s?.type === "follow-ups");
+  const a = g.attention.length + (church?.type === "follow-ups" ? church.count - 1 : 0) - decisions.length, r = g.review.length;
   const said: string[] = [];
   for (const d of decisions) {
     if (d.n === undefined) said.push(`${d.subject} ${d.plural ? "need" : "needs"} a decision.`);

@@ -306,6 +306,10 @@ export interface ResultView {
   lines: readonly { key: string; text: string }[];
   /** The other services watched, when there are any (Planning Center only): what the result says of them (othersLine). */
   others?: readonly OtherResult[];
+  /** Rooms or follow-ups the check set out to read and couldn't: never "covered" (Codex review 7, the sweep). */
+  unread?: boolean;
+  /** Its day has passed: it counts nowhere (issue 229), so this is said in the place of what its check found. */
+  waiting?: string;
   /** What needs a decision across every service watched: the one count the sidebar, Today and the Services page show. */
   total?: number;
 }
@@ -361,7 +365,7 @@ export function YourService({ bridge = onboarding, settings, onSettings, church,
   /** "Not now" on the question: Today's Finish card then holds "Choose which service Ozzie watches". */
   onDeferred: () => void;
   /** The plan Ozzie now watches, with its date and times, so every page can name its day before the read ends. */
-  onWatching?: ((plan: PlanOption, zone: string | null, service: string | null) => void) | undefined;
+  onWatching?: ((plan: PlanOption, zone: string | null, service: string | null, serviceTypeId: string) => void) | undefined;
   /** This Mac's clock (App ticks it every second). */
   nowMs: number;
   /**
@@ -383,6 +387,8 @@ export function YourService({ bridge = onboarding, settings, onSettings, church,
   const [sheet, setSheet] = useState(false);
   const [pickNow, setPickNow] = useState(0);
   const [readNow, setReadNow] = useState(0);
+  /** The plan being read or shown here, once Settings held it. */
+  const held = useRef<string | null>(null);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   // Which services there are, and what Ozzie picks: the watched plan when one is already chosen, else the only service's
@@ -396,7 +402,7 @@ export function YourService({ bridge = onboarding, settings, onSettings, church,
       const days = onRead && kept ? pickDay(kept) : undefined, now = days?.now ?? new Date().toISOString();
       const d = pickStep(pick, settingsRef.current, onRead ? p => listToChoose(p, now) : decideService, days);
       if (d.kind === "watched") {
-        if (d.exact) onWatching?.(d.plan, d.zone, d.service?.name ?? null);
+        if (d.exact) onWatching?.(d.plan, d.zone, d.service?.name ?? null, d.service?.id ?? settingsRef.current.serviceTypeId);
         setPhase(onRead ? { at: "watching", service: d.service, plan: d.plan, zone: d.zone } : { at: "reading", service: d.service, plan: d.plan, zone: d.zone, started: Date.now() });
         return;
       }
@@ -422,11 +428,21 @@ export function YourService({ bridge = onboarding, settings, onSettings, church,
   // Watching a plan is two ids in Settings, exactly as before; the read starts at once, with no confirm click.
   function choose(service: ServiceOption | null, plan: PlanOption, zone: string | null) {
     onSettings({ ...settingsRef.current, ...(service ? { serviceTypeId: service.id } : {}), planId: plan.id });
-    onWatching?.(plan, zone, service?.name ?? null);
+    onWatching?.(plan, zone, service?.name ?? null, service?.id ?? settingsRef.current.serviceTypeId);
     if (onRead) { onRead({ plan, zone, service: service?.name ?? null }); return; }
     setEvents([]);
     setPhase({ at: "reading", service, plan, zone, started: Date.now() });
   }
+  // Ozzie moved on from the plan on screen while it was read or after (App's own move to the next one): the one watched now
+  // is read and shown in its place, never a wait for an answer that isn't coming (Codex review 4, L1).
+  const heldPlan = !onRead && (phase.at === "reading" || phase.at === "result" || phase.at === "problem") ? phase.plan?.id ?? null : null;
+  useEffect(() => {
+    if (heldPlan === null || settings.planId === heldPlan) { held.current = heldPlan; return; }
+    if (held.current !== heldPlan) return;
+    held.current = null;
+    setEvents([]);
+    setPickNow(n => n + 1);
+  }, [heldPlan, settings.planId]);
   // The read runs once Settings hold the plan (App's checks read Settings through a ref set as it renders).
   const reading = phase.at === "reading" ? phase : null;
   useEffect(() => {
@@ -595,7 +611,8 @@ function ReadProblem({ problem, church, day, onTryAgain, onToday }: { problem: P
 }
 
 const hours = (minutes: number) => minutes === 60 ? "every hour" : minutes % 60 === 0 ? `every ${minutes / 60} hours` : `every ${minutes} minutes`;
-function Result({ view, day, serviceName, intervalMinutes, aiOffered, onNext }: {
+/** The first read's answer (exported for the all-clear matrix test). */
+export function Result({ view, day, serviceName, intervalMinutes, aiOffered, onNext }: {
   view: ResultView; day: DayWords; serviceName: string; intervalMinutes: number; aiOffered: boolean; onNext: (to: "ai" | "sunday" | "today") => void;
 }) {
   const { brief, counts, lines } = view;
@@ -607,23 +624,27 @@ function Result({ view, day, serviceName, intervalMinutes, aiOffered, onNext }: 
   const checked = brief.checked_at ? new Date(brief.checked_at).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }) : null;
   const source = `Planning Center Services${checked ? ` · checked ${checked}` : ""}`;
   const people = scheduledCounts(view.capture);
-  const partial = brief.sources.failed.length > 0;
+  // (A repeating blockout Ozzie can't place is a part not checked too, though every read of it came back; Codex review 4, M4.)
+  const partial = brief.sources.failed.length > 0 || brief.partial === true;
+  /** Something of it couldn't be read, so nothing found is never "covered" (Codex review 3, M3). */
+  const limited = partial || view.unread === true || brief.findings.some(f => f.kind === "worth-a-look");
   const next = aiOffered ? `Open ${day.page}` : onDevice(SERVICE.nextAi, SERVICE.nextAiPhone);
   return <div className="fr-result" aria-live="polite">
-    {counts.decisions > 0
+    {view.waiting ? <><p className="fr-answer">{view.waiting}</p><p className="fr-small">{source}</p></>
+      : counts.decisions > 0
       ? <>
         <p className="fr-answer">{counts.decisions === 1 ? "1 thing needs a decision" : `${counts.decisions} things need a decision`} for {when}.</p>
         <ul className="fr-decisions">{lines.slice(0, 3).map(l => <li key={l.key}><span>{l.text}</span><span className="fr-small">{source}</span></li>)}</ul>
         {counts.decisions > 3 && <p className="fr-note">And {counts.decisions - 3} more.</p>}
       </>
       : <>
-        <p className="fr-answer">{people.scheduled === 0 ? `Nobody is scheduled for ${when} yet in Planning Center.` : `Everything Ozzie checks is covered for ${when}.`}</p>
+        <p className="fr-answer">{limited ? `Nothing in what Ozzie could read needs a decision for ${when}.` : people.scheduled === 0 ? `Nobody is scheduled for ${when} yet in Planning Center.` : `Everything Ozzie checks is covered for ${when}.`}</p>
         {people.scheduled > 0 && <p className="fr-note">{people.scheduled === 1 ? "1 person" : `${people.scheduled} people`} scheduled. {people.yes} said yes{people.waiting ? `, ${people.waiting} ${people.waiting === 1 ? "hasn't" : "haven't"} answered yet` : ""}.</p>}
         <p className="fr-small">{source}</p>
       </>}
     {view.others?.length ? <p className="fr-note">{othersLine(view.others, counts.decisions, view.total ?? counts.decisions)}</p> : null}
     {counts.looks > 0 && <p className="fr-note">Also {counts.looks === 1 ? "1 thing" : `${counts.looks} things`} worth a look. You'll see {counts.looks === 1 ? "it" : "them"} on {pageRef()}.</p>}
-    {partial && <p className="fr-note">Part of {day.day} couldn't be checked, so this isn't a full picture.</p>}
+    {partial && !view.waiting && <p className="fr-note">Part of {day.day} couldn't be checked, so this isn't a full picture.</p>}
     <p className="fr-note">{closedOn ? closedSetupLine(serviceName)
       : <>{eyeLine()} {eyeWhen(hours(intervalMinutes))}, and moves on to the next {serviceName || "service"} plan by itself after this one.</>}</p>
     <div className="fr-actions"><button type="button" className="btn btn-primary fr-primary" onClick={() => onNext(aiOffered ? "sunday" : "ai")}>{next}</button></div>

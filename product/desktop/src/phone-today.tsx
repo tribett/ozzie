@@ -107,12 +107,15 @@ export interface CardWords { text: string; mark: "attn" | "look" | null; chips: 
  * the fictional example's with this too, so the card a new phone sees first is the one Today shows. `decisions` is
  * Today's count, `needs` and `worth` what is left of it and of Worth a look once skipped items are counted apart.
  */
-export function cardWords({ brief, words, many, decisions, needs, worth, skipped = NONE_SKIPPED }: {
+export function cardWords({ brief, words, many, decisions, needs, worth, skipped = NONE_SKIPPED, unread = null }: {
   brief: SundayBrief; words: DayWords; many: boolean; decisions: number; needs: number; worth: number; skipped?: SkippedCount;
+  /** With part of what is counted not read (another service, or rooms and follow-ups), a Mac's words for it: never "nothing needs a decision". */
+  unread?: string | null;
 }): CardWords {
   // A check out of date or not fully read says so in the answer; with nothing known to decide, the answer is marked as
   // Worth a look is, never as the calm of nothing needing a decision: gaps that stand, named, too.
-  const gap = phoneGap(brief, words);
+  const own = phoneGap(brief, words);
+  const gap = unread && (!own || own.named) ? { text: unread, named: false } : own;
   const limit = gap?.text ?? null;
   const aside = skipped.decisions + skipped.looks;
   return {
@@ -177,6 +180,8 @@ export interface PhoneAnswerProps {
   names: Names; words: DayWords; w: SystemWords; zone: string | null;
   /** More than one service watched: the answer names them all, never one day. */
   many: boolean;
+  /** What is said when part of what is counted wasn't read (`cardWords`). */
+  unread?: string | null;
   /** Where the facts came from and when (a saved check says so: today-page.tsx `savedLine`). */
   source: string;
   /** Opens a row: its finding as a sheet, or the Services page at its card when it has no finding of its own (rooms, follow-ups). */
@@ -193,7 +198,7 @@ export interface PhoneAnswerProps {
   afterAnswer?: ReactNode;
 }
 
-export function PhoneAnswer({ brief, items, lines, decisions, looks, names, words, w, zone, many, source, onRow, onServices, asked, report = null, skips = null, title, afterAnswer }: PhoneAnswerProps) {
+export function PhoneAnswer({ brief, items, lines, decisions, looks, names, words, w, zone, many, unread = null, source, onRow, onServices, asked, report = null, skips = null, title, afterAnswer }: PhoneAnswerProps) {
   const id = useId();
   const announce = useAnnounce();
   const skipped = (key: string) => skips?.keys.has(key) ?? false;
@@ -210,7 +215,7 @@ export function PhoneAnswer({ brief, items, lines, decisions, looks, names, word
   ];
   const count: SkippedCount = { decisions: aside.filter(a => a.tone === "decision").length, looks: aside.filter(a => a.tone === "look").length };
   const needs = Math.max(0, decisions - count.decisions), worth = Math.max(0, looks - count.looks);
-  const card = cardWords({ brief, words, many, decisions, needs, worth, skipped: count });
+  const card = cardWords({ brief, words, many, decisions, needs, worth, skipped: count, unread });
   // Every skipped item shown, after "See all N skipped"; the first SKIPPED_SHOWN again once no more than that are skipped.
   const [unfolded, setUnfolded] = useState(false);
   useEffect(() => { if (aside.length <= SKIPPED_SHOWN) setUnfolded(false); }, [aside.length]);

@@ -123,13 +123,14 @@ fn sources() -> Vec<(String, String)> {
     files
 }
 /// The commands this file registers, in order.
-const COMMANDS: [&str; 6] = [
+const COMMANDS: [&str; 7] = [
     "changes_status",
     "changes_set",
     "change_prepare",
     "change_confirm",
     "change_undo",
     "change_history",
+    "change_roles",
 ];
 
 #[test]
@@ -184,7 +185,7 @@ fn only_this_file_reaches_a_change_and_only_main_registers_it() {
     assert_eq!(reaching, ["changes.rs"]);
 
     // main.rs: holds the state, sets the log up, tells it of each check and of a church left, and
-    // registers exactly the six commands; nothing else of this file.
+    // registers exactly the seven commands; nothing else of this file.
     let main = named(include_str!("main.rs"));
     let mut from_here: BTreeSet<String> = main
         .paths()
@@ -222,6 +223,7 @@ fn only_this_file_reaches_a_change_and_only_main_registers_it() {
                 "changes::change_confirm",
                 "changes::change_undo",
                 "changes::change_history",
+                "changes::change_roles",
             ]
             .map(str::to_owned)
         )
@@ -400,7 +402,7 @@ fn only_the_confirm_command_makes_a_change_and_only_undo_takes_one_off() {
         );
     }
     assert!(!source.contains("unsafe"));
-    // The six commands are this file's and no others.
+    // The seven commands are this file's and no others.
     let commands: Vec<String> = syn::parse_file(source)
         .unwrap()
         .items

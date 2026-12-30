@@ -89,7 +89,11 @@ vi.mock("@tauri-apps/api/app", () => ({
 const dom = installFakeDom({ focus: true });
 Object.assign(globalThis.document as object, { visibilityState: "visible" });
 const kept = new Map<string, string>();
-const storage = { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => { kept.set(k, String(v)); },
+/** Every write of the watched plan's day by the app that doesn't say which service it is of: none, however it is chosen. */
+const unsaid: string[] = [];
+/** What version 0.18.1 kept, given the church it is of and nothing else. */
+const onlyPlaced = (had: string | null, now: string) => { const { organization, ...rest } = JSON.parse(now) as Record<string, unknown>; return Boolean(organization) && JSON.stringify(rest) === had; };
+const storage = { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => { const had = kept.get(k) ?? null; kept.set(k, String(v)); if (k === "ozzie.watched-day.v1" && !(JSON.parse(v) as { serviceTypeId?: string }).serviceTypeId && !onlyPlaced(had, v)) unsaid.push(v); },
   removeItem: (k: string) => { kept.delete(k); }, clear: () => kept.clear(), key: (i: number) => [...kept.keys()][i] ?? null, get length() { return kept.size; } };
 Object.assign(globalThis, { localStorage: storage });
 Object.assign(globalThis.window as object, { localStorage: storage });
@@ -129,7 +133,7 @@ beforeEach(() => {
   native.pick = null; native.pickFails = 0; native.hold = null; native.checkFails = 0; native.next = undefined; events.clear(); back.handler = null;
 });
 afterEach(async () => {
-  await unmount?.(); unmount = null; vi.useRealTimers();
+  await unmount?.(); unmount = null; vi.useRealTimers(); expect(unsaid.splice(0)).toEqual([]);
   const { markPhone } = await import("../src/phone.js");
   markPhone({ classList: { add: () => {} } }, MAC);
 });
@@ -760,6 +764,8 @@ describe("who started each read, a plan whose day passes, a look that fails, and
     expect(card).toContain("November 21");
     for (const not of ["November 14", "Date not set"]) expect(card, not).not.toContain(not);
     expect(JSON.parse(kept.get("ozzie.settings.v1")!)).toMatchObject({ serviceTypeId: SATURDAY_NIGHT.id, planId: SATURDAY_NIGHT.next.id });
+    // (Its name kept with its service before anything has been read, whatever version 0.18.1 kept.)
+    expect(JSON.parse(kept.get("ozzie.watched-day.v1")!)).toMatchObject({ planId: SATURDAY_NIGHT.next.id, service: "Saturday Night", serviceTypeId: SATURDAY_NIGHT.id });
     release();
     await app.settle(8);
     // Ozzie's own check as it opens read what Settings held then (as on a Mac); the first answer's read is the next plan.

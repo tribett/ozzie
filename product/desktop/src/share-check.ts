@@ -13,7 +13,7 @@
 // needed for every role (ShareContext `system`), so the copy says so (core/mcp/snapshot.ts). Planning Center's check is
 // shared exactly as before; a check is never shared as another system's.
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { HarnessData } from "../../../core/src/harness/index.js";
 import type { HarnessSession } from "../../../core/src/harness/session.js";
 import { HarnessTools } from "../../../core/src/harness/tools.js";
@@ -56,7 +56,34 @@ export function copyIdFor(session: HarnessSession): string {
  * whose recordings were deleted. For a church on B1 Church or Breeze, `system` (then `organization` is the church as its
  * checks carry it, `<system>:<church id>`, and `status` isn't used); for a church on Genesis, `genesis`.
  */
-export interface ShareContext { organization: string; status: ConnectionStatus | null; forgotten?: SundayCapture | null; system?: SystemShare | null; genesis?: boolean }
+export interface ShareContext {
+  organization: string; status: ConnectionStatus | null; system?: SystemShare | null; genesis?: boolean;
+  /** Every check the data is made from, one for each service watched. Absent: its `capture` is the only one. */
+  checks?: readonly SundayCapture[];
+  /** Whether the leader deleted a check (deleted-checks.ts), whatever object holds it and whichever others it is joined with. */
+  deleted?: (check: SundayCapture) => boolean;
+  /** The day still to come of the plan a copy names, when its check doesn't say it (move-on.ts planDays); of several services on different days, or a plan of several, each one's. */
+  day?: CopyDay;
+  /** For Siri and Shortcuts, whose helper knows only this Mac's clock: that day, or the plan's own, to its end at the church (move-on.ts throughDay). */
+  through?: CopyDay;
+}
+/** What a copy says its overview is of: one day, or each day of several services or of one plan, whose counts are of them all (Codex reviews 5, M7 and 6, M4). */
+export type CopyDay = string | readonly string[] | null;
+const checksOf = (data: HarnessData, context: ShareContext): SundayCapture[] => [...(data.capture ? [data.capture] : []), ...(context.checks ?? [])];
+const objects = new WeakMap<object, number>();
+/** Times a part of the data is stamped with each time it is put together, none of them said by a copy (operations-capture.ts). */
+const MOMENTS: ReadonlySet<string> = new Set(["evaluated_at", "check_time", "valid_until"]);
+let numbered = 0;
+const numberOf = (o: object): number => { const known = objects.get(o); if (known) return known; objects.set(o, ++numbered); return numbered; };
+/**
+ * Everything a copy could say, as text compared on this Mac only: all of `data` (never a list of its parts kept by hand),
+ * a check by which one it is, and none of the times worked out from this moment (what has gone out of date says so itself:
+ * `stale`). Put together again every second with nothing changed, it is the same text, so a copy is written when anything in
+ * it changes and not before.
+ */
+export const contentKey = (data: HarnessData): string => JSON.stringify({ ...data, capture: data.capture && numberOf(data.capture),
+    ...(data.captures ? { captures: data.captures.map(c => [c.service, numberOf(c.capture)]) } : {}) },
+  (key, value: unknown) => MOMENTS.has(key) ? undefined : value);
 /**
  * A church on B1 Church or Breeze: its system, whether that system gave the number of people needed for every role on the
  * service, some or none (core/mcp/snapshot.ts ROLE_NUMBERS), and whether its check may be shared now: connected, and
@@ -68,14 +95,14 @@ export { roleNumbersOf } from "../../../core/mcp/snapshot.js";
 
 /**
  * Whether the check in `data` may be shared: the fictional example, or a check of the church in Settings while its
- * Planning Center connection isn't disconnected (or bound to another church), and not one whose saved recordings the
- * leader deleted. A church on B1 Church or Breeze: its own example, or a check of the church connected while it is ready
+ * Planning Center connection isn't disconnected (or bound to another church), and not one with any part whose saved
+ * recordings the leader deleted. A church on B1 Church or Breeze: its own example, or a check of the church connected while it is ready
  * (SystemShare). A check is shared only as the system it read: never another system's as Planning Center's, or the
  * other way round.
  */
 export function shareable(data: HarnessData, context: ShareContext): boolean {
   const capture = data.capture;
-  if (!capture || capture === context.forgotten) return false;
+  if (!capture || checksOf(data, context).some(c => context.deleted?.(c))) return false;
   const system = context.system ?? null;
   if (data.source !== (system ? SHARED_SYSTEMS[system.id] : undefined)) return false;
   if (data.mode === "fictional") return true;
@@ -96,7 +123,7 @@ export const systemArgs = (context: ShareContext): { system?: SharedSystem } =>
 export function syncShared(data: HarnessData, session: HarnessSession, context: ShareContext, invoke: Invoke = nativeInvoke): Promise<boolean> {
   return inOrder(async () => {
     let envelopes: string[] = [];
-    try { if (shareable(data, context)) envelopes = (await sharedEnvelopes(new HarnessTools(data, session))).map(e => JSON.stringify(e)); }
+    try { if (shareable(data, context)) envelopes = (await sharedEnvelopes(new HarnessTools(data, session, { day: context.day ?? null }))).map(e => JSON.stringify(e)); }
     catch { envelopes = []; }
     if (envelopes.length) {
       try { await invoke<void>("share_last_check", { envelopes, copyId: copyIdFor(session), ...systemArgs(context) }); return true; }
@@ -138,12 +165,12 @@ export class SharingControl {
 export interface Sharing {
   /** For Settings (connection-page.tsx). */
   settings: { on: boolean; onChange: (on: boolean) => void; problem: string | null };
-  /** The leader deleted saved recordings: the check on screen is no longer shared. */
+  /** The leader deleted saved recordings: what is shared is looked at again now (ShareContext `deleted`). */
   forget: () => void;
 }
 
 /**
- * Keeps the shared copy current while sharing is on: after each new check, a change to the Church rules or decisions,
+ * Keeps the shared copy current while sharing is on: after each new check, a change to anything it says (`contentKey`),
  * the church in Settings or the connection, a finished task (`version`), and once a minute so "out of date" is said
  * when it becomes true. Never throws.
  */
@@ -153,7 +180,6 @@ export function useSharing(data: HarnessData, session: HarnessSession, version: 
   useEffect(() => { void control.load(); }, [control]);
   const latest = useRef({ data, context });
   latest.current = { data, context };
-  const forgotten = useRef<SundayCapture | null>(null);
   const [forgets, setForgets] = useState(0);
   const [minute, setMinute] = useState(() => Math.floor(Date.now() / 60_000));
   useEffect(() => {
@@ -161,16 +187,15 @@ export function useSharing(data: HarnessData, session: HarnessSession, version: 
     const timer = setInterval(() => setMinute(Math.floor(Date.now() / 60_000)), 15_000);
     return () => clearInterval(timer);
   }, [view.on]);
-  const { capture, rules, decisions, granted, mode, source } = data;
-  const { organization, status, system } = context;
+  const content = useMemo(() => view.on ? contentKey(data) : "", [view.on, data]);
+  const { organization, status, system, day } = context;
   useEffect(() => {
     if (!view.on) return;
     const now = latest.current;
-    void syncShared(now.data, session, { ...now.context, forgotten: forgotten.current }, invoke).catch(() => undefined);
-  }, [view.on, capture, rules, decisions, granted.join(), mode, version, minute, session, invoke, organization, status?.state, status?.organization, forgets,
-    source, system?.id, system?.role_numbers, system?.ready]);
+    void syncShared(now.data, session, now.context, invoke).catch(() => undefined);
+  }, [view.on, content, version, minute, session, invoke, organization, status?.state, status?.organization, forgets, system?.id, system?.role_numbers, system?.ready, day]);
   return {
     settings: { on: view.on, onChange: on => { void control.change(on); }, problem: view.problem },
-    forget: () => { forgotten.current = latest.current.data.capture; setForgets(n => n + 1); },
+    forget: () => setForgets(n => n + 1),
   };
 }
